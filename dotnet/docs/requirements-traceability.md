@@ -12,8 +12,18 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**450 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例、**修一处缺陷**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮钉住「配置类端点收到 JSON 合法但不是对象的请求体」不许冒成
+当前测试基线：**451 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**让一处死配置真正生效**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `northbound.mqtt.publishedSnapshotOnStart`：`configuration.md`
+把这个开关写成「启动时补发一次当前快照」（默认 `true`），但全仓只有定义和文档、**没有任何代码读它**——
+`MqttSink.OnConnectedAsync` 每次连上 Broker 都无条件回放全部已知 `$state`，所以「关掉回放」这件事
+根本不存在，文档承诺的是个空开关。本轮让开关真正生效：`$birth` 仍每次连上补发（Broker 重启会清
+retained，网关在线标记不能丢），已知 `$state` 的回放由该开关控制。新增 `mqtt/snapshot_replay_can_be_disabled`：
+用测试内 broker 连上 → 发一条状态 → 断线重连 → 断言 `$birth` 仍补发、`$state` 计数在 2.5 s 稳定窗口后
+仍是 1（确认回放确实没发生，而不是取样太早）。非空验证：把守卫改成恒真（即恢复无条件回放）→ 实测
+FAIL，文案 `the disabled snapshot replay leaves the last known state alone (waited 2500 ms): expected <1>, got <2>`；
+恢复后源码与 HEAD 一致、用例 PASS。文档同步：`configuration.md` 把字段说明改成实际语义（每次连上都生效、
+只影响状态回放），并说明 `OnStart` 属历史命名、关掉后订阅者应自己拉快照。
+上一轮（450 条、新增 1 条、修一处缺陷）钉住「配置类端点收到 JSON 合法但不是对象的请求体」不许冒成
 500 `internal.error`：错误表 `northbound-api.md` 的 500 行明列这个码，但此前**零断言**；更要紧的是它对
 「请求体形状写错」也可达——`ReadConfigTextAsync` 用 `root.TryGetProperty("config"/"json")` 判断是不是
 `{ "config": ... }` 信封，而 `JsonElement.TryGetProperty` 在根节点不是对象（数组、数字、字符串）时会抛裸

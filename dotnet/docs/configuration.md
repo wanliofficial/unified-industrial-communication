@@ -633,7 +633,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 | `retain` | `false` | |
 | `keepAliveSeconds` | `30` | 5..600 |
 | `reconnectDelayMs` | `2000` | 重连退避 |
-| `publishedSnapshotOnStart` | `true` | 启动时补发一次当前快照 |
+| `publishedSnapshotOnStart` | `true` | 连上 Broker（含重连）时回放一次已知 `$state`；`false` 只补发 `$birth`，状态等下一次采集 |
 | `commands` | `false` | 打开下行命令通道（订阅 `commandTopic`） |
 | `commandTopic` | `{prefix}/{site}/$command` | 不能含 `{device}` / `{point}` |
 | `commandResultTopic` | `{prefix}/{site}/$command/result` | 必须与 `commandTopic` 不同 |
@@ -641,6 +641,11 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 主题模板必须含 `{device}` 与 `{point}`，且以 `topicPrefix` 开头或含 `{site}` ——
 否则同一套主题可能把两个站点的数据混在一起。
+
+`publishedSnapshotOnStart` 只控制**已知状态的回放**，不控制 `$birth`：Broker 重启会清空
+retained，`$birth`（网关在线标记）每次连上都必须补发。点位多的站点，重连时一次性回放全部
+`$state` 会在 Broker 上形成一波突发；关掉回放后，订阅者应自己拉一次快照
+（`GET /api/v1/points`）或等下一次采集。字段名里的 `OnStart` 属历史命名，实际每次重连都生效。
 
 ### `rest.tls`
 

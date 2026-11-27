@@ -42,8 +42,13 @@ public sealed class MqttSink : IOutboxSink, IAsyncDisposable
 
     private async Task OnConnectedAsync(MqttClient client, CancellationToken ct)
     {
-        // Broker 重启会清空 retained，所以每次重连都要补发 $birth 与全部已知状态。
+        // Broker 重启会清空 retained，所以每次连上都要补发 $birth。
         await PublishBirthAsync(ct).ConfigureAwait(false);
+
+        // 已知状态的回放由 publishedSnapshotOnStart 控制（默认 true）。点位多的现场，
+        // 重连时一次性回放全部 $state 会在 broker 上形成一波突发；关掉它只影响回放，
+        // $birth 仍每次补发——订阅者可以自己拉一次快照，或等设备下一次采集。
+        if (!_options.PublishedSnapshotOnStart) return;
 
         foreach (var (device, state) in _lastStates)
         {

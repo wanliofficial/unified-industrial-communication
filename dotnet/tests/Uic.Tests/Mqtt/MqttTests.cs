@@ -29,6 +29,7 @@ internal static class MqttTests
         tests.Add(new TestCase("mqtt/inbound_publish_is_not_mistaken_for_puback", InboundPublishIsNotPuback));
         tests.Add(new TestCase("mqtt/sink_renders_topic_and_injects_schema_version", SinkRendersTopic));
         tests.Add(new TestCase("mqtt/reconnect_republishes_birth_and_state", ReconnectRepublishesBirthAndState));
+        tests.Add(new TestCase("mqtt/snapshot_replay_can_be_disabled", SnapshotReplayCanBeDisabled));
         tests.Add(new TestCase("mqtt/refused_connack_keeps_retrying_without_connecting", RefusedConnackKeepsRetrying));
         tests.Add(new TestCase("mqtt/idle_connection_sends_pingreq", IdleConnectionSendsPingreq));
         tests.Add(new TestCase("mqtt/subscribe_receives_inbound_and_sends_puback", SubscribeReceivesInboundAndSendsPuback));
@@ -282,6 +283,42 @@ internal static class MqttTests
         var state = broker.Published.Last(p => p.Topic == "uic/site-a/d1/$state");
         t.Equal(true, state.Retain, "$state is retained");
         t.Contains(state.Payload, "\"state\":\"online\"", "$state carries the device state");
+    }
+
+    /// <summary>
+    /// `publishedSnapshotOnStart` 是 configuration.md 里写明的开关（默认 true），
+    /// 但此前 MqttSink 从不读它：每次连上 Broker 都无条件回放全部已知 $state。
+    /// 点位多的现场，重连就会在 Broker 上形成一波突发；文档承诺的「可关」也就不存在。
+    ///
+    /// 关掉之后仍然要补发 $birth（Broker 重启会清 retained，$birth 是网关在线的唯一标记），
+    /// 只是不再回放已知状态——订阅者可以自己拉一次快照，或等设备下一次采集。
+    /// </summary>
+    private static async Task SnapshotReplayCanBeDisabled(TestContext t)
+    {
+        await using var broker = new FakeMqttBroker();
+        await using var sink = new MqttSink(
+            Options(broker.Port) with { PublishedSnapshotOnStart = false },
+            "site-a", NullLogger.Instance);
+
+        sink.Start();
+        await WaitUntil(t, () => sink.Client.IsConnected, "the sink connects");
+        await WaitUntil(t, () => Count(broker, "uic/site-a/$birth") == 1, "the first $birth is published");
+
+        await sink.PublishStateAsync("d1", "online", previous: null, error: null, t.Ct);
+        await WaitUntil(t, () => Count(broker, "uic/site-a/d1/$state") == 1, "the state is published once");
+
+        broker.DropConnections();
+        await WaitUntil(t, () => broker.Connects.Count >= 2, "the client reconnects on its own");
+        await WaitUntil(t, () => Count(broker, "uic/site-a/$birth") >= 2,
+            "the reconnected client still republishes $birth");
+
+        // 回放是「连上后立刻做」的动作；给足一个重连周期再确认它确实没发生，
+        // 而不是在恰好没跑到的瞬间取样。
+        var window = Stopwatch.StartNew();
+        await Task.Delay(2500, t.Ct);
+
+        t.Equal(1, Count(broker, "uic/site-a/d1/$state"),
+            $"the disabled snapshot replay leaves the last known state alone (waited {window.ElapsedMilliseconds} ms)");
     }
 
     /// <summary>Broker 拒绝连接时不能报告「已连接」，但必须继续重试而不是退出。</summary>
