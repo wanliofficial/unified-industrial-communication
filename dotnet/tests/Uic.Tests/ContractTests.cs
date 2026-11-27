@@ -94,6 +94,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/auth_change_password_rejects_api_token",
             AuthChangePasswordRejectsApiToken));
         tests.Add(new TestCase("contract/weak_password_is_rejected", WeakPasswordIsRejected));
+        tests.Add(new TestCase("contract/point_write_to_readonly_is_rejected", PointWriteToReadonlyIsRejected));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -2942,6 +2943,59 @@ internal static class ContractTests
                     error.RootElement.GetProperty("error").GetProperty("code").GetString(),
                     "reusing the current password names auth.weak_password (must differ)");
             }
+        });
+    }
+
+    /// <summary>
+    /// 向不可写点位写入 → 逐条结果里 ok=false、quality="disabled"、error="point.not_writable"。
+    /// 这是批量写入的 per-item 结果（HTTP 仍 200），不是 4xx：写端点把每个点位各自判一遍，
+    /// 不可写的点位不抛异常，只在它自己的结果里标 disabled。
+    /// 错误表 northbound-api.md 把 point.not_writable 列在端点专属段，但此前零断言——
+    /// 既有写用例写的都是可写点位，从没有配置 writable=false 的点位来过这条路径。
+    /// 这里用「序列化配置 → 加一个 writable=false 的点位 → 解析」的方式把可写性配置进来
+    /// （与 WriteValuesAreEngineeringUnits 改配置同一套路），写它并断言逐条结果。
+    /// 「其余点位照常写入」是同一循环的性质，本用例没有第二个点位，故不做断言。
+    /// </summary>
+    private static Task PointWriteToReadonlyIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var node = JsonNode.Parse(JsonDefaults.ToJson(BuildConfig()))!.AsObject();
+            var points = node["devices"]![0]!["points"]!.AsArray();
+            points.Add(JsonNode.Parse("""
+                {
+                  "id": "ro", "name": "只读测点",
+                  "address": { "area": "holding", "offset": 30 },
+                  "dataType": "uint16", "writable": false
+                }
+                """)!);
+
+            await using var host = await Host.StartAsync(t, () => ConfigStore.Parse(node.ToJsonString()));
+
+            var body = """
+                       {
+                         "writes": [
+                           { "point": "ro", "value": { "type": "uint16", "num": 11 }, "confirm": true }
+                         ]
+                       }
+                       """;
+
+            var response = await host.Client.SendAsync(Post("/api/v1/points/v1/write", body), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "a read-only point fails inside the per-item result, not as a 4xx");
+
+            using var document = await ReadJsonAsync(t, response);
+            var results = document.RootElement.GetProperty("results").EnumerateArray().ToArray();
+            t.Equal(1, results.Length, "one result per write item");
+            var result = results[0];
+            t.Equal("ro", result.GetProperty("point").GetString(), "the result names the point");
+            t.Equal(false, result.GetProperty("ok").GetBoolean(),
+                "a write to a read-only point is not ok");
+            t.Equal("disabled", result.GetProperty("quality").GetString(),
+                "a read-only point is reported with the disabled quality");
+            t.Equal("point.not_writable",
+                result.GetProperty("error").GetString(),
+                "the detail names point.not_writable");
         });
     }
 

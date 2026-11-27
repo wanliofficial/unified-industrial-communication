@@ -580,12 +580,18 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 {
   "results": [
     { "point": "setpoint", "ok": true,  "quality": "good",      "appliedAt": "2026-11-05T09:15:20.004Z", "verified": true },
-    { "point": "enable",   "ok": false, "quality": "disabled",  "appliedAt": "2026-11-05T09:15:20.004Z", "error": "point is read-only" }
+    { "point": "enable",   "ok": false, "quality": "disabled",  "appliedAt": "2026-11-05T09:15:20.004Z", "error": "point.not_writable" }
   ]
 }
 ```
 
-- 只读点位、类型不匹配、越界在网关层就被拒，不会发到设备上；
+- 只读点位、类型不匹配、越界在网关层就被拒，不会发到设备上；`error` 是机器可读的码而不是散文：
+  - 点位在配置里写成 `writable: false`（或单点写选了只读点）→ `ok: false`、`quality: "disabled"`、
+    `error: "point.not_writable"`；
+  - 点位不存在 → `ok: false`、`quality: "bad"`、`error: "point.not_found: '<id>' is not configured"`；
+  - 写入值的类型与点位 `dataType` 不符 → `ok: false`、`quality: "bad"`、
+    `error: "value.type_mismatch: configured <期望类型>, got <实际类型>"`；
+  上面三个码都是**逐条结果**，HTTP 仍是 200，其余可写点位照常写入（见 `contract/point_write_to_readonly_is_rejected`）；
 - 请求体语法错误（多一个逗号、少一个引号、被截断的报文）返回 `400 request.invalid_json`，
   而不是 500。`JsonDocument.Parse` 抛出的 `JsonException` 不是 `ApiException`，若不在写接口
   就地翻译，它会冒到最外层兜底 catch 被当成「未处理异常」返回 500——而 500 在运维那里专指

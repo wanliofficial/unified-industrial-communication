@@ -12,11 +12,25 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**448 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮钉住口令策略拒绝 400 `auth.weak_password`：错误表
+当前测试基线：**449 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮钉住「向不可写点位写入」的逐条结果码 `point.not_writable`：错误表
+`northbound-api.md` 的端点专属段明列这个码，但此前**零断言**——既有写用例（`write_returns_per_point_results`、
+`write_values_are_engineering_units`）写的都是可写点位，从没有配置 `writable: false` 的点位来走过这条路径。
+它**不是 4xx**：写端点把批量里每个点位各自判一遍，不可写的点位不抛异常，而是在自己的结果里标
+`ok: false` / `quality: "disabled"` / `error: "point.not_writable"`，整批仍是 HTTP 200，其余点位照常写入
+（`RestApi.Devices.cs` 的 `ExecuteWritesCoreAsync`，`if (!point.Writable)` 分支）。新增
+`contract/point_write_to_readonly_is_rejected` 用「序列化配置 → 加一个 `writable: false` 的点位 → 解析」
+（与 `write_values_are_engineering_units` 改配置同一套路）把它配置进来，写它并断言 HTTP 200 + `results[0]`
+的 `point == "ro"`、`ok == false`、`quality == "disabled"`、`error == "point.not_writable"`。非空验证（同一 DTO 字面量里的三处字段各自独立扰动、逐个运行期实测；TUnit 首断言即停，每次只留一个扰动）：
+（1）把抛点的 `"point.not_writable"` 改成 `"point.not_writable_x"` → 实测 FAIL（`error` 断言命中，`got <point.not_writable_x>`）；
+（2）把 `"disabled"` 改成 `"disabled_x"`（error 不动）→ 前面的 `ok == false` 断言仍过、`quality` 断言 FAIL（`got <disabled_x>`）；
+（3）把 `ok` 的 `false` 改成 `true`（另两处不动）→ `ok` 断言 FIRST 命中 FAIL（`expected <False>, got <True>`），
+证明三处都不是「凑数断言」。三处各自恢复后源码与 HEAD 字节一致、用例 PASS。验证受工作站他人进程占满影响（load 常 6-12、
+`mount.ntfs` 持续高占用），靠后台监视器等低负载窗口跑成。
+上一轮（448 条、新增 1 条）钉住口令策略拒绝 400 `auth.weak_password`：错误表
 `northbound-api.md` 的 400 行明列这个码，但此前**零断言**——既有用例要么不传口令（服务端生成合法临时口令，
 见 `user_create_rejects_invalid_id`）、要么用合法的强新口令（见 `auth_change_password_rejects_wrong_current`），
-刻意绕开了口令校验。`UserStore.ValidatePassword` 有**三条独立分支**，分别由三个 REST 调用点到达，本轮
+刻意绕开了口令校验。`UserStore.ValidatePassword` 有**三条独立分支**，分别由三个 REST 调用点到达，上轮
 新增 `contract/weak_password_is_rejected` 三条都钉住：（1）太短（&lt; 8 字符）→ 新建账号时显式给弱口令
 （`RestApi.Users` 的 create）；（2）太长（&gt; 128 字符）→ 重置一个已有账号的口令（`RestApi.Users` 的
 reset-password）；（3）与当前口令相同 → 改密时把新口令设成当前口令（`RestApi.Auth` 的 change-password）。
@@ -28,7 +42,7 @@ reset-password）；（3）与当前口令相同 → 改密时把新口令设成
 FAIL；（3）「与当前相同」分支改成 `auth.weak_password_same`（前两条不动）→ 太短/太长安言仍过、相同断言 FAIL，
 证明是第三条独立分支。三处各自恢复后源码与 HEAD 字节一致、用例 PASS。验证受工作站他人进程占满影响
 （load 常 7-12、`mount.ntfs` 持续高占用），靠后台监视器等低负载窗口跑成。
-上一轮（447 条、不新增用例）加强既有 `contract/auth_roles_are_enforced` 的断言，钉住越权/权限拒绝的 `auth.forbidden`：
+再上一轮（447 条、不新增用例）加强既有 `contract/auth_roles_are_enforced` 的断言，钉住越权/权限拒绝的 `auth.forbidden`：
 错误表 `northbound-api.md` 的 403 行明列这个码，但 `auth_roles_are_enforced` 此前只断言了 4 处 403 的
 **状态码**、从没点名 `error.code`——403 也可能是 `auth.password_change_required`（未改临时口令）或别的码，
 运维要看 code 分清「权限不够」还是「得先改密」。本轮在既有 4 条 403 上各补一句 `error.code == auth.forbidden`，
