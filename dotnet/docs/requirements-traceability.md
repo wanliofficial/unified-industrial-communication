@@ -29,6 +29,11 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 恢复后源码与 HEAD 一致、用例 PASS（4.4 s）。顺带记录：修复后 500 兜底只剩真正未预期异常，
 **不存在**确定性的 API 输入路径，按口径不为它编造用例，只保留这处已修掉的真实可达证据。
 验证受工作站他人进程占满影响（load 常 4-12、`mount.ntfs` 持续高占用），靠低负载窗口跑成。
+本轮同批还把错误表最后一处零断言 `service.not_ready` 按口径**标注为不可达的防御性分支**，不加用例：
+宿主在起 HTTP 之前先 bootstrap 配置（配置非法直接退出，退出码 2/3），`CreateNorthboundContext`
+传进来的 config/auth/audit 在运行时构造时就都非空，各处的 `?? throw NotReady(...)` 只防将来
+构造顺序被改坏；没有确定性的外部输入能触发它，强行构造只能改内部状态，那种用例证明的是测试自己。
+文档 `northbound-api.md` 的 503 行与 `ApiException.NotReady` 的注释都已按此写清。
 上一轮（449 条、新增 1 条）钉住「向不可写点位写入」的逐条结果码 `point.not_writable`：错误表
 `northbound-api.md` 的端点专属段明列这个码，但此前**零断言**——既有写用例（`write_returns_per_point_results`、
 `write_values_are_engineering_units`）写的都是可写点位，从没有配置 `writable: false` 的点位来走过这条路径。

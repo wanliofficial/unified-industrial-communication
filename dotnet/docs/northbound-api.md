@@ -179,12 +179,19 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 | 422 | `config.invalid` | 配置语法或语义非法，`details` 里是逐条问题 |
 | 429 | `request.rate_limited` | 限流、SSE 连接数超限、登录失败锁定（三者同一个 code） |
 | 500 | `internal.error` | 未预期异常 |
-| 503 | `service.not_ready` | 配置还没加载完、运行时尚未就绪；重试即可，不是调用方写错 |
+| 503 | `service.not_ready` | 运行时未就绪的**防御性**兜底（正常部署不会命中，见下） |
 
 上表是跨端点共用的 code。端点专属的（`request.invalid_cursor`、`request.invalid_json`、
 `request.idempotency_conflict`、`point.not_writable`、`config.version_not_found`、
 `template.not_found`、`command.*`）在对应章节就地说明——把它们全塞进一张表反而看不出
 「这个错误是哪个接口才会返回」。
+
+`service.not_ready` 值得单独说一句：它是**防御性**的，正常运行接不到。宿主在起 HTTP 监听之前
+先 bootstrap 配置（配置非法就直接退出进程，退出码 2/3，根本不会对外服务），
+`CreateNorthboundContext` 传进来的 `config`/`auth`/`audit` 在运行时构造时就都非空；各处
+`?? throw ApiException.NotReady(...)` 只是防止将来有人改坏构造顺序时不至于空引用崩溃。
+因此没有用例、也不该有：没有确定性的外部输入能触发它，强行构造只能靠改内部状态，
+那种用例证明的是测试自己，不是产品行为。
 
 响应头 `X-Request-Id` 会回显客户端传入的值（没传就生成一个），日志里也用同一个 id。
 

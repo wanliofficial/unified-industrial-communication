@@ -95,6 +95,14 @@ public sealed class ApiException : Exception
     public static ApiException Unprocessable(string code, string message, object? details = null)
         => new(422, code, message, details);
 
+    /// <summary>
+    /// 运行时未就绪（503）。这是**防御性**分支，正常部署接不到：宿主在起 HTTP 之前先
+    /// bootstrap 配置（非法配置直接退出进程，退出码 2/3，不会对外服务），
+    /// <see cref="NorthboundContext"/> 里的 config/auth/audit 在运行时构造时就都非空。
+    /// 各处 `?? throw ApiException.NotReady(...)` 只防将来构造顺序被改坏时空引用崩溃。
+    /// 没有确定性的外部输入能触发它，故不写用例（写也只能靠改内部状态，证明的是测试自己）；
+    /// 文档 northbound-api.md 已按此口径标注。
+    /// </summary>
     public static ApiException NotReady(string message) => new(503, "service.not_ready", message);
 
     public static ApiException TooManyRequests(string message = "rate limit exceeded")
