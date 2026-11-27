@@ -849,6 +849,14 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 
 只有**请求体整体不是 JSON** 时才返回 422（那已经不是「配置写得不对」而是「调用方式不对」）。
 
+请求体是 JSON 但根节点不是对象（例如 `[]`、`123`、`"x"`）时，按「配置必须是一个 JSON 对象」处理：
+`validate` 仍是 200 + `valid:false` + 一条 `$: expected an object` 的问题；
+`import` 与 `apply` 则是 422 `config.invalid`（它们对「连迁移都做不了」的请求体直接拒绝，
+与 `schemaVersion` 高于本版本时的处置一致）——**都不是** 500。识别 `{ "config": ... }`
+信封要先看根节点类型，`JsonElement.TryGetProperty` 在非对象上会抛裸异常，冒到最外层兜底 catch
+就成了 500 `internal.error`，把「请求体形状写错」误报成网关故障（见
+`contract/config_non_object_body_is_client_error`）。
+
 配置内容里的任何非法——包括 v0 旧字段被写成非字符串（`server.listen` 为数字、
 `token` 为对象）——都走「问题清单」语义：`validate` 返回 200 + `valid:false`，
 `apply` 抛 422 `config.invalid`。迁移链遇到形状不符会归为配置错误，

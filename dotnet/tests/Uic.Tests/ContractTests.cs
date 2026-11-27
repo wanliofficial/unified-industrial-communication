@@ -66,6 +66,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/config_is_redacted", ConfigIsRedacted));
         tests.Add(new TestCase("contract/config_validate_reports_problems", ConfigValidateReportsProblems));
         tests.Add(new TestCase("contract/malformed_legacy_field_is_not_a_server_fault", MalformedLegacyFieldIsNotAServerFault));
+        tests.Add(new TestCase("contract/config_non_object_body_is_client_error", ConfigNonObjectBodyIsClientError));
         tests.Add(new TestCase("contract/plaintext_credentials_are_rejected", PlaintextCredentialsAreRejected));
         tests.Add(new TestCase("contract/every_credential_field_is_redacted", EveryCredentialFieldIsRedacted));
         tests.Add(new TestCase("contract/apply_refuses_unregistered_driver", ApplyRefusesUnregisteredDriver));
@@ -1422,6 +1423,69 @@ internal static class ContractTests
             t.Equal("config.invalid",
                 applyBody.RootElement.GetProperty("error").GetProperty("code").GetString(),
                 "the error code names the invalid config");
+        });
+    }
+
+    /// <summary>
+    /// 配置类端点收到「JSON 合法但不是对象」的请求体（如 `[]`）→ 客户端错误，不是 500。
+    ///
+    /// `ReadConfigTextAsync` 用 `root.TryGetProperty("config"/"json")` 判断是不是
+    /// `{ "config": ... }` 信封，而 `JsonElement.TryGetProperty` 在根节点不是对象时抛
+    /// `InvalidOperationException`（裸异常）。它会一路冒到最外层兜底 catch 变成
+    /// 500 `internal.error`——把「请求体形状写错」误报成网关故障，污染告警与错误看板，
+    /// 与同一段代码里「请求体不是 JSON 就归 422，这明显是调用方的问题」自相矛盾。
+    ///
+    /// 三个调用点各自钉住：validate 返回 200 + `valid:false`（该端点刻意用问题清单而不是抛），
+    /// import 返回 200 + `valid:false`，apply 返回 422 `config.invalid`；并复核运行中的配置
+    /// 没有被这三发坏请求动过。
+    /// </summary>
+    private static Task ConfigNonObjectBodyIsClientError(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 1) validate：问题清单是产出，应当 200 + valid:false。
+            var validate = await host.Client.SendAsync(
+                PostWith("/api/v1/config/validate", "[]", Token), t.Ct);
+            t.Equal(HttpStatusCode.OK, validate.StatusCode,
+                "a JSON array body is a client problem, not a gateway fault");
+            using (var document = await ReadJsonAsync(t, validate))
+            {
+                t.Equal(false, document.RootElement.GetProperty("valid").GetBoolean(),
+                    "validate reports the array body as invalid");
+                t.Ok(document.RootElement.GetProperty("problems").GetArrayLength() > 0,
+                    "validate explains what is wrong instead of failing");
+            }
+
+            // 2) import：无法迁移的请求体直接拒绝（与「schemaVersion 过高直接拒绝」一致），
+            //    但必须是 422 config.invalid，而不是 500。
+            var import = await host.Client.SendAsync(
+                PostWith("/api/v1/config/import", "[]", Token), t.Ct);
+            t.Equal(HttpStatusCode.UnprocessableEntity, import.StatusCode,
+                "import rejects a body it cannot even upgrade as invalid config");
+            using (var document = await ReadJsonAsync(t, import))
+            {
+                t.Equal("config.invalid",
+                    document.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "import names config.invalid, not internal.error");
+            }
+
+            // 3) apply：会真正改配置的端点必须 422 + config.invalid。
+            var apply = await host.Client.SendAsync(
+                PostWith("/api/v1/config/apply", "[]", Token), t.Ct);
+            t.Equal(HttpStatusCode.UnprocessableEntity, apply.StatusCode,
+                "apply rejects an array body as invalid config");
+            using (var document = await ReadJsonAsync(t, apply))
+            {
+                t.Equal("config.invalid",
+                    document.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "apply names config.invalid, not internal.error");
+            }
+
+            // 运行中的配置没被这些坏请求动过。
+            var devices = await host.Client.SendAsync(GetWith("/api/v1/devices", Token), t.Ct);
+            t.Equal(HttpStatusCode.OK, devices.StatusCode, "the gateway is still serving devices");
         });
     }
 

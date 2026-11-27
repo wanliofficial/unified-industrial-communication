@@ -363,6 +363,14 @@ public static partial class RestApi
         using var _ = doc;
         var root = doc.RootElement;
 
+        // 根节点不是对象时不能走下面的 TryGetProperty：JsonElement.TryGetProperty 在
+        // 非对象上会抛裸 InvalidOperationException，一路冒到最外层兜底 catch 就变成
+        // 500 internal.error——把「请求体形状写错」误报成网关故障，与上面「请求体不是
+        // JSON 就归 422」的处理自相矛盾。原样交给 ConfigStore 解析，由它按
+        // 「配置必须是 JSON 对象」给出 422 / valid:false 的问题清单。
+        if (root.ValueKind != JsonValueKind.Object)
+            return (body, null);
+
         var comment = root.TryGetProperty("comment", out var c) && c.ValueKind == JsonValueKind.String
             ? c.GetString()
             : null;

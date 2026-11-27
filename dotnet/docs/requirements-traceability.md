@@ -12,8 +12,24 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**449 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮钉住「向不可写点位写入」的逐条结果码 `point.not_writable`：错误表
+当前测试基线：**450 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例、**修一处缺陷**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮钉住「配置类端点收到 JSON 合法但不是对象的请求体」不许冒成
+500 `internal.error`：错误表 `northbound-api.md` 的 500 行明列这个码，但此前**零断言**；更要紧的是它对
+「请求体形状写错」也可达——`ReadConfigTextAsync` 用 `root.TryGetProperty("config"/"json")` 判断是不是
+`{ "config": ... }` 信封，而 `JsonElement.TryGetProperty` 在根节点不是对象（数组、数字、字符串）时会抛裸
+`InvalidOperationException`，一路冒到最外层兜底 catch 就是 500 `internal.error`，把客户端格式错误误报成网关
+故障，与同一段代码里「请求体不是 JSON 就归 422，这明显是调用方的问题」自相矛盾。本轮先用量例拿到 RED 证据
+（`POST /api/v1/config/validate` 传 `[]` → 实测 500），再用探针断言确认那个 500 的 `error.code` 就是
+`internal.error`，然后修 `ReadConfigTextAsync`：根节点非对象时原样交给 `ConfigStore` 解析，由它按
+「配置必须是 JSON 对象」给出问题清单。新增 `contract/config_non_object_body_is_client_error` 钉住三个调用点：
+`validate` → 200 + `valid:false` + 非空 `problems[]`；`import` → 422 `config.invalid`（它连迁移都做不了时
+直接拒绝，与 `schemaVersion` 高于本版本一致）；`apply` → 422 `config.invalid`；并复核 `/api/v1/devices`
+仍正常，坏请求没动过运行中的配置。非空验证：把守卫条件改成恒假（等价于回退修复）→ 实测 FAIL
+（`a JSON array body is a client problem, not a gateway fault: expected <OK>, got <InternalServerError>`），
+恢复后源码与 HEAD 一致、用例 PASS（4.4 s）。顺带记录：修复后 500 兜底只剩真正未预期异常，
+**不存在**确定性的 API 输入路径，按口径不为它编造用例，只保留这处已修掉的真实可达证据。
+验证受工作站他人进程占满影响（load 常 4-12、`mount.ntfs` 持续高占用），靠低负载窗口跑成。
+上一轮（449 条、新增 1 条）钉住「向不可写点位写入」的逐条结果码 `point.not_writable`：错误表
 `northbound-api.md` 的端点专属段明列这个码，但此前**零断言**——既有写用例（`write_returns_per_point_results`、
 `write_values_are_engineering_units`）写的都是可写点位，从没有配置 `writable: false` 的点位来走过这条路径。
 它**不是 4xx**：写端点把批量里每个点位各自判一遍，不可写的点位不抛异常，而是在自己的结果里标
