@@ -12,8 +12,23 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**447 条**（带 `--opcua` 全量；本轮**不新增用例**，只加强既有 `contract/auth_roles_are_enforced`
-的断言。全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮钉住越权/权限拒绝的 `auth.forbidden`：
+当前测试基线：**448 条**（带 `--opcua` 全量；本轮**新增 1 条**契约用例。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮钉住口令策略拒绝 400 `auth.weak_password`：错误表
+`northbound-api.md` 的 400 行明列这个码，但此前**零断言**——既有用例要么不传口令（服务端生成合法临时口令，
+见 `user_create_rejects_invalid_id`）、要么用合法的强新口令（见 `auth_change_password_rejects_wrong_current`），
+刻意绕开了口令校验。`UserStore.ValidatePassword` 有**三条独立分支**，分别由三个 REST 调用点到达，本轮
+新增 `contract/weak_password_is_rejected` 三条都钉住：（1）太短（&lt; 8 字符）→ 新建账号时显式给弱口令
+（`RestApi.Users` 的 create）；（2）太长（&gt; 128 字符）→ 重置一个已有账号的口令（`RestApi.Users` 的
+reset-password）；（3）与当前口令相同 → 改密时把新口令设成当前口令（`RestApi.Auth` 的 change-password）。
+三条都必须是 400 + `error.code == auth.weak_password`；另复核被拒的创建没留下半拉账号（`/api/v1/users`
+里没有 `weak-short`）。用「合法强口令」作对照、把弱口令三条分支分别触发，code 一眼分清是「口令太弱」
+而不是「id 写错」或「当前口令错」。非空验证（三条分支各自独立扰动，全部运行期实测；TUnit 首断言即停，
+每次只留一个扰动、单独跑）：（1）`ValidatePassword` 长度下限分支 code 改成 `auth.weak_password_short` →
+实测 FAIL（太短断言）；（2）长度上限分支改成 `auth.weak_password_long`（下限不动）→ 太短断言仍过、太长安言
+FAIL；（3）「与当前相同」分支改成 `auth.weak_password_same`（前两条不动）→ 太短/太长安言仍过、相同断言 FAIL，
+证明是第三条独立分支。三处各自恢复后源码与 HEAD 字节一致、用例 PASS。验证受工作站他人进程占满影响
+（load 常 7-12、`mount.ntfs` 持续高占用），靠后台监视器等低负载窗口跑成。
+上一轮（447 条、不新增用例）加强既有 `contract/auth_roles_are_enforced` 的断言，钉住越权/权限拒绝的 `auth.forbidden`：
 错误表 `northbound-api.md` 的 403 行明列这个码，但 `auth_roles_are_enforced` 此前只断言了 4 处 403 的
 **状态码**、从没点名 `error.code`——403 也可能是 `auth.password_change_required`（未改临时口令）或别的码，
 运维要看 code 分清「权限不够」还是「得先改密」。本轮在既有 4 条 403 上各补一句 `error.code == auth.forbidden`，

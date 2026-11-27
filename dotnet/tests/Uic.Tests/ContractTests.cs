@@ -93,6 +93,7 @@ internal static class ContractTests
             AuthChangePasswordRejectsWrongCurrent));
         tests.Add(new TestCase("contract/auth_change_password_rejects_api_token",
             AuthChangePasswordRejectsApiToken));
+        tests.Add(new TestCase("contract/weak_password_is_rejected", WeakPasswordIsRejected));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -2856,6 +2857,90 @@ internal static class ContractTests
                 t.Equal("auth.not_a_user",
                     error.RootElement.GetProperty("error").GetProperty("code").GetString(),
                     "the code says this identity is not a user account, not a password mistake");
+            }
+        });
+    }
+
+    /// <summary>
+    /// 口令策略拒绝（400 auth.weak_password）：错误表 northbound-api.md 的 400 行明列
+    /// 这个码，但此前零断言——既有用例要么不传口令（服务端生成合法临时口令）、要么
+    /// 用合法的强新口令，刻意绕开了口令校验。UserStore.ValidatePassword 有三条独立分支，
+    /// 分别由三个 REST 调用点到达，三条都必须 400 + error.code == auth.weak_password：
+    /// （1）太短（&lt; 8 字符）→ 新建账号时显式给弱口令（RestApi.Users 的 create）；
+    /// （2）太长（&gt; 128 字符）→ 重置一个已有账号的口令（RestApi.Users 的 reset-password）；
+    /// （3）与当前口令相同 → 改密时把新口令设成当前口令（RestApi.Auth 的 change-password）。
+    /// 三条分支各自可能被删，故分别点名；另复核被拒的创建没留下半拉账号。
+    /// </summary>
+    private static Task WeakPasswordIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // （1）太短：新建账号时显式给一个 7 字符口令（短于 8）。
+            var shortPw = await host.Client.SendAsync(
+                PostWith("/api/v1/users",
+                    JsonSerializer.Serialize(new
+                    {
+                        id = "weak-short", role = "viewer", password = "short7!"
+                    }), Token), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, shortPw.StatusCode,
+                "a too-short password is rejected");
+            using (var error = await ReadJsonAsync(t, shortPw))
+            {
+                t.Equal("auth.weak_password",
+                    error.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "a too-short password names auth.weak_password (length lower bound)");
+            }
+
+            // 被拒的创建不留半拉账号：这个 id 不该出现在用户列表里。
+            var list = await host.Client.SendAsync(GetWith("/api/v1/users", Token), t.Ct);
+            using (var users = await ReadJsonAsync(t, list))
+            {
+                t.Ok(users.RootElement.GetProperty("items").EnumerateArray()
+                        .All(u => u.GetProperty("id").GetString() != "weak-short"),
+                    "the rejected short-password create left no account behind");
+            }
+
+            // （2）太长：先建一个合法账号，再把它的口令重置成 129 字符。
+            var created = await host.Client.SendAsync(
+                PostWith("/api/v1/users",
+                    JsonSerializer.Serialize(new
+                    {
+                        id = "weak-long", role = "viewer", password = "initial-secret-123"
+                    }), Token), t.Ct);
+            t.Equal(HttpStatusCode.OK, created.StatusCode,
+                "the account for the long-password case is created");
+
+            var tooLong = new string('a', 129);
+            var reset = await host.Client.SendAsync(
+                PostWith("/api/v1/users/weak-long/reset-password",
+                    JsonSerializer.Serialize(new { password = tooLong }), Token), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, reset.StatusCode,
+                "a too-long password is rejected");
+            using (var error = await ReadJsonAsync(t, reset))
+            {
+                t.Equal("auth.weak_password",
+                    error.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "a too-long password names auth.weak_password (length upper bound)");
+            }
+
+            // （3）与当前口令相同：SignInAsAsync 会把初始口令改成「<初始>-changed」，
+            // 那才是当前真实口令；改密时把新口令设成同一个值必须被拒。
+            const string current = "initial-secret-123-changed";
+            var token = await SignInAsAsync(t, host, "weak-same", Roles.Operator, "initial-secret-123");
+
+            var same = await host.Client.SendAsync(
+                PostWith("/api/v1/auth/password",
+                    JsonSerializer.Serialize(new { currentPassword = current, newPassword = current }),
+                    token), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, same.StatusCode,
+                "reusing the current password as the new one is rejected");
+            using (var error = await ReadJsonAsync(t, same))
+            {
+                t.Equal("auth.weak_password",
+                    error.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "reusing the current password names auth.weak_password (must differ)");
             }
         });
     }
