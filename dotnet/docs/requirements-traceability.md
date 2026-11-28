@@ -12,8 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**453 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**给一处安全相关的配置门补上断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `northbound.mqtt.commands` 的「默认关」断言：`configuration.md`
+当前测试基线：**454 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**把 host 入口一处只写在文档里的配置消费抽出来断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `rest.staticRoot` 的「选目录」断言：`configuration.md`
+写 `staticRoot` 为「前端静态目录；为空时用宿主目录下的 `wwwroot`」，代码确实在 `Program.RunAsync` 里
+用 `cli.WebRoot ?? staticRoot ?? <base>/wwwroot` 选目录、并「目录含 index.html 才启用静态服务」。
+但这段选择只发生在 host 入口——进程内契约用例构造的是 `RestApi`，根本不经过 `Program`，测试套件里
+此前对它**零断言**（`SdkTests` 那几条是 `uic check` 与程序集边界，够不到这里）。为了有真实落点，
+本轮把那 6 行选择逻辑抽成 `Program.ResolveWebRoot` 纯函数（行为不变，`RunAsync` 改为调用它），
+新增 `host/web_root_precedence`：用宿主真实调用的同一份逻辑断言三级优先级（`--web` 覆盖
+`staticRoot` 覆盖默认 `wwwroot`）与 index.html 门槛（配了目录但缺 index.html 不得启用静态服务）。
+非空验证：把 `?? configuredStaticRoot` 配置层去掉（等价于 staticRoot 失效）→ rebuild → 实测 FAIL，
+文案 `staticRoot overrides the default wwwroot: expected <.../configured>, got <.../wwwroot>`；
+恢复后源码与 HEAD 一致、用例 PASS。文档同步：`testing.md` 新增 `host/*` 组（1 条）。
+上一轮（453 条、新增 1 条、给一处安全相关的配置门补上断言）补 `northbound.mqtt.commands` 的「默认关」断言：`configuration.md`
 写得很清楚——`commands` 默认 `false`，而这一版 MQTT 命令没有用户身份（TLS 只保护链路、不认证发布者），
 所以「默认关」就是唯一的防线；代码里 `GatewayRuntime.ConfigureSinks` 也确实用 `if (mqtt.Commands)`
 决定要不要 `new MqttCommandSink`（构造时登记订阅）。但整套 `mqtt/command_*` 用例都是直接

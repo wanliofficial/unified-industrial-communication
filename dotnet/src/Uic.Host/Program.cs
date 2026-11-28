@@ -64,6 +64,23 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// 选前端静态目录：<c>--web</c> 覆盖配置，配置覆盖宿主目录下的 <c>wwwroot</c>。
+    /// 只有目录存在且含 <c>index.html</c> 时才启用静态文件服务；否则退化为一段纯文本提示
+    /// （一个空目录、或漏了 <c>index.html</c> 的目录会让 SPA 整页 404，比直接说明更误导）。
+    ///
+    /// 这段选择只发生在 host 入口，进程内契约测试构造的是 <c>RestApi</c>、走不到它，
+    /// 所以单独抽成纯函数，好钉住三级优先级与 <c>index.html</c> 这道门槛。
+    /// </summary>
+    internal static (string Root, bool HasIndex) ResolveWebRoot(
+        string? cliWebRoot, string? configuredStaticRoot, string baseDirectory)
+    {
+        var root = cliWebRoot
+                   ?? configuredStaticRoot
+                   ?? Path.Combine(baseDirectory, "wwwroot");
+        return (root, Directory.Exists(root) && File.Exists(Path.Combine(root, "index.html")));
+    }
+
     // ------------------------------------------------------------------
     // 凭据工具
     // ------------------------------------------------------------------
@@ -431,11 +448,8 @@ internal static class Program
         }
 
         var listen = cli.Listen ?? bootstrap.Northbound.Rest.Listen;
-        var webRoot = cli.WebRoot
-                      ?? bootstrap.Northbound.Rest.StaticRoot
-                      ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
-
-        var hasWeb = Directory.Exists(webRoot) && File.Exists(Path.Combine(webRoot, "index.html"));
+        var (webRoot, hasWeb) = ResolveWebRoot(
+            cli.WebRoot, bootstrap.Northbound.Rest.StaticRoot, AppContext.BaseDirectory);
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
