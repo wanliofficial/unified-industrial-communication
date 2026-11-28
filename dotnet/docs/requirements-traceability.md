@@ -12,8 +12,22 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**452 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**给一处只写在文档里的配置上限补上断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `storage.outboxMaxBytes` 的断言：`configuration.md`
+当前测试基线：**453 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**给一处安全相关的配置门补上断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `northbound.mqtt.commands` 的「默认关」断言：`configuration.md`
+写得很清楚——`commands` 默认 `false`，而这一版 MQTT 命令没有用户身份（TLS 只保护链路、不认证发布者），
+所以「默认关」就是唯一的防线；代码里 `GatewayRuntime.ConfigureSinks` 也确实用 `if (mqtt.Commands)`
+决定要不要 `new MqttCommandSink`（构造时登记订阅）。但整套 `mqtt/command_*` 用例都是直接
+`new MqttCommandSink`（测试内的 `Options` 写死 `Commands = true`），**绕开了那道门**——把
+`if (mqtt.Commands)` 删掉、或把默认值改成 `true`，那些用例照样全绿，而线上会悄悄多出一条
+任何人可写的匿名命令通道。新增 `lifecycle/mqtt_commands_stay_closed_until_enabled`：走真实
+`GatewayRuntime.CreateAsync` + `ApplyConfigAsync`，MQTT 指向测试内 Broker——`commands=false` 时
+先等到 sink 连上并补发 `uic/lifecycle-site/$birth`（证明它确实活着、在发布），再断言 Broker
+上命令主题 `uic/lifecycle-site/$command` 零订阅；随后 apply 一份 `commands=true` 的配置，等到
+命令主题被订阅，证明门确实由配置控制、不是死码。非空验证：把 `if (mqtt.Commands)` 改成 `if (true)`
+→ rebuild → 实测 FAIL，文案 `commands=false must not subscribe to the command topic (subscribed:
+uic/lifecycle-site/$command)`；恢复后源码与 HEAD 一致、用例 PASS。文档同步：`testing.md`
+lifecycle 组 7→8。
+上一轮（452 条、新增 1 条、给一处只写在文档里的配置上限补上断言）补 `storage.outboxMaxBytes` 的断言：`configuration.md`
 把它写成「队列字节上限（256 MiB）」，`OutboxQueue.Enqueue` 的裁剪条件确实是
 `Count > MaxRecords || EstimateBytesLocked > MaxBytes`（两条 OR 支路），但 outbox 既有用例只压过
 条数上限（`drops_oldest_when_full` 用 `maxRecords:3`）和 TTL（`drops_expired_records` 用 `ttl:50ms`），
@@ -26,7 +40,7 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 文案 `the queue is capped by bytes, not by the record count: expected <2>, got <4>`；恢复后源码与
 HEAD 一致、用例 PASS。文档同步：`testing.md` outbox 组 12→13，并把「三重上限」展开成
 「条数/字节/TTL 各有独立用例、字节那条专压字节支路」。
-上一轮（451 条、新增 1 条、让一处死配置真正生效）补 `northbound.mqtt.publishedSnapshotOnStart`：`configuration.md`
+再上一轮（451 条、新增 1 条、让一处死配置真正生效）补 `northbound.mqtt.publishedSnapshotOnStart`：`configuration.md`
 把这个开关写成「启动时补发一次当前快照」（默认 `true`），但全仓只有定义和文档、**没有任何代码读它**——
 `MqttSink.OnConnectedAsync` 每次连上 Broker 都无条件回放全部已知 `$state`，所以「关掉回放」这件事
 根本不存在，文档承诺的是个空开关。该轮让开关真正生效：`$birth` 仍每次连上补发（Broker 重启会清

@@ -34,6 +34,8 @@ internal static class LifecycleTests
             UnpersistedApplyRollsTheDevicesBack));
         tests.Add(new TestCase("lifecycle/bad_mqtt_ca_fails_before_anything_changes",
             BadMqttCaFailsBeforeAnythingChanges));
+        tests.Add(new TestCase("lifecycle/mqtt_commands_stay_closed_until_enabled",
+            MqttCommandsStayClosedUntilEnabled));
         tests.Add(new TestCase("lifecycle/channel_concurrency_follows_hot_update",
             ChannelConcurrencyFollowsHotUpdate));
     }
@@ -486,6 +488,97 @@ internal static class LifecycleTests
         finally
         {
             await runtime.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// commands 默认关闭时，配置 apply 不得把命令通道开出来。
+    ///
+    /// 这一版 MQTT 命令没有用户身份（TLS 只保护链路、不认证发布者），所以
+    /// 「默认关」就是唯一的防线：只要不显式打开，就不该在 Broker 上留下一条
+    /// 任何人可写的订阅。整套 <c>mqtt/command_*</c> 用例都是直接 new MqttCommandSink
+    /// （Options 里写死 Commands=true），绕开了 <c>GatewayRuntime</c> 里那道
+    /// <c>if (mqtt.Commands)</c> 的门——把门删掉、或把默认值改成 true，那些用例照样
+    /// 全绿，而线上会悄悄多出一条匿名写通道。这条走真实 runtime + 配置 apply 钉住：
+    /// 默认关时 Broker 只看到连接与 <c>$birth</c>/状态发布、命令主题零订阅；显式打开后
+    /// 命令主题才被订阅。
+    /// </summary>
+    private static async Task MqttCommandsStayClosedUntilEnabled(TestContext t)
+    {
+        await using var broker = new FakeMqttBroker();
+        using var logs = LoggerFactory.Create(b => { b.ClearProviders(); });
+        var ring = new RingBufferLogProvider(128);
+
+        var runtime = await GatewayRuntime.CreateAsync(
+            new RuntimeOptions
+            {
+                DataDir = t.TempDir,
+                GatewayVersion = "0.0.0-test",
+                Fallback = () => RuntimeConfig(baseline: "42"),
+            },
+            RuntimeDrivers(),
+            logs,
+            ring,
+            t.Ct);
+
+        try
+        {
+            const string commandTopic = "uic/lifecycle-site/$command";
+
+            // 默认（Commands 不打开）：sink 必须连上并补发 $birth，但命令主题不得被订阅。
+            await runtime.ApplyConfigAsync(
+                WithMqtt(RuntimeConfig(baseline: "42"), broker.Port, commands: false), "probe-off", t.Ct);
+
+            await WaitUntil(t, () => broker.Connects.Count >= 1,
+                "the mqtt sink connects even with commands off");
+            await WaitUntil(t, () => broker.Published.Any(p => p.Topic == "uic/lifecycle-site/$birth"),
+                "the sink publishes $birth while the command channel is closed");
+            t.Ok(broker.Subscriptions.All(s => s.Topic != commandTopic),
+                "commands=false must not subscribe to the command topic (subscribed: " +
+                string.Join(", ", broker.Subscriptions.Select(s => s.Topic)) + ")");
+
+            // 显式打开：命令主题被订阅，证明门确实由配置控制、不是死码。
+            await runtime.ApplyConfigAsync(
+                WithMqtt(RuntimeConfig(baseline: "42"), broker.Port, commands: true), "probe-on", t.Ct);
+
+            await WaitUntil(t, () => broker.Subscriptions.Any(s => s.Topic == commandTopic),
+                "commands=true subscribes to the command topic");
+        }
+        finally
+        {
+            await runtime.DisposeAsync();
+        }
+    }
+
+    /// <summary>在基线配置上打开 MQTT、指向测试 Broker；<paramref name="commands"/> 控制命令通道。</summary>
+    private static ConfigDocument WithMqtt(ConfigDocument baseline, int port, bool commands) => new()
+    {
+        SchemaVersion = baseline.SchemaVersion,
+        Site = baseline.Site,
+        Channels = baseline.Channels,
+        Devices = baseline.Devices,
+        Northbound = new NorthboundOptions
+        {
+            Rest = baseline.Northbound.Rest,
+            OpcUa = baseline.Northbound.OpcUa,
+            Mqtt = new MqttOptions
+            {
+                Enabled = true,
+                Host = "127.0.0.1",
+                Port = port,
+                Commands = commands,
+            },
+        },
+    };
+
+    private static async Task WaitUntil(TestContext t, Func<bool> condition, string what, int timeoutMs = 8000)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.ElapsedMilliseconds > timeoutMs)
+                t.Fail($"{what} (waited {clock.ElapsedMilliseconds} ms)");
+            await Task.Delay(20, t.Ct);
         }
     }
 
