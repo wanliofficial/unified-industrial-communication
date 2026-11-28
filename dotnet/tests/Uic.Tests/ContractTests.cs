@@ -96,6 +96,7 @@ internal static class ContractTests
             AuthChangePasswordRejectsApiToken));
         tests.Add(new TestCase("contract/weak_password_is_rejected", WeakPasswordIsRejected));
         tests.Add(new TestCase("contract/point_write_to_readonly_is_rejected", PointWriteToReadonlyIsRejected));
+        tests.Add(new TestCase("contract/write_value_type_mismatch_is_rejected", WriteValueTypeMismatchIsRejected));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -3060,6 +3061,60 @@ internal static class ContractTests
             t.Equal("point.not_writable",
                 result.GetProperty("error").GetString(),
                 "the detail names point.not_writable");
+        });
+    }
+
+    /// <summary>
+    /// 写入值的类型与点位配置的 dataType 不符 → 逐条结果里 ok=false、quality="bad"、
+    /// error 以 `value.type_mismatch` 开头。与 point.not_writable 同为批量写入的 per-item
+    /// 结果（HTTP 仍 200），在写提交到驱动之前就被网关拦下。
+    ///
+    /// 这条此前零断言：既有写用例写的都是类型匹配的値，从没有「给 float64 点位发 uint16」
+    /// 来过这条路径。它和 point.not_writable 一样是「形状/能力校验」，删掉那段
+    /// (`item.Value.Type != point.DataType`) 后，类型不符的值会被一路送到引擎/驱动——
+    /// 要么在更深处以更含糊的方式失败，要么被静默塞进寄存器，现场看不出是「值类型写错」。
+    /// 同一批里再放一个类型正确的写入，证明这个拒绝是逐点的、不株连同批的其它写入。
+    /// </summary>
+    private static Task WriteValueTypeMismatchIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // temp 是 float64（见 BuildConfig）：故意发一个 uint16 值过去制造类型不符；
+            // flag 是 bool：类型正确，应当照常写入，证明拒绝是逐点的。
+            var body = """
+                       {
+                         "writes": [
+                           { "point": "temp", "value": { "type": "uint16", "num": 11 }, "confirm": true },
+                           { "point": "flag", "value": { "type": "bool", "num": 1 }, "confirm": true }
+                         ]
+                       }
+                       """;
+
+            var response = await host.Client.SendAsync(Post("/api/v1/points/v1/write", body), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "a type-mismatched point fails inside the per-item result, not as a 4xx");
+
+            using var document = await ReadJsonAsync(t, response);
+            var results = document.RootElement.GetProperty("results")
+                .EnumerateArray()
+                .ToDictionary(r => r.GetProperty("point").GetString()!, r => r);
+
+            t.Equal(2, results.Count, "one result per write item");
+
+            var mismatch = results["temp"];
+            t.Equal(false, mismatch.GetProperty("ok").GetBoolean(),
+                "a value whose type does not match the point dataType is not ok");
+            t.Equal("bad", mismatch.GetProperty("quality").GetString(),
+                "a type mismatch is reported with the bad quality");
+            var mismatchError = mismatch.GetProperty("error").GetString() ?? "";
+            t.Ok(mismatchError.StartsWith("value.type_mismatch"),
+                $"the detail names value.type_mismatch, was <{mismatchError}>");
+
+            var good = results["flag"];
+            t.Equal(true, good.GetProperty("ok").GetBoolean(),
+                "the correctly-typed write in the same batch is unaffected");
         });
     }
 

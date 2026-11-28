@@ -12,8 +12,18 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**455 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住文档点名但 MQTT 通道零断言的破坏性命令拒绝**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `outbox.drop` 的 MQTT 拒绝：`northbound-api.md` 下行命令一节明列
+当前测试基线：**456 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住写端点逐点类型校验此前零断言的 `value.type_mismatch` 结果码**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补写端点 `value.type_mismatch`：`northbound-api.md` 写一节列了
+写入值必须按点位工程量/类型提交，代码 `RestApi.Devices.cs` 在写提交到驱动之前用 `item.Value.Type != point.DataType`
+逐点校验，类型不符就把它标成 per-item 结果 `ok:false`、`quality:bad`、error 以 `value.type_mismatch` 开头（HTTP 仍 200，
+与 `point.not_writable` 同属批量写入的逐点结果）。但既有写用例写的都是类型匹配的値，这条此前**零断言**——删掉那段
+校验，类型不符的值会被一路送到引擎/驱动，要么在更深处以更含糊的方式失败，要么被静默塞进寄存器，现场看不出是
+「值类型写错」。新增 `contract/write_value_type_mismatch_is_rejected`：给 float64 的 temp 发一个 uint16 值 →
+断言逐点结果 ok=false / quality=bad / error 以 `value.type_mismatch` 开头；同批再放一个类型正确的 flag 写入，证明拒绝
+是逐点、不株连同批其它写入。非空验证：删掉那段类型校验 → rebuild → 实测 FAIL，文案
+`a value whose type does not match the point dataType is not ok: expected <False>, got <True>`（uint16 写 float64 反而成功）；
+恢复后源码与 HEAD 一致、用例 PASS。文档同步：`testing.md` contract 组 65→66。
+上一轮（455 条、新增 1 条、钉住文档点名但 MQTT 通道零断言的破坏性命令拒绝）补 `outbox.drop` 的 MQTT 拒绝：`northbound-api.md` 下行命令一节明列
 「`config.rollback` 与 `outbox.drop` 固定返回 `command.forbidden`：这一版 MQTT 命令没有用户身份……丢弃队列必须
 留在可挂 Bearer Token 的 REST 上」。但既有 `command_privileged_action_is_forbidden` 只发了 `config.rollback` 一条，
 `outbox.drop` 从未被 MQTT 用例点过名——删掉 `CommandExecutor` 里那道 `Require(scope, CommandScope.OutboxDrop, ...)`
