@@ -97,6 +97,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/weak_password_is_rejected", WeakPasswordIsRejected));
         tests.Add(new TestCase("contract/point_write_to_readonly_is_rejected", PointWriteToReadonlyIsRejected));
         tests.Add(new TestCase("contract/write_value_type_mismatch_is_rejected", WriteValueTypeMismatchIsRejected));
+        tests.Add(new TestCase("contract/write_unknown_point_is_rejected_per_item", WriteUnknownPointIsRejectedPerItem));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -3115,6 +3116,57 @@ internal static class ContractTests
             var good = results["flag"];
             t.Equal(true, good.GetProperty("ok").GetBoolean(),
                 "the correctly-typed write in the same batch is unaffected");
+        });
+    }
+
+    /// <summary>
+    /// 写端点收到一个配置里不存在的点位 ID → 逐条结果里 ok=false、quality="bad"、
+    /// error 是 <c>point.not_found: '&lt;id&gt;' is not configured</c>。
+    ///
+    /// 这与「设备本身不存在」的 404 是两件事：设备存在、点位不存在时 HTTP 仍是 200，
+    /// 拒绝发生在逐条结果里。这条此前零断言——读端点的 404 只钉了错误信封，
+    /// 写端点的 per-item 结果码是独立路径，删掉 <c>FirstOrDefault</c> 的 null 分支
+    /// 后对应的写入会被静默吞掉或走到更含糊的质量码，而批量写入整体仍 200。
+    /// 同批放一个已知点位证明拒绝是逐点的。
+    /// </summary>
+    private static Task WriteUnknownPointIsRejectedPerItem(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            var body = """
+                       {
+                         "writes": [
+                           { "point": "nosuch", "value": { "type": "float64", "num": 1 } },
+                           { "point": "temp", "value": { "type": "float64", "num": 2 } }
+                         ]
+                       }
+                       """;
+
+            var response = await host.Client.SendAsync(Post("/api/v1/points/v1/write", body), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "an unknown point fails inside the per-item result, not as a 4xx");
+
+            using var document = await ReadJsonAsync(t, response);
+            var results = document.RootElement.GetProperty("results")
+                .EnumerateArray()
+                .ToDictionary(r => r.GetProperty("point").GetString()!, r => r);
+
+            t.Equal(2, results.Count, "one result per write item");
+
+            var unknown = results["nosuch"];
+            t.Equal(false, unknown.GetProperty("ok").GetBoolean(),
+                "a write to an unknown point is not ok");
+            t.Equal("bad", unknown.GetProperty("quality").GetString(),
+                "an unknown point is reported with the bad quality");
+            t.Equal("point.not_found: 'nosuch' is not configured",
+                unknown.GetProperty("error").GetString(),
+                "the detail names the missing point with the documented message shape");
+
+            var known = results["temp"];
+            t.Equal(true, known.GetProperty("ok").GetBoolean(),
+                "the known point in the same batch is unaffected");
         });
     }
 
