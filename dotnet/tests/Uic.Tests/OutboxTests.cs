@@ -18,6 +18,7 @@ internal static class OutboxTests
         tests.Add(new TestCase("outbox/batches_respect_batch_size", BatchesRespectBatchSize));
         tests.Add(new TestCase("outbox/partitions_are_independent", PartitionsAreIndependent));
         tests.Add(new TestCase("outbox/drops_oldest_when_full", DropsOldestWhenFull));
+        tests.Add(new TestCase("outbox/drops_oldest_when_byte_cap_reached", DropsOldestWhenByteCapReached));
         tests.Add(new TestCase("outbox/dropped_last_hour_falls_out_of_the_window", DroppedLastHourFallsOutOfTheWindow));
         tests.Add(new TestCase("outbox/drops_expired_records", DropsExpiredRecords));
         tests.Add(new TestCase("outbox/tolerates_a_torn_last_line", ToleratesTornLastLine));
@@ -56,10 +57,11 @@ internal static class OutboxTests
         public string[] Delivered() => Batches.SelectMany(b => b).ToArray();
     }
 
-    private static OutboxOptions FastOptions(int batchSize = 64, int maxRecords = 100_000, TimeSpan? ttl = null) => new()
+    private static OutboxOptions FastOptions(int batchSize = 64, int maxRecords = 100_000, TimeSpan? ttl = null, long? maxBytes = null) => new()
     {
         BatchSize = batchSize,
         MaxRecords = maxRecords,
+        MaxBytes = maxBytes ?? (256L * 1024 * 1024),
         Ttl = ttl ?? TimeSpan.FromHours(24),
         FlushInterval = TimeSpan.FromMilliseconds(20),
         CompactThresholdBytes = long.MaxValue,
@@ -185,6 +187,31 @@ internal static class OutboxTests
             queue.RegisterSink(sink);
             await queue.FlushAsync(t.Ct);
             t.Equal("r3", sink.Delivered()[0], "oldest records are the ones dropped");
+        });
+    }
+
+    private static Task DropsOldestWhenByteCapReached(TestContext t)
+    {
+        return RunAsync(t, async () =>
+        {
+            // 只压字节上限：条数上限保持默认 100000，确保触发裁剪的是字节支路
+            // （EstimateBytesLocked > MaxBytes），而不是条数支路（Count > MaxRecords）。
+            // 每条记录 = payload.Length + 48（EstimateBytesLocked 的固定开销），
+            // 2 字符载荷每条 50 字节，上限设成 100 即只容得下 2 条。
+            await using var queue = new OutboxQueue(t.TempDir, FastOptions(maxBytes: 100));
+
+            for (var i = 1; i <= 4; i++) queue.Enqueue("journal", "r" + i);
+
+            var stats = queue.Stats();
+            t.Equal(2L, stats.Pending, "the queue is capped by bytes, not by the record count");
+            t.Equal(100L, stats.Bytes, "the byte estimate sits right at the cap");
+            t.Equal(2L, stats.DroppedTotal, "byte-cap drops are counted, not silently swallowed");
+
+            // 丢的是最旧的：现场更关心「刚才发生了什么」。
+            var sink = new RecordingSink("journal");
+            queue.RegisterSink(sink);
+            await queue.FlushAsync(t.Ct);
+            t.Equal("r3", sink.Delivered()[0], "the byte cap keeps the newest records and drops the oldest");
         });
     }
 

@@ -12,11 +12,24 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**451 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**让一处死配置真正生效**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `northbound.mqtt.publishedSnapshotOnStart`：`configuration.md`
+当前测试基线：**452 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**给一处只写在文档里的配置上限补上断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `storage.outboxMaxBytes` 的断言：`configuration.md`
+把它写成「队列字节上限（256 MiB）」，`OutboxQueue.Enqueue` 的裁剪条件确实是
+`Count > MaxRecords || EstimateBytesLocked > MaxBytes`（两条 OR 支路），但 outbox 既有用例只压过
+条数上限（`drops_oldest_when_full` 用 `maxRecords:3`）和 TTL（`drops_expired_records` 用 `ttl:50ms`），
+**字节上限这条 OR 支路此前零断言**——把 `|| EstimateBytesLocked() > options.MaxBytes` 整段删掉，
+队列会无上限涨、所有 outbox 用例照样全绿，文档承诺的「字节上限」其实没人守。新增
+`outbox/drops_oldest_when_byte_cap_reached`：把条数上限保持默认 10 万、只把 `MaxBytes` 压到 100
+（每条记录 `payload.Length+48`、2 字符载荷每条 50 字节，上限容得下 2 条），连发 4 条 → 断言
+`Pending==2`、`Bytes==100`（正好卡在上限）、`DroppedTotal==2`，且存活的是最新的 `r3`/`r4`
+（丢最旧）。条数放到默认 10 万是为把触发唯一钉在字节支路上：删掉字节分支后实测 FAIL，
+文案 `the queue is capped by bytes, not by the record count: expected <2>, got <4>`；恢复后源码与
+HEAD 一致、用例 PASS。文档同步：`testing.md` outbox 组 12→13，并把「三重上限」展开成
+「条数/字节/TTL 各有独立用例、字节那条专压字节支路」。
+上一轮（451 条、新增 1 条、让一处死配置真正生效）补 `northbound.mqtt.publishedSnapshotOnStart`：`configuration.md`
 把这个开关写成「启动时补发一次当前快照」（默认 `true`），但全仓只有定义和文档、**没有任何代码读它**——
 `MqttSink.OnConnectedAsync` 每次连上 Broker 都无条件回放全部已知 `$state`，所以「关掉回放」这件事
-根本不存在，文档承诺的是个空开关。本轮让开关真正生效：`$birth` 仍每次连上补发（Broker 重启会清
+根本不存在，文档承诺的是个空开关。该轮让开关真正生效：`$birth` 仍每次连上补发（Broker 重启会清
 retained，网关在线标记不能丢），已知 `$state` 的回放由该开关控制。新增 `mqtt/snapshot_replay_can_be_disabled`：
 用测试内 broker 连上 → 发一条状态 → 断线重连 → 断言 `$birth` 仍补发、`$state` 计数在 2.5 s 稳定窗口后
 仍是 1（确认回放确实没发生，而不是取样太早）。非空验证：把守卫改成恒真（即恢复无条件回放）→ 实测
