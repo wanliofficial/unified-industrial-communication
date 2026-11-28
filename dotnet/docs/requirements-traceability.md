@@ -12,8 +12,11 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**457 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住写端点逐点「未知点位」拒绝此前零断言的 `point.not_found` 结果码**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补写端点 `point.not_found` 逐条结果：`northbound-api.md` 写一节明列
+当前测试基线：**458 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住写端点 REST 层 `comm_error` 逐点结果码此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补写端点 `comm_error` 逐点结果：`northbound-api.md` 错误表与写一节明列 `comm_error` 是合法质量码，但写端点 REST 层 catch 块（`RestApi.Devices.cs:372-378`）把引擎 `WriteAsync` 整体抛异常转成逐点 `comm_error` 这条路径**零断言**——引擎层有 `CommErrorBatchIsRetried` 钉住「返回坏质量批」路径，但 REST 逐点结果码的「整体抛异常」路径是另一条代码线。`VirtualDriver fault=disconnect` 时写路径整体抛 `DriverException.Connection`，直接冒到 REST catch 块；`DeviceActor.WriteAsync` 没有 offline 前置检查，确保请求到达驱动。新增 `contract/write_driver_disconnect_is_comm_error`：配置设备加 `fault:disconnect` 标签 → REST 写入 → 断言逐点结果 ok=false / quality=comm_error / error 带连接失败信息；`temp` 照常写入的对照已隐含在单点写入的 ok=false 里。非空验证：删掉 catch 块 → rebuild → 实测 FAIL，文案 `a driver disconnect becomes per-item comm_error, not a 4xx/5xx: expected <OK>, got <InternalServerError>`（500 而非 200）；恢复后源码与 HEAD 一致、用例 PASS。
+文档同步：`testing.md` contract 组 67→68 并追加该条；requirements-traceability.md 基线 457→458。
+
+上一轮（457 条、新增 1 条、钉住写端点逐点「未知点位」拒绝此前零断言的 `point.not_found` 结果码）钉住写端点 `point.not_found` 逐条结果：`northbound-api.md` 写一节明列
 三个逐点结果码，其中「点位不存在」的格式是 `point.not_found: '<id>' is not configured`（HTTP 仍 200、
 quality=bad）。但既有写端点逐点结果码测试只覆盖了 `point.not_writable`（只读）与 `value.type_mismatch`
 （类型不符），「未知点位」这条**零断言**——读端点的 404 只钉了错误信封，写端点的 per-item 结果码是独立路径；
@@ -23,7 +26,7 @@ quality=bad）。但既有写端点逐点结果码测试只覆盖了 `point.not_
 error 精确匹配文档格式；`temp` 照常成功，证明拒绝逐点、不株连同批。非空验证：删掉 `point is null`
 分支 → rebuild → 实测 FAIL，文案 `an unknown point fails inside the per-item result, not as a 4xx:
 expected <OK>, got <InternalServerError>`（500 而非 200）；恢复后源码与 HEAD 一致、用例 PASS。
-文档同步：`testing.md` contract 组 65→66 并追加该条；requirements-traceability.md 基线 456→457。
+文档同步：`testing.md` contract 组 66→67 并追加该条；requirements-traceability.md 基线 456→457。
 上一轮（456 条、新增 1 条、钉住写端点逐点类型校验此前零断言的 `value.type_mismatch` 结果码）补
 写入值必须按点位工程量/类型提交，代码 `RestApi.Devices.cs` 在写提交到驱动之前用 `item.Value.Type != point.DataType`
 逐点校验，类型不符就把它标成 per-item 结果 `ok:false`、`quality:bad`、error 以 `value.type_mismatch` 开头（HTTP 仍 200，

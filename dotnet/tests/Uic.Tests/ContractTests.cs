@@ -98,6 +98,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/point_write_to_readonly_is_rejected", PointWriteToReadonlyIsRejected));
         tests.Add(new TestCase("contract/write_value_type_mismatch_is_rejected", WriteValueTypeMismatchIsRejected));
         tests.Add(new TestCase("contract/write_unknown_point_is_rejected_per_item", WriteUnknownPointIsRejectedPerItem));
+        tests.Add(new TestCase("contract/write_driver_disconnect_is_comm_error", WriteDriverDisconnectIsCommError));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -3167,6 +3168,57 @@ internal static class ContractTests
             var known = results["temp"];
             t.Equal(true, known.GetProperty("ok").GetBoolean(),
                 "the known point in the same batch is unaffected");
+        });
+    }
+
+    /// <summary>
+    /// 驱动整体断连（VirtualDriver fault=disconnect）时，写请求在引擎层整体抛
+    /// <c>DriverException.Connection</c>，REST 层 catch 块把每个 pending 点位标成
+    /// <c>comm_error</c>。这条此前零断言——引擎层有 <c>CommErrorBatchIsRetried</c> 钉住
+    /// 「返回坏质量批」路径，但 REST 逐点结果码的「整体抛异常」路径是另一条代码线。
+    ///
+    /// 为什么单独立一条：断连是设备级故障，不应只靠采集路径的熔断来暴露；写端点必须
+    /// 把「连不上」明确翻译成逐点 <c>comm_error</c>，而不是让 <c>DriverException</c>
+    /// 冒到最外层变成 500 <c>internal.error</c>。配置里给设备加 <c>fault:disconnect</c>
+    /// 标签即可触发，无需改 <c>Host.StartAsync</c>。
+    /// </summary>
+    private static Task WriteDriverDisconnectIsCommError(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 克隆默认配置，给虚拟设备注入断连故障：init-only Labels 不允许构造后修改，
+            // 所以走「序列化 → JsonNode 改标签 → 反序列化」。
+            var node = JsonNode.Parse(JsonDefaults.ToJson(BuildConfig()))!;
+            var device = node["devices"]!.AsArray()[0]!;
+            device["labels"] ??= new JsonObject();
+            device["labels"]!["fault"] = "disconnect";
+            var config = ConfigStore.Parse(node.ToJsonString());
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            var body = """
+                       {
+                         "writes": [
+                           { "point": "temp", "value": { "type": "float64", "num": 1 } }
+                         ]
+                       }
+                       """;
+
+            var response = await host.Client.SendAsync(Post("/api/v1/points/v1/write", body), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "a driver disconnect becomes per-item comm_error, not a 4xx/5xx");
+
+            using var document = await ReadJsonAsync(t, response);
+            var results = document.RootElement.GetProperty("results").EnumerateArray().ToArray();
+            t.Equal(1, results.Length, "one result per write item");
+
+            var result = results[0];
+            t.Equal(false, result.GetProperty("ok").GetBoolean(),
+                "a write against a disconnected driver is not ok");
+            t.Equal("comm_error", result.GetProperty("quality").GetString(),
+                "a driver-level exception is reported as comm_error");
+            t.Ok(result.GetProperty("error").GetString()!.Contains("Connection"),
+                "the error mentions the connection failure");
         });
     }
 
