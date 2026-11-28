@@ -23,6 +23,7 @@ internal static class MqttCommandTests
         tests.Add(new TestCase("mqtt/command_unknown_action_returns_error", UnknownActionReturnsError));
         tests.Add(new TestCase("mqtt/command_duplicate_id_executes_once", DuplicateIdExecutesOnce));
         tests.Add(new TestCase("mqtt/command_privileged_action_is_forbidden", PrivilegedActionIsForbidden));
+        tests.Add(new TestCase("mqtt/command_destructive_drop_is_forbidden", DestructiveDropIsForbidden));
         tests.Add(new TestCase("mqtt/command_missing_id_is_rejected", MissingIdIsRejected));
         tests.Add(new TestCase("mqtt/command_resubscribes_after_reconnect", ResubscribesAfterReconnect));
         tests.Add(new TestCase("mqtt/command_outbox_flush_forwards_sink", OutboxFlushForwardsSink));
@@ -259,6 +260,42 @@ internal static class MqttCommandTests
         t.Equal(false, result["ok"]!.GetValue<bool>(), "the privileged action is refused");
         t.Equal("command.forbidden", error["code"]!.GetValue<string>(), "the refusal has a stable error code");
         t.Equal(0, control.Rollbacks, "the control surface is never reached");
+    }
+
+    /// <summary>
+    /// outbox.drop 和 config.rollback 一样，必须在匿名 MQTT 通道上被固定拒绝。
+    ///
+    /// 文档（northbound-api.md 下行命令一节）明列「config.rollback 与 outbox.drop 固定返回
+    /// command.forbidden：这一版 MQTT 命令没有用户身份……丢弃队列必须留在可挂 Bearer Token
+    /// 的 REST 上」。但既有的 PrivilegedActionIsForbidden 只发了 config.rollback 一条，
+    /// outbox.drop 从未被 MQTT 用例点过名——删掉 CommandExecutor 里那道
+    /// Require(scope, OutboxDrop) 守卫，匿名通道就能清空待投递数据，而整套命令测试照样全绿。
+    ///
+    /// 这里带 confirm:true 发：Require 在 confirm 检查之前触发，所以拒绝原因只能是
+    /// 「通道无权」，不能退化成 confirm_required 把真实缺口盖住。
+    /// </summary>
+    private static async Task DestructiveDropIsForbidden(TestContext t)
+    {
+        await using var broker = new FakeMqttBroker();
+        var options = Options(broker.Port);
+
+        await using var sink = new MqttSink(options, "site-a", NullLogger.Instance);
+        var control = new StubControl();
+        await using var commands = new MqttCommandSink(
+            sink.Client, options, "site-a", control, NullLogger.Instance);
+
+        sink.Start();
+        await WaitUntil(t, () => broker.Subscriptions.Any(s => s.Topic == commands.Topic),
+            "the command topic is subscribed");
+
+        await broker.PublishToClientAsync(commands.Topic,
+            Payload("cmd-drop", "outbox.drop", new { }, confirm: true));
+
+        var result = await AwaitResult(t, broker, commands.ResultTopic);
+
+        t.Equal(false, result["ok"]!.GetValue<bool>(), "the destructive drop is refused");
+        t.Equal("command.forbidden", result["error"]?["code"]?.GetValue<string>(),
+            "the refusal names command.forbidden, not confirm_required or another code");
     }
 
     private static async Task MissingIdIsRejected(TestContext t)

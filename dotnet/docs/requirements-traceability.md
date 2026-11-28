@@ -12,8 +12,17 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**454 条**（带 `--opcua` 全量；本轮**不新增用例**、**把既有契约断言补到文档声称的字段粒度**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `auth.forbidden` 的 `details.permission`：`northbound-api.md`
+当前测试基线：**455 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住文档点名但 MQTT 通道零断言的破坏性命令拒绝**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `outbox.drop` 的 MQTT 拒绝：`northbound-api.md` 下行命令一节明列
+「`config.rollback` 与 `outbox.drop` 固定返回 `command.forbidden`：这一版 MQTT 命令没有用户身份……丢弃队列必须
+留在可挂 Bearer Token 的 REST 上」。但既有 `command_privileged_action_is_forbidden` 只发了 `config.rollback` 一条，
+`outbox.drop` 从未被 MQTT 用例点过名——删掉 `CommandExecutor` 里那道 `Require(scope, CommandScope.OutboxDrop, ...)`
+守卫（它先于 confirm 检查触发），匿名通道就能清空待投递数据，而整套命令测试照样全绿。新增
+`mqtt/command_destructive_drop_is_forbidden`：带 confirm:true 发 `outbox.drop` → 断言 `ok:false` 且
+`error.code == command.forbidden`（用 null 安全访问，让删门后的退化路径得到干净 FAIL 文案）。非空验证：
+删掉那道 Require → rebuild → 实测 FAIL，文案 `expected <command.forbidden>, got <null>`（删门后变成 not-implemented、
+无 error 字段）；恢复后源码与 HEAD 一致、用例 PASS。文档同步：`testing.md` mqtt 组 36→37。
+上一轮（454 条、不新增用例、把既有契约断言补到文档声称的字段粒度）补 `auth.forbidden` 的 `details.permission`：`northbound-api.md`
 错误表 line 138 写明「`details` 里带 `permission`」，但两处抛点（`RestApi.cs:79` 中间件门、
 `RestApi.Config.cs:167` 命令查表）此前都不传 `details`——`JsonDefaults` 又设了 `WhenWritingNull`，
 所以信封实际**根本没有 details 字段**，权限只藏在 message 文本里。让 `ApiException.Forbidden`
@@ -23,8 +32,7 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 `GetProperty("details")` 抛 `KeyNotFoundException`；恢复后源码与 HEAD 一致、用例 PASS。
 文档同步：`northbound-api.md` 错误信封段补一句 `details` 只在 `auth.forbidden` / `config.invalid`
 出现，其余错误不写该字段。
-上一轮（454 条、新增 1 条、把 host 入口一处只写在文档里的配置消费抽出来断言）补
-写 `staticRoot` 为「前端静态目录；为空时用宿主目录下的 `wwwroot`」，代码确实在 `Program.RunAsync` 里
+上一轮（454 条、新增 1 条、把 host 入口一处只写在文档里的配置消费抽出来断言）补 `rest.staticRoot`：`northbound-api.md`
 用 `cli.WebRoot ?? staticRoot ?? <base>/wwwroot` 选目录、并「目录含 index.html 才启用静态服务」。
 但这段选择只发生在 host 入口——进程内契约用例构造的是 `RestApi`，根本不经过 `Program`，测试套件里
 此前对它**零断言**（`SdkTests` 那几条是 `uic check` 与程序集边界，够不到这里）。为了有真实落点，
