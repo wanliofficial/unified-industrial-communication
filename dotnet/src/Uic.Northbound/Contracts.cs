@@ -85,7 +85,7 @@ public sealed class ApiException : Exception
     public static ApiException Unauthorized(string message = "missing or invalid bearer token")
         => new(401, "auth.unauthorized", message);
 
-    public static ApiException Forbidden(string code, string message) => new(403, code, message);
+    public static ApiException Forbidden(string code, string message, object? details = null) => new(403, code, message, details);
 
     public static ApiException NotFound(string code, string message, object? details = null)
         => new(404, code, message, details);

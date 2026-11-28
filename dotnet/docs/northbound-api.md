@@ -164,6 +164,10 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 }
 ```
 
+`details` 只在两种场景出现：`auth.forbidden` 时是 `{ "permission": "point.write" }` 等单条权限名；
+`config.invalid` 时是逐条问题数组（`{path, message}`）。其余错误没有 `details` 字段——不是空对象，
+是根本不写，客户端不要用 `details != null` 判断有没有问题，要按 `code` 分支处理。
+
 | HTTP | `code` | 场景 |
 |---|---|---|
 | 400 | `request.invalid` / `request.invalid_parameter` / `request.missing_parameter` | 请求体或参数不合法 |

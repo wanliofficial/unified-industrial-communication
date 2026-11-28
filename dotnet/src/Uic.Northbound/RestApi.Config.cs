@@ -165,7 +165,8 @@ public static partial class RestApi
             {
                 AuditDenied(http, ctx, principal, "auth.forbidden", required);
                 throw ApiException.Forbidden("auth.forbidden",
-                    $"command '{request.Action}' requires permission '{required}'");
+                    $"command '{request.Action}' requires permission '{required}'",
+                    new { permission = required });
             }
 
             var response = await AuditedAsync(

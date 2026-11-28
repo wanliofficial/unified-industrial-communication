@@ -79,7 +79,8 @@ public static partial class RestApi
                             throw ApiException.Forbidden("auth.forbidden",
                                 required is null
                                     ? "this endpoint has no permission declaration"
-                                    : $"permission '{required.Permission}' is required");
+                                    : $"permission '{required.Permission}' is required",
+                                new { permission = required?.Permission ?? "(undeclared)" });
                         }
                     }
                 }

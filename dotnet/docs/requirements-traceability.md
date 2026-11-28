@@ -12,8 +12,18 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**454 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**把 host 入口一处只写在文档里的配置消费抽出来断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 `rest.staticRoot` 的「选目录」断言：`configuration.md`
+当前测试基线：**454 条**（带 `--opcua` 全量；本轮**不新增用例**、**把既有契约断言补到文档声称的字段粒度**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 `auth.forbidden` 的 `details.permission`：`northbound-api.md`
+错误表 line 138 写明「`details` 里带 `permission`」，但两处抛点（`RestApi.cs:79` 中间件门、
+`RestApi.Config.cs:167` 命令查表）此前都不传 `details`——`JsonDefaults` 又设了 `WhenWritingNull`，
+所以信封实际**根本没有 details 字段**，权限只藏在 message 文本里。让 `ApiException.Forbidden`
+接受可选 `details` 参数、两处抛点各传 `new { permission = ... }`，并把 `contract/auth_roles_are_enforced`
+的 4 处 forbidden 断言各补一行 `error.details.permission`（`point.write`/`config.write`/
+`device.control`/`audit.read`）。非空验证：把中间件门的 `details` 去掉 → rebuild → 实测 FAIL，
+`GetProperty("details")` 抛 `KeyNotFoundException`；恢复后源码与 HEAD 一致、用例 PASS。
+文档同步：`northbound-api.md` 错误信封段补一句 `details` 只在 `auth.forbidden` / `config.invalid`
+出现，其余错误不写该字段。
+上一轮（454 条、新增 1 条、把 host 入口一处只写在文档里的配置消费抽出来断言）补
 写 `staticRoot` 为「前端静态目录；为空时用宿主目录下的 `wwwroot`」，代码确实在 `Program.RunAsync` 里
 用 `cli.WebRoot ?? staticRoot ?? <base>/wwwroot` 选目录、并「目录含 index.html 才启用静态服务」。
 但这段选择只发生在 host 入口——进程内契约用例构造的是 `RestApi`，根本不经过 `Program`，测试套件里
