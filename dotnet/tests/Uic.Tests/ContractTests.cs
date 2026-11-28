@@ -99,6 +99,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/write_value_type_mismatch_is_rejected", WriteValueTypeMismatchIsRejected));
         tests.Add(new TestCase("contract/write_unknown_point_is_rejected_per_item", WriteUnknownPointIsRejectedPerItem));
         tests.Add(new TestCase("contract/write_driver_disconnect_is_comm_error", WriteDriverDisconnectIsCommError));
+        tests.Add(new TestCase("contract/write_confirm_mismatch_is_reported", WriteConfirmMismatchIsReported));
         tests.Add(new TestCase("contract/user_last_admin_is_protected", UserLastAdminIsProtected));
         tests.Add(new TestCase("contract/user_cannot_delete_self_is_protected",
             UserCannotDeleteSelfIsProtected));
@@ -3219,6 +3220,52 @@ internal static class ContractTests
                 "a driver-level exception is reported as comm_error");
             t.Ok(result.GetProperty("error").GetString()!.Contains("Connection"),
                 "the error mentions the connection failure");
+        });
+    }
+
+    /// <summary>
+    /// 写端点 <c>confirm: true</c> 触发回读校验：如果设备实际值与写入值不一致，
+    /// 逐条结果里 <c>ok=false</c>、<c>quality="uncertain"</c>、<c>error</c> 以
+    /// <c>verify.mismatch</c> 开头。这条此前零断言——文档明列三种回读结果
+    /// （一致 / 不一致 / 回读失败），但只有「一致」被 <c>confirm</c> 相关用例隐式覆盖，
+    /// 「不一致」和「回读失败」两条路径从未被点名。
+    ///
+    /// 为什么单独立一条：写入已经下发到设备，「不一致」不是「被拒绝」——现场处置是
+    /// 查设备是否保持该值，而不是查配置。用 <c>sine</c> 波形模式：写入一个固定值，
+    /// 回读拿到的是持续变化的正弦值，必然不匹配；<c>DataValue.Matches</c> 的 1e-6
+    /// 容差对这种量级差异不起作用。
+    /// </summary>
+    private static Task WriteConfirmMismatchIsReported(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t, () => WaveConfig());
+
+            // sine 波形：写入一个确定不在波形范围内的值，确保回读必然不匹配。
+            var body = """
+                       {
+                           "writes": [
+                               { "point": "temp", "value": { "type": "float64", "num": 9999 }, "confirm": true }
+                           ]
+                       }
+                       """;
+
+            var response = await host.Client.SendAsync(Post("/api/v1/points/v1/write", body), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "a verify mismatch is reported inside the per-item result, not as a 4xx");
+
+            using var document = await ReadJsonAsync(t, response);
+            var result = document.RootElement.GetProperty("results").EnumerateArray().First();
+
+            t.Equal(false, result.GetProperty("ok").GetBoolean(),
+                "a verify mismatch is not ok");
+            t.Equal("uncertain", result.GetProperty("quality").GetString(),
+                "a verify mismatch is reported with uncertain quality");
+            var error = result.GetProperty("error").GetString()!;
+            t.Ok(error.StartsWith("verify.mismatch"),
+                $"the detail names verify.mismatch, was <{error}>");
+            t.Ok(error.Contains("9999"),
+                "the error includes the written value");
         });
     }
 
