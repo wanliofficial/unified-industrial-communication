@@ -486,9 +486,17 @@ func (o *observeState) handleMessage(msg coapcodec.Message) {
 	if p == nil {
 		// 不属于任何观察关系的报文（可能是迟到/串包）：CON 回 RST，让其停止。
 		if msg.Type == coapcodec.TypeConfirmable && o.link != nil {
-			o.sendEmptyLocked(msg.MID)
+			o.sendEmptyLocked(coapcodec.TypeReset, msg.MID)
 		}
 		return
+	}
+	// RFC 7641 §4.5：每条 confirmable 通知都必须确认。不 ACK 的话服务端
+	// 重传耗尽后会把本端移出观察者列表——订阅静默失效退回轮询，且没有任何
+	// 诊断线索（这正是 observe 曾有的缺陷：sim 只推 NON，回环测不出）。
+	// 注册确认、新鲜度合格/不合格的通知、错误响应都在这里统一 ACK；
+	// 拒绝语义（RST）只用于上面的「不属于任何观察关系」。
+	if msg.Type == coapcodec.TypeConfirmable && o.link != nil {
+		o.sendEmptyLocked(coapcodec.TypeAck, msg.MID)
 	}
 	if msg.Type == coapcodec.TypeReset {
 		// 对端拒绝/取消了观察：退回真实 GET。
@@ -650,11 +658,11 @@ func (o *observeState) dropLink() {
 }
 
 // sendEmptyLocked 发送空报文（ACK 或 RST）。调用方持有 o.mu。
-func (o *observeState) sendEmptyLocked(mid uint16) {
+func (o *observeState) sendEmptyLocked(typ coapcodec.Type, mid uint16) {
 	if o.link == nil {
 		return
 	}
-	b, err := coapcodec.Encode(coapcodec.Message{Type: coapcodec.TypeReset, Code: coapcodec.CodeEmpty, MID: mid})
+	b, err := coapcodec.Encode(coapcodec.Message{Type: typ, Code: coapcodec.CodeEmpty, MID: mid})
 	if err != nil {
 		return
 	}

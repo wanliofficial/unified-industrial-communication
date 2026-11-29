@@ -90,6 +90,12 @@ type Server struct {
 
 	// notify 统计主动推送的通知数（测试/诊断用）。
 	notify int
+	// notifyCON 为真时通知用 CON 推送（默认 NON），验证客户端的 ACK 路径。
+	notifyCON bool
+	// lastNotifyMID 是最后一条 CON 通知的 MID；notifyAcks 统计它收到的
+	// 空 ACK 数（测试断言「客户端确认了 CON 通知」）。
+	lastNotifyMID uint16
+	notifyAcks    int
 }
 
 type dedupKey struct {
@@ -210,8 +216,9 @@ func (s *Server) SetValue(path string, body string) bool {
 	return true
 }
 
-// pushNotify 向单个观察者推送一条通知（NON，避免与服务端对 CON 的 ACK 状态
-// 机纠缠；RFC 7641 允许通知用 NON）。序号每资源递增。
+// pushNotify 向单个观察者推送一条通知。默认 NON（RFC 7641 允许通知用
+// NON，避免与服务端对 CON 的 ACK 状态机纠缠）；SetNotifyConfirmable 开启
+// 后用 CON——真实设备普遍推 CON，客户端必须逐条 ACK。
 func (s *Server) pushNotify(path string, o *observer, format uint16, body []byte) {
 	s.mu.Lock()
 	s.nextObsSeq++
@@ -221,11 +228,16 @@ func (s *Server) pushNotify(path string, o *observer, format uint16, body []byte
 	if s.nextMID == 0 {
 		s.nextMID = 1
 	}
+	typ := coapcodec.TypeNonConfirmable
+	if s.notifyCON {
+		typ = coapcodec.TypeConfirmable
+		s.lastNotifyMID = mid
+	}
 	s.notify++
 	s.mu.Unlock()
 
 	msg := coapcodec.Message{
-		Type: coapcodec.TypeNonConfirmable, Code: coapcodec.CodeContent,
+		Type: typ, Code: coapcodec.CodeContent,
 		MID: mid, Token: append([]byte(nil), o.token...),
 		Options: []coapcodec.Option{
 			{Number: coapcodec.OptObserve, Value: coapcodec.EncodeUint(seq)},
@@ -239,6 +251,20 @@ func (s *Server) pushNotify(path string, o *observer, format uint16, body []byte
 		return
 	}
 	_, _ = s.conn.WriteToUDP(b, o.peer)
+}
+
+// SetNotifyConfirmable 开关「通知用 CON 推送」（默认 NON）。
+func (s *Server) SetNotifyConfirmable(on bool) {
+	s.mu.Lock()
+	s.notifyCON = on
+	s.mu.Unlock()
+}
+
+// NotifyAcks 返回 CON 通知收到的空 ACK 数（MID 对得上才算）。
+func (s *Server) NotifyAcks() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notifyAcks
 }
 
 // Notifications 返回主动推送的通知数。
@@ -377,13 +403,17 @@ func (s *Server) handle(dg []byte, from *net.UDPAddr) {
 		return
 	}
 	if msg.Type == coapcodec.TypeAck && msg.Code == coapcodec.CodeEmpty {
-		// 客户端确认了某条分离响应。
 		s.mu.Lock()
+		// 客户端确认了某条分离响应。
 		for key, c := range s.dedup {
 			if c.separate && c.separateMID == msg.MID && key.peer == from.String() {
 				s.separateOK = true
 				break
 			}
+		}
+		// 客户端确认了 CON 通知（MID 与最后一条 CON 通知对上）。
+		if s.notifyCON && s.lastNotifyMID == msg.MID {
+			s.notifyAcks++
 		}
 		s.mu.Unlock()
 		return

@@ -227,3 +227,28 @@ func TestObserveDeregistersOnClose(t *testing.T) {
 	}
 	t.Fatalf("observer not deregistered after close (still %d)", s.Observers("/sensors/temp"))
 }
+
+// CON 通知必须逐条 ACK（RFC 7641 §4.5）：服务端重传耗尽后会把不确认的
+// 客户端移出观察者列表——不 ACK 的订阅会静默失效退回轮询。sim 默认推
+// NON，这里切到 CON 验证 ACK 路径与值回流。
+func TestObserveAcknowledgeConfirmableNotifications(t *testing.T) {
+	ch, s := openSimSub(t, "/sensors/temp", "float64")
+	s.SetNotifyConfirmable(true)
+	c := ch.(*conn)
+
+	waitForCache(t, c, "p", model.TypeFloat64, 21.5)
+
+	// 服务端改值 → 推一条 CON 通知 → 客户端 ACK 且值进表。
+	if !s.SetValue("/sensors/temp", "44.5") {
+		t.Fatal("SetValue failed")
+	}
+	waitForCache(t, c, "p", model.TypeFloat64, 44.5)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for s.NotifyAcks() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("CON 通知未被 ACK（服务端会因重传耗尽移除本端）")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
