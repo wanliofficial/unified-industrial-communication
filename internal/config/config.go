@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1056,10 +1057,18 @@ func detectComputedCycles(programs map[pointKey]*calc.Program) error {
 		color[k] = grey
 		stack = append(stack, k)
 		prog := programs[k]
-		// 排序保证报错路径稳定（每次启动都指向同一条环）。
-		refs := prog.Refs()
-		sort.Strings(refs)
-		for _, ref := range refs {
+		// 依赖边来自两处：普通引用（Refs）与历史窗口聚合引用（Windows）。
+		// 窗口引用不进 Refs（窗口聚合的是历史序列，不参与本周期求值），
+		// 但它在计算点之间仍是真实的数据依赖——`avg(d2:p, 5m)` 意味着本点
+		// 依赖 d2:p 的采集，二者成环时同样会「永远慢一拍」。只走 Refs 会漏掉
+		// 完全由窗口引用构成的环（平滑/均值互相引用是最常见的形态）。
+		edges := append([]string(nil), prog.Refs()...)
+		for _, w := range prog.Windows() {
+			edges = append(edges, w.Ref)
+		}
+		// 排序 + 去重，保证报错路径稳定（每次启动都指向同一条环）。
+		edges = dedupSorted(edges)
+		for _, ref := range edges {
 			dev, pt, ok := splitRef(ref)
 			if !ok {
 				continue
@@ -1094,6 +1103,18 @@ func splitRef(ref string) (string, string, bool) {
 		return "", "", false
 	}
 	return ref[:i], ref[i+1:], true
+}
+
+// dedupSorted 排序并去重。detectComputedCycles 用它把普通引用与窗口引用合并
+// 成稳定的依赖边列表：既要在多个引用指向同一计算点时只走一次，又要让报错
+// 路径在每次启动时完全一致。
+func dedupSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return slices.Compact(out)
 }
 
 // validateSlaves 校验从站映射。

@@ -1172,6 +1172,62 @@ func TestValidateComputedCrossDeviceCycle(t *testing.T) {
 	}
 }
 
+// TestValidateComputedWindowCycle 覆盖「完全由历史窗口引用构成的环」。
+//
+// 窗口聚合引用（avg/min/max/sum/count(dev:pt, 5m)）不进 prog.Refs()——它聚合
+// 的是历史序列、不参与本周期求值——因此在 calc 里只进 prog.Windows()。但它在
+// 计算点之间仍是真实的数据依赖：d1:p=avg(d2:p,5m) 依赖 d2:p 的采集，与
+// d2:p=avg(d1:p,5m) 成环时同样「永远慢一拍」。detectComputedCycles 必须把窗口
+// 引用也算作依赖边，否则这类互相引用的平滑/均值点会逃过配置期校验，到现场
+// 才表现为「值总是慢一拍、每台设备看起来都正常」。
+func TestValidateComputedWindowCycle(t *testing.T) {
+	registerDrivers(t)
+	f := baseFile()
+	f.Storage.History.Enabled = true
+	f.Storage.History.MaxAge = model.Duration(0) // 0 = 不限制，避免窗口超 maxAge 先于环被拒
+	f.Channels = []model.Channel{
+		{ID: "ch-calc", Protocol: "computed", Transport: model.Transport{Kind: "memory"}},
+	}
+	f.Devices = []model.Device{
+		{ID: "d1", ChannelID: "ch-calc", Interval: model.Duration(1e9), Enabled: true,
+			Points: []model.Point{{ID: "p", DataType: model.TypeFloat64, Enabled: true,
+				Address: model.Address{Kind: model.AddressComputed, Expr: "avg(d2:p, 5m)"}}}},
+		{ID: "d2", ChannelID: "ch-calc", Interval: model.Duration(1e9), Enabled: true,
+			Points: []model.Point{{ID: "p", DataType: model.TypeFloat64, Enabled: true,
+				Address: model.Address{Kind: model.AddressComputed, Expr: "avg(d1:p, 5m)"}}}},
+	}
+	err := f.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("window-only cycle must be rejected, got %v", err)
+	}
+}
+
+// TestValidateComputedNoFalseWindowCycle 确认修复没有把「窗口引用的下游不是
+// 计算点」误判成环：计算点窗口引用普通（非计算）采集点必须仍然通过。
+func TestValidateComputedNoFalseWindowCycle(t *testing.T) {
+	registerDrivers(t)
+	f := baseFile()
+	f.Storage.History.Enabled = true
+	f.Storage.History.MaxAge = model.Duration(0)
+	f.Channels = []model.Channel{
+		{ID: "ch-virt", Protocol: "virtual", Transport: model.Transport{Kind: "memory"}},
+		{ID: "ch-calc", Protocol: "computed", Transport: model.Transport{Kind: "memory"}},
+	}
+	f.Devices = []model.Device{
+		// 普通采集点（virtual，非 computed）。
+		{ID: "src", ChannelID: "ch-virt", Interval: model.Duration(1e9), Enabled: true,
+			Points: []model.Point{{ID: "p", DataType: model.TypeFloat64, Enabled: true,
+				Address: model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 0, Length: 1, Bit: -1}}}},
+		// 计算点窗口引用上面的普通点：依赖边指向非计算点，不成环，必须放行。
+		{ID: "calc", ChannelID: "ch-calc", Interval: model.Duration(1e9), Enabled: true,
+			Points: []model.Point{{ID: "p", DataType: model.TypeFloat64, Enabled: true,
+				Address: model.Address{Kind: model.AddressComputed, Expr: "avg(src:p, 5m) * 2"}}}},
+	}
+	if err := f.Validate(); err != nil {
+		t.Fatalf("window ref to a non-computed point must not be a cycle, got %v", err)
+	}
+}
+
 func TestValidateAlarms(t *testing.T) {
 	registerDrivers(t)
 
