@@ -1884,3 +1884,50 @@ func TestTokenMaxAge_ZeroMaxAgeNoCheckHTTP(t *testing.T) {
 		t.Fatalf("maxAge=0: want 200, got %d", rec.Code)
 	}
 }
+
+// TestSecurityHeaders 守护 API 安全响应头：成功响应与认证失败响应都必须带，
+// 避免「只在成功路径设置」导致 401/404 成为绕过面。
+func TestSecurityHeaders(t *testing.T) {
+	token := "security-headers-token-1234"
+	s, _ := newServer(t, Options{Token: token})
+
+	want := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":          "no-store",
+	}
+	check := func(label string, h http.Header) {
+		t.Helper()
+		for k, v := range want {
+			if got := h.Get(k); got != v {
+				t.Errorf("%s: %s = %q, want %q", label, k, got, v)
+			}
+		}
+	}
+
+	// 200（带 token）
+	rec := doGet(t, s, token, "192.0.2.1:1234")
+	check("200", rec.Header())
+
+	// 401（无 token）
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	r.RemoteAddr = "192.0.2.9:1234"
+	rec401 := httptest.NewRecorder()
+	s.ServeHTTP(rec401, r)
+	if rec401.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth = %d, want 401", rec401.Code)
+	}
+	check("401", rec401.Header())
+
+	// 404（未知路由，带 token 走认证后仍要带头）
+	rec404 := httptest.NewRecorder()
+	r404 := httptest.NewRequest(http.MethodGet, "/api/v1/no-such-endpoint", nil)
+	r404.Header.Set("Authorization", "Bearer "+token)
+	r404.RemoteAddr = "192.0.2.1:1234"
+	s.ServeHTTP(rec404, r404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("unknown route = %d, want 404", rec404.Code)
+	}
+	check("404", rec404.Header())
+}

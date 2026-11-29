@@ -49,7 +49,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -445,6 +444,11 @@ func runCmd(args []string) {
 		// 不设置 WriteTimeout：SSE 是长连接。
 	}
 
+	// TLS 配置显式钉死 MinVersion=TLS1.2（防 GODEBUG=tls10server=1 降级）。
+	// certFile/keyFile 分支由 ServeTLS 在启动时装载证书，auto 分支在下面
+	// 换成 tlscert.ServerConfig(pair)。
+	srv.TLSConfig = tlscert.ServerConfig()
+
 	errCh := make(chan error, 1)
 	go func() {
 		// TLS 装配 fail-closed：配置校验（config.validateServerTLS）已保证
@@ -469,7 +473,7 @@ func runCmd(args []string) {
 				errCh <- err
 				return
 			}
-			srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}}
+			srv.TLSConfig = tlscert.ServerConfig(pair)
 			log.Info("http_listening", "addr", srv.Addr, "tls", true, "source", "auto",
 				"fingerprint", tlscert.Fingerprint(pair))
 			errCh <- srv.ListenAndServeTLS("", "")

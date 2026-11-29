@@ -115,3 +115,34 @@ func hexByte(b byte) string {
 
 // 编译期保证 tls.Certificate 满足我们要喂给 tls.Server 的形态。
 var _ tls.Certificate
+
+// TestServerConfigPinsMinVersion 守护「协议下限不被环境变量降级」：
+// Go 默认最小版本是 TLS 1.2，但 GODEBUG=tls10server=1 可把它改回 1.0；
+// 显式写死 MinVersion 后，GODEBUG 不再生效。这条断言把协议下限钉在代码里。
+func TestServerConfigPinsMinVersion(t *testing.T) {
+	cfg := ServerConfig()
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.2 (%#x)", cfg.MinVersion, tls.VersionTLS12)
+	}
+	if len(cfg.Certificates) != 0 {
+		t.Fatalf("no-arg ServerConfig should carry no certs, got %d", len(cfg.Certificates))
+	}
+}
+
+// TestServerConfigCarriesCerts 守护 auto 分支：传入的自签证书必须原样带进配置。
+func TestServerConfigCarriesCerts(t *testing.T) {
+	pair, err := Generate("gateway.example", time.Hour)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	cfg := ServerConfig(pair)
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.2", cfg.MinVersion)
+	}
+	if len(cfg.Certificates) != 1 {
+		t.Fatalf("Certificates = %d, want 1", len(cfg.Certificates))
+	}
+	if len(cfg.Certificates[0].Certificate) == 0 {
+		t.Fatal("carried certificate is empty")
+	}
+}

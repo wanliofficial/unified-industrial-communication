@@ -27,7 +27,7 @@
 |---|---|---|---|
 | a) 对登录用户进行身份标识和鉴别，标识唯一，鉴别有难度 | ✓ | `internal/auth/auth.go` `Store.Authenticate`；`internal/auth/token.go` | Token 明文不落盘：配置可只存 `tokenSha256`（不可逆），比对时先对入参做 SHA-256 再比（`auth.go:225`）。多用户各自唯一标识（用户名进 `Principal`，用于审计）。「有难度」靠 Token 自身熵（≥16 字符、禁弱口令表，见下）。 |
 | b) 登录失败处理：失败次数限制、结束会话、超时自动退出 | ✓ | `internal/auth/policy.go` `Policy`；`internal/northbound/httpapi/httpapi.go` `guard`/`authenticate`/`authorized`；`internal/config` `AuthPolicy` | 三条等保子项全部落地（已修复 R-3）：**失败次数限制 + 锁定**——`Policy.RecordFailure` 维护 per-IP 失败计数，达 `maxAuthFailures`（默认 5）即锁定 `lockoutDuration`（默认 15 分钟），锁定期间 `Policy.Allow` 返回 429；**防分布式绕过**——另有全局熔断 `globalMaxFailures`（默认 20）/`globalFailureWindow`（默认 5 分钟），窗口内累计失败触发全站拒绝 `globalLockoutDuration`；**超时自动退出**——`Policy.SessionAlive` 按 Token 的 sha256 记录最后成功时间，闲置超 `idleTimeout`（默认 30 分钟）即拒绝并要求轮换。**可信代理白名单**：`trustedProxies` 控制 XFF 提取真实 IP（反代部署必配，否则按反代 IP 计数致全体被锁）。全部阈值/时长经 `server.auth` 配置，零值回退等保基线默认。 |
-| c) 远程管理防鉴别信息被窃听 | ✓ | `cmd/uic/main.go:393` `ListenAndServeTLS`；`internal/model` `Server.TLS`；`internal/tlscert` | 配齐 `server.tls`（enabled + certFile + keyFile）即强制 TLS，传输加密防窃听；或 `auto:true` 启动时生成自签证书（免证书分发、开箱即用，不提供来源可信）。**fail-closed**（已修复 R-1）：`enabled` 却既无证书文件也无 `auto` 时，配置期（`config.validateServerTLS`）直接拒绝，**不再静默回退明文 HTTP**。 |
+| c) 远程管理防鉴别信息被窃听 | ✓ | `cmd/uic/main.go:463` `ListenAndServeTLS`；`internal/model` `Server.TLS`；`internal/tlscert` | 配齐 `server.tls`（enabled + certFile + keyFile）即强制 TLS，传输加密防窃听；或 `auto:true` 启动时生成自签证书（免证书分发、开箱即用，不提供来源可信）。**fail-closed**（已修复 R-1）：`enabled` 却既无证书文件也无 `auto` 时，配置期（`config.validateServerTLS`）直接拒绝，**不再静默回退明文 HTTP**。 **协议下限显式钉死**：`internal/tlscert/tlscert.go` `ServerConfig` 返回 `MinVersion: tls.VersionTLS12`，两条 TLS 分支（证书文件 / auto 自签）共用（`cmd/uic/main.go` `srv.TLSConfig`）。Go 的默认下限虽是 1.2，但可被环境变量 `GODEBUG=tls10server=1` 改回 TLS 1.0；显式字段优先级更高，部署期误配置不再能悄悄降级协议。不选 1.3-only 是为兼容现场仅支持 1.2 的客户端/中间设备。 |
 | d) 口令复杂度与定期更换 | ✓ | `internal/auth/auth.go` `ValidateToken`；`internal/auth/policy.go` `TokenFresh`；`config.AuthPolicy.TokenMaxAge` | 已有：≥16 字符、≤512、禁空白、禁已知弱口令占位符（`weakTokens`）。**定期更换已落地（修复 R-4）**：配 `server.users[].tokenIssuedAt`（RFC3339 创建时间）+ `server.auth.tokenMaxAge`（如 "720h"）后，`Policy.TokenFresh` 在 `authenticate` 里检查 `now - issuedAt < tokenMaxAge`，超期 Token 拒绝（401，与错误 Token 同响应不泄露「过期」线索）。未配 `tokenIssuedAt`（存量/legacy Token）或 `tokenMaxAge` 为零时**不强制过期**（向后兼容）。配置层校验 `tokenIssuedAt` 必须是 RFC3339，否则配置期拒绝。 |
 
 ### 1.2 访问控制（控制点 8.1.4）
@@ -64,7 +64,7 @@
 
 | 等保要求（第三级） | 状态 | 实现与出处 | 说明 |
 |---|---|---|---|
-| a) 重要业务数据传输保密性 | ◐ | `cmd/uic/main.go:393` TLS；`internal/outbox`/`internal/northbound` 出站 | 北向 API 支持 TLS（见 1.1 c）。**南向/北向协议传输**（MQTT/OPC UA 等）的保密性由各协议自身承载：MQTT 支持 TLS（凭据在 CONNECT，见 `model.go:889` 注释）；OPC UA 本驱动走 None/None（无安全策略，见驱动 Meta `Name`）。配置文件里的凭据已加密存储（见 1.5 b），即使配置文件泄露凭据也不直接可读。 |
+| a) 重要业务数据传输保密性 | ◐ | `cmd/uic/main.go:463` TLS；`internal/outbox`/`internal/northbound` 出站 | 北向 API 支持 TLS（见 1.1 c）。**南向/北向协议传输**（MQTT/OPC UA 等）的保密性由各协议自身承载：MQTT 支持 TLS（凭据在 CONNECT，见 `model.go:889` 注释）；OPC UA 本驱动走 None/None（无安全策略，见驱动 Meta `Name`）。配置文件里的凭据已加密存储（见 1.5 b），即使配置文件泄露凭据也不直接可读。 |
 | b) 重要数据存储保密性 | ✓ | `internal/config/envelope`（AES-256-GCM 信封加密）；`internal/config` `encryptChannelSecrets`/`decryptChannelSecrets` | **已修复 R-2**：配置内链路凭据（MQTT/OPC UA 用户名口令）写盘前用信封加密（`enc:v1:` 前缀密文），读盘后解密还原明文给驱动。KEK 来源：环境变量 `UIC_CONFIG_KEK`（推荐，专用密钥）或派生自 `server.token`（回退）。未注入 KEK 时明文落盘（向后兼容存量配置）；KEK 不匹配/密文被篡改时 fail-closed（解密失败拒绝加载）。存储格式 `enc:v1:base64(nonce‖ciphertext+tag)`，纯标准库 `crypto/aes`+`crypto/cipher`，符合 ADR-0001 零第三方依赖。 |
 
 ### 1.6 数据备份恢复（控制点 8.1.4）
@@ -80,10 +80,11 @@
 | 等保要求（第三级） | 状态 | 实现与出处 | 说明 |
 |---|---|---|---|
 | a) 遵循最小安装，仅开放必要服务/端口 | ✓ | `cmd/uic/main.go` listener；`internal/northbound/httpapi` 路由 | 单一 HTTP 端口，仅注册北向 API 路由（`route(...)`）；采集/北向外向按需启用，无多余守护端口。 |
-| b) 最小授权，及时关闭不需要的会话 | ◐ | `internal/rbac`；`internal/auth` Open 模式；`internal/auth/policy.go` `SessionAlive` | 最小授权已落地（1.2）。**「关闭不需要的会话」**：HTTP 服务设 `ReadHeaderTimeout`/`IdleTimeout`/`MaxHeaderBytes`（`main.go:385`），**会话闲置超时已落地（已修复 R-3）**——`Policy.SessionAlive` 对每个 Token 记录最后成功时间，闲置超 `idleTimeout`（默认 30 分钟）即拒绝并要求轮换，超时阈值经 `server.auth.idleTimeout` 配置。 |
+| b) 最小授权，及时关闭不需要的会话 | ◐ | `internal/rbac`；`internal/auth` Open 模式；`internal/auth/policy.go` `SessionAlive` | 最小授权已落地（1.2）。**「关闭不需要的会话」**：HTTP 服务设 `ReadHeaderTimeout`/`IdleTimeout`/`MaxHeaderBytes`（`main.go:441`），**会话闲置超时已落地（已修复 R-3）**——`Policy.SessionAlive` 对每个 Token 记录最后成功时间，闲置超 `idleTimeout`（默认 30 分钟）即拒绝并要求轮换，超时阈值经 `server.auth.idleTimeout` 配置。 |
 | c) 限制远程管理端口、防暴力破解 | ✓ | `internal/auth/policy.go` `Policy.Allow`/`RecordFailure`；`internal/northbound/httpapi/httpapi.go` `guard` | 已修复 R-3。**登录失败锁定**：`Policy.RecordFailure` 累计 per-IP 失败，达 `maxAuthFailures`（默认 5）锁定 `lockoutDuration`（默认 15 分钟），锁定期间 `guard` 前置 `Policy.Allow` 直接 429（不进认证、不污染审计）；**全局熔断**防分布式绕过（窗口内累计 `globalMaxFailures` 触发全站拒绝）；**可信代理白名单**防反代部署下按反代 IP 误锁。全部可经 `server.auth` 配置。 |
 | d) 安装必要运行补丁/安全加固 | ✗ | — | 缺口：补丁/加固属运维域，软件不内置。 |
 | e) 主机入侵防范（防恶意代码） | ✗ | — | 不在本软件范围（依赖部署主机）。 |
+| — 浏览器侧安全加固（安全响应头） | ✓ | `internal/northbound/httpapi/httpapi.go` `ServeHTTP` | 所有响应（含 401/404、CORS 预检）统一设置：`X-Content-Type-Options: nosniff`（禁止内容嗅探把 JSON 当 HTML/脚本解释）、`X-Frame-Options: DENY`（禁止被页面嵌入，防点击劫持）、`Referrer-Policy: no-referrer`（外跳不泄露管理端 URL）、`Cache-Control: no-store`（配置/审计/凭据响应不允许中间代理缓存）。SSE 端点随后覆盖为 `no-cache, no-transform`，保留流式语义。属纵深防御：API 本身不渲染 HTML，但这些头消除了浏览器端把 API 响应误用的可能。 |
 
 ### 1.8 恶意代码防范 / 资源管理（控制点 8.1.4）
 
@@ -133,7 +134,7 @@
 - 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验）。
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。
 - 发布通道：`internal/release/release_test.go`（签名 round-trip、未签名默认拒绝、篡改清单/产物、错误公钥、大小不符、路径遍历、重复文件名、密钥长度严格校验）+ `cmd/uic/release_test.go`（sign→verify 端到端、错误公钥/篡改产物/未签名/-strict 的退出码）。
-- 传输加密：`cmd/uic/main.go:393` TLS 分支。
+- 传输加密：`cmd/uic/main.go` TLS 分支；`internal/tlscert/tlscert_test.go` `TestServerConfigPinsMinVersion`（协议下限钉死 TLS 1.2、空参不带证书）、`TestServerConfigCarriesCerts`（auto 自签证书原样带入）；`internal/northbound/httpapi/httpapi_test.go` `TestSecurityHeaders`（200/401/404 三路径均校验四个安全头）。
 
 > 本表本身是**文档**，不含可执行断言，故无变异测试。但它映射的每一条能力都有对应的回归测试在 `make check` 中守护——任一能力被破坏，相关测试即变红，本表也就随之失效。这是本表「只登记真实能力」的执行机制。
 

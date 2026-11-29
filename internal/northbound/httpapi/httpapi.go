@@ -907,6 +907,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reqID = fmt.Sprintf("req-%d-%d", start.UnixNano(), s.reqSeq.Add(1))
 	}
 	ww.Header().Set("X-Request-Id", reqID)
+	// 安全响应头（所有响应，含 401/404/预检）：
+	//   - nosniff：禁止浏览器把 JSON 当别的类型解释（防内容嗅探型 XSS）；
+	//   - DENY：API 不该被任何页面嵌入；
+	//   - no-referrer：不在外跳时泄露管理端 URL；
+	//   - no-store：配置/审计/凭据相关响应不允许中间代理缓存。
+	// SSE 端点随后会把自己改成 no-cache, no-transform（流式响应需要）。
+	ww.Header().Set("X-Content-Type-Options", "nosniff")
+	ww.Header().Set("X-Frame-Options", "DENY")
+	ww.Header().Set("Referrer-Policy", "no-referrer")
+	ww.Header().Set("Cache-Control", "no-store")
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyRequestID{}, reqID))
 
 	if s.opt.AllowedOrigin != "" {

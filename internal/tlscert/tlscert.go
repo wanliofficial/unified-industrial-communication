@@ -93,6 +93,28 @@ func Generate(host string, ttl time.Duration) (tls.Certificate, error) {
 	return pair, nil
 }
 
+// ServerConfig 返回服务端 TLS 配置，供 main 的两条 TLS 分支共用。
+//
+// 关键点：**显式把 MinVersion 钉到 TLS 1.2**。Go 当前默认最小值也是 1.2，
+// 但默认值可以被环境变量 GODEBUG=tls10server=1 改回 TLS 1.0——把安全边界
+// 交给一个环境变量，等于允许部署时的误配置悄悄降级协议。这里显式写死，
+// GODEBUG 不再能把它拉回去（显式字段优先）。
+//
+// 不选 TLS 1.3-only：工业现场仍有只支持 1.2 的客户端/中间设备，1.3-only
+// 会把「加密可用」变成「直接连不上」，反而逼人退回明文。1.2 是兼容与安全
+// 的平衡点；未来现场客户端成熟后可再抬高。
+//
+// certs 为空时返回不含证书的配置，由 http.Server.ServeTLS(certFile, keyFile)
+// 在启动时装载；非空时（如 server.tls.auto 生成的自签证书）直接带上。
+func ServerConfig(certs ...tls.Certificate) *tls.Config {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if len(certs) > 0 {
+		cfg.Certificates = make([]tls.Certificate, len(certs))
+		copy(cfg.Certificates, certs)
+	}
+	return cfg
+}
+
 // Fingerprint 返回证书 DER 的 SHA-256 十六进制指纹（冒号分组），供日志打印，
 // 让运维能在启动日志里看到「这次 auto 生成了哪张证书」，便于首次连接时人工核对。
 func Fingerprint(c tls.Certificate) string {
