@@ -851,7 +851,19 @@ type Transport struct {
 	DataBits int    `json:"dataBits,omitempty"`
 	Parity   string `json:"parity,omitempty"`
 	StopBits int    `json:"stopBits,omitempty"`
-	TLS      bool   `json:"tls,omitempty"`
+
+	// TLS 在 tcp 传输上启用 TLS。它不是「建议」而是硬开关：驱动不支持 TLS
+	// 时配置期拒绝（见 config.Validate 对 Meta.TLSTransports 的检查），而不是
+	// 静默退回明文——后者会让运维以为链路已加密。
+	TLS bool `json:"tls,omitempty"`
+	// TLSCA 是追加信任的 PEM 文件路径（自签/私有 CA 用）；空表示系统根。
+	TLSCA string `json:"tlsCA,omitempty"`
+	// TLSCert/TLSKey 是双向 TLS 的客户端证书与私钥，必须成对配置。
+	TLSCert string `json:"tlsCert,omitempty"`
+	TLSKey  string `json:"tlsKey,omitempty"`
+	// TLSServerName 覆盖证书校验使用的主机名。连接地址是 IP、证书只签了
+	// DNS 名时必填；空表示按地址里的主机名校验。
+	TLSServerName string `json:"tlsServerName,omitempty"`
 }
 
 // Channel 是一条物理或逻辑链路，是并发与故障的边界。
@@ -967,6 +979,16 @@ func (c Channel) Validate() error {
 	case "memory":
 	default:
 		return fmt.Errorf("channel %q: unknown transport kind %q", c.ID, c.Transport.Kind)
+	}
+	// TLS 只对 tcp 有意义：串口/内存传输没有「链路层 TLS」这回事，
+	// 配了就是误以为加密了。证书字段同理——TLS 未开启时留下任何一项
+	// 都是「配了但被忽略」，必须显式报错。
+	if c.Transport.TLS && c.Transport.Kind != "tcp" {
+		return fmt.Errorf("channel %q: transport.tls requires transport.kind=tcp, got %q", c.ID, c.Transport.Kind)
+	}
+	if !c.Transport.TLS && (c.Transport.TLSCA != "" || c.Transport.TLSCert != "" ||
+		c.Transport.TLSKey != "" || c.Transport.TLSServerName != "") {
+		return fmt.Errorf("channel %q: transport.tlsCA/tlsCert/tlsKey/tlsServerName require transport.tls=true", c.ID)
 	}
 	if c.Rack < 0 || c.Rack > 7 {
 		return fmt.Errorf("channel %q: rack %d out of range 0..7", c.ID, c.Rack)

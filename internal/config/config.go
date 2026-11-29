@@ -33,6 +33,7 @@ import (
 	"uic/internal/model"
 	"uic/internal/mqtt"
 	"uic/internal/rbac"
+	"uic/internal/tlscert"
 )
 
 // SchemaVersion 是当前支持的配置格式版本。
@@ -175,6 +176,19 @@ type MQTT struct {
 	Retain   bool   `json:"retain,omitempty"`
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
+
+	// TLS 在 tcp 连接上启用 TLS（与南向 channel 的 transport.tls 同一语义）。
+	// 默认 false 保持与存量配置兼容；显式 true 时证书校验 fail-closed，
+	// 绝不回退明文。
+	TLS bool `json:"tls,omitempty"`
+	// TLSCA 是追加信任的 PEM 文件路径（自签/私有 CA 用）；空表示系统根。
+	TLSCA string `json:"tlsCA,omitempty"`
+	// TLSCert/TLSKey 是双向 TLS 的客户端证书与私钥，必须成对配置。
+	TLSCert string `json:"tlsCert,omitempty"`
+	TLSKey  string `json:"tlsKey,omitempty"`
+	// TLSServerName 覆盖证书校验使用的主机名；Broker 地址是 IP 而证书只签
+	// 了 DNS 名时必填，空表示按地址里的主机名校验。
+	TLSServerName string `json:"tlsServerName,omitempty"`
 }
 
 // EffectiveQoS 返回生效的 QoS（默认 1）。
@@ -503,8 +517,29 @@ func (f *File) Validate() error {
 		if _, dup := channels[ch.ID]; dup {
 			return fmt.Errorf("channel %q: duplicate id", ch.ID)
 		}
-		if _, ok := driver.Get(ch.Protocol); !ok {
+		drv, ok := driver.Get(ch.Protocol)
+		if !ok {
 			return fmt.Errorf("channel %q: protocol %q not registered", ch.ID, ch.Protocol)
+		}
+		// TLS 是能力问题不是转发表问题：驱动没声明 TLSTransports 就配
+		// transport.tls=true，说明这份配置「以为加密了」，必须在装配期
+		// 拒绝，而不是让它在运行期静默走明文。
+		if ch.Transport.TLS {
+			meta := drv.Meta()
+			if !hasString(meta.TLSTransports, ch.Transport.Kind) {
+				return fmt.Errorf("channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)",
+					ch.ID, ch.Protocol, ch.Transport.Kind, meta.TLSTransports)
+			}
+			// 证书材料在这里就加载一次：路径写错/证书与私钥不配对在
+			// `uic -check` 与启动时即可暴露，而不是等第一次重连握手失败。
+			if _, err := tlscert.ClientConfig(tlscert.ClientOptions{
+				CAFile:     ch.Transport.TLSCA,
+				CertFile:   ch.Transport.TLSCert,
+				KeyFile:    ch.Transport.TLSKey,
+				ServerName: ch.Transport.TLSServerName,
+			}); err != nil {
+				return fmt.Errorf("channel %q: transport.tls: %w", ch.ID, err)
+			}
 		}
 		if ch.Transport.Kind == "serial" {
 			if prev, ok := serial[ch.Transport.Port]; ok {
@@ -1156,6 +1191,22 @@ func (f *File) validateNorthbound() error {
 		// 与运行时共用同一份地址规则：ssl:// 之类的 scheme 必须在这里就失败。
 		if _, err := mqtt.NormalizeAddr(m.Broker); err != nil {
 			return fmt.Errorf("northbound.mqtt.broker: %w", err)
+		}
+		// TLS 开关与证书字段必须一致：配了证书却没开 tls，运行期会静默
+		// 忽略这些字段，用户以为已加密。开了 tls 则构造期加载证书，
+		// 路径/配对错误立即暴露。
+		if !m.TLS && (m.TLSCA != "" || m.TLSCert != "" || m.TLSKey != "" || m.TLSServerName != "") {
+			return errors.New("northbound.mqtt.tlsCA/tlsCert/tlsKey/tlsServerName require tls=true")
+		}
+		if m.TLS {
+			if _, err := tlscert.ClientConfig(tlscert.ClientOptions{
+				CAFile:     m.TLSCA,
+				CertFile:   m.TLSCert,
+				KeyFile:    m.TLSKey,
+				ServerName: m.TLSServerName,
+			}); err != nil {
+				return fmt.Errorf("northbound.mqtt.tls: %w", err)
+			}
 		}
 	}
 
@@ -1992,4 +2043,15 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(name, path)
+}
+
+// hasString 判断切片是否包含目标值。用于「驱动声明的能力集合」这类小集合
+// 的成员判断；不引 slices 是为了让调用点读起来就是「声明里有没有」。
+func hasString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

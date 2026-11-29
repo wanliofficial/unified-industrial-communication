@@ -8,6 +8,8 @@
 package mqtttest
 
 import (
+	"crypto/tls"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -47,6 +49,42 @@ func New(t *testing.T, setup func(*Broker)) *Broker {
 	}
 	t.Cleanup(func() { _ = b.Close() })
 	return w
+}
+
+// NewTLS 启动一个 TLS 监听的最小 Broker。
+//
+// pair 由 tlscert.Generate 生成；客户端信任它需要把证书写进 CA 文件
+// （自签证书本身即可作为信任锚）。监听失败仍是构造期错误，与 New 一致。
+func NewTLS(t *testing.T, pair tls.Certificate, setup func(*Broker)) *Broker {
+	t.Helper()
+	b, err := broker.New("127.0.0.1:0", broker.Options{
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{pair},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mqtttest: %v", err)
+	}
+	w := &Broker{Broker: b, t: t}
+	if setup != nil {
+		setup(w)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return w
+}
+
+// CertPEM 把证书链编码成 PEM 字节，供测试写入 CA 文件。
+func CertPEM(t *testing.T, pair tls.Certificate) []byte {
+	t.Helper()
+	var out []byte
+	for _, der := range pair.Certificate {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
+	if len(out) == 0 {
+		t.Fatal("mqtttest: empty certificate chain")
+	}
+	return out
 }
 
 // Publish 由 Broker 主动向订阅者推送一条消息，返回投递的连接数。

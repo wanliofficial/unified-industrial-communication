@@ -64,7 +64,7 @@
 
 | 等保要求（第三级） | 状态 | 实现与出处 | 说明 |
 |---|---|---|---|
-| a) 重要业务数据传输保密性 | ◐ | `cmd/uic/main.go:463` TLS；`internal/outbox`/`internal/northbound` 出站 | 北向 API 支持 TLS（见 1.1 c）。**南向/北向协议传输**（MQTT/OPC UA 等）的保密性由各协议自身承载：MQTT 支持 TLS（凭据在 CONNECT，见 `model.go:889` 注释）；OPC UA 本驱动走 None/None（无安全策略，见驱动 Meta `Name`）。配置文件里的凭据已加密存储（见 1.5 b），即使配置文件泄露凭据也不直接可读。 |
+| a) 重要业务数据传输保密性 | ◐ | `cmd/uic/main.go:463` TLS；`internal/tlscert` `ClientConfig`；`internal/mqtt` `Options.TLS`；`internal/model` `Transport.TLS*`；`internal/config` `MQTT.TLS*` | 北向 API 支持 TLS（见 1.1 c）。**MQTT 链路已支持 TLS**（本次加固，此前 `transport.tls` 字段被静默忽略、等保表误标为已支持）：南向 `transport.tls`、北向 `northbound.mqtt.tls` 显式开启，信任来源为系统根或 `tlsCA` PEM，双向 TLS 用 `tlsCert`/`tlsKey`（必须成对），主机名校验始终开启且协议下限钉 TLS 1.2；TLS 未开启时出现证书字段、或驱动未声明 `Meta.TLSTransports` 却配 `tls=true`，**配置期直接拒绝**（`config.Validate`），握手失败也不回退明文。**其余南向协议**（OPC UA 仍 None/None、Modbus/S7 等无传输层加密）的保密性依赖现场 VPN/隔离，属部署域。配置文件凭据已加密存储（见 1.5 b）。 |
 | b) 重要数据存储保密性 | ✓ | `internal/config/envelope`（AES-256-GCM 信封加密）；`internal/config` `encryptChannelSecrets`/`decryptChannelSecrets` | **已修复 R-2**：配置内链路凭据（MQTT/OPC UA 用户名口令）写盘前用信封加密（`enc:v1:` 前缀密文），读盘后解密还原明文给驱动。KEK 来源：环境变量 `UIC_CONFIG_KEK`（推荐，专用密钥）或派生自 `server.token`（回退）。未注入 KEK 时明文落盘（向后兼容存量配置）；KEK 不匹配/密文被篡改时 fail-closed（解密失败拒绝加载）。存储格式 `enc:v1:base64(nonce‖ciphertext+tag)`，纯标准库 `crypto/aes`+`crypto/cipher`，符合 ADR-0001 零第三方依赖。 |
 
 ### 1.6 数据备份恢复（控制点 8.1.4）
@@ -135,6 +135,7 @@
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。
 - 发布通道：`internal/release/release_test.go`（签名 round-trip、未签名默认拒绝、篡改清单/产物、错误公钥、大小不符、路径遍历、重复文件名、密钥长度严格校验）+ `cmd/uic/release_test.go`（sign→verify 端到端、错误公钥/篡改产物/未签名/-strict 的退出码）。
 - 传输加密：`cmd/uic/main.go` TLS 分支；`internal/tlscert/tlscert_test.go` `TestServerConfigPinsMinVersion`（协议下限钉死 TLS 1.2、空参不带证书）、`TestServerConfigCarriesCerts`（auto 自签证书原样带入）；`internal/northbound/httpapi/httpapi_test.go` `TestSecurityHeaders`（200/401/404 三路径均校验四个安全头）。
+- 出站 TLS（MQTT）：`internal/tlscert/client_test.go`（CA 装载、坏 CA/缺失/证书私钥不成对拒绝、MinVersion 钉死、无 `InsecureSkipVerify`）；`internal/mqtt/tls_test.go`（TLS 端到端发布、缺 ServerName 触发主机名校验失败、错误 CA 拒绝、明文客户端对 TLS Broker 必须失败）；`internal/runtime/mqtt_sink_test.go` `TestMQTTSinkTLS`（北向 TLS 字段真实接线）；`internal/driver/mqtt/driver_test.go` `TestOpenTLS`/`TestOpenTLSBadCA`（南向 TLS 订阅与 fail-closed）；`internal/config` `TestValidateChannelTLS`/`TestValidateMQTTNorthbound`（未声明 TLS 的驱动、孤儿证书字段、坏路径均在配置期拒绝）。
 
 > 本表本身是**文档**，不含可执行断言，故无变异测试。但它映射的每一条能力都有对应的回归测试在 `make check` 中守护——任一能力被破坏，相关测试即变红，本表也就随之失效。这是本表「只登记真实能力」的执行机制。
 

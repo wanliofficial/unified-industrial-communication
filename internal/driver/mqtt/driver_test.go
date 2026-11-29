@@ -3,6 +3,8 @@ package mqtt
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"uic/internal/model"
 	"uic/internal/mqtt"
 	"uic/internal/mqtt/mqtttest"
+	"uic/internal/tlscert"
 )
 
 // 这组用例走「真 Broker + 真客户端」：订阅驱动的核心风险全在协议交互侧
@@ -643,5 +646,67 @@ func TestClientIDIsStableAndUnique(t *testing.T) {
 	long := clientID(strings.Repeat("c", 200), strings.Repeat("d", 200))
 	if len(long) > 100 {
 		t.Fatalf("clientID length = %d, want <= 100", len(long))
+	}
+}
+
+// TestOpenTLS 守护南向 MQTT 的 transport.tls 真的生效：Broker 只接受 TLS，
+// 驱动仍能建订阅、收到消息并读出样本。若 TLS 字段被忽略，Open 会在握手处
+// 失败——这正是加固前的形态（配了 tls 却静默走明文）。
+func TestOpenTLS(t *testing.T) {
+	pair, err := tlscert.Generate("broker.example", time.Hour)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	b := mqtttest.NewTLS(t, pair, nil)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, mqtttest.CertPEM(t, pair), 0o600); err != nil {
+		t.Fatalf("write CA: %v", err)
+	}
+
+	ch := channel(b.Addr())
+	ch.Transport.TLS = true
+	ch.Transport.TLSCA = ca
+	ch.Transport.TLSServerName = "broker.example"
+	dev := newDevice(pt("temp", "plant/line1/temp", model.TypeFloat32))
+
+	conn, err := New().Open(context.Background(), driver.OpenConfig{Channel: ch, Device: dev})
+	if err != nil {
+		t.Fatalf("open TLS: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	b.PublishString("plant/line1/temp", "21.5")
+
+	var samples []driver.RawSample
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		samples = readAll(t, conn, dev.Points...)
+		if len(samples) == 1 && samples[0].Quality == model.QualityGood {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(samples) != 1 {
+		t.Fatalf("samples = %d, want 1", len(samples))
+	}
+	if got := samples[0].Value; got != model.NumValue(model.TypeFloat32, 21.5) {
+		t.Fatalf("value = %v", got)
+	}
+}
+
+// TestOpenTLSBadCA 守护 fail-closed：证书路径错误必须在 Open 就失败，
+// 不能退化成「连接失败后不停重试」让运维以为是网络问题。
+func TestOpenTLSBadCA(t *testing.T) {
+	ch := channel("broker.example:8883")
+	ch.Transport.TLS = true
+	ch.Transport.TLSCA = filepath.Join(t.TempDir(), "missing.pem")
+	dev := newDevice(pt("temp", "plant/line1/temp", model.TypeFloat32))
+
+	_, err := New().Open(context.Background(), driver.OpenConfig{Channel: ch, Device: dev})
+	if err == nil {
+		t.Fatal("open with missing CA: expected error")
+	}
+	if !strings.Contains(err.Error(), "read CA") {
+		t.Fatalf("err = %v, want CA read failure", err)
 	}
 }

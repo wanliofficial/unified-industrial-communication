@@ -156,6 +156,12 @@ mosquitto_sub -h 127.0.0.1 -t 'uic/mqtt-lab/#' -v
 Broker 断开时数据进本地 Outbox（不丢），恢复后自动补投；`$state`/`$birth` 是
 retained 的，消费方连上即可读到当前状态。
 
+TLS 是显式开关，南北向同一套语义：北向 `northbound.mqtt.tls=true`，南向
+`transport.tls=true`。信任来源是系统根，或用 `tlsCA` 指向 Broker 证书/私有 CA
+的 PEM；双向 TLS 用 `tlsCert`/`tlsKey`（必须成对）；地址是 IP、证书只签了 DNS
+名时用 `tlsServerName`。握手失败即连接失败——**绝不回退明文**；`tls` 未开却写了
+证书字段、或驱动没声明 `tlsTransports` 却配 `tls=true`，`uic -check` 直接报错。
+
 把 `format` 换成 `sparkplug-b` 就是 Sparkplug B（同一个 Broker、同一套凭据与
 Outbox，生命周期由协议接管）：
 

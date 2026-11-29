@@ -76,6 +76,11 @@ func newSparkplugSink(cfg config.MQTT) (*sparkplugSink, error) {
 	}
 	n := sparkplug.NewNode(group, nodeID)
 
+	tlsCfg, err := mqttTLSConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("northbound.mqtt.tls: %w", err)
+	}
+
 	clientID := cfg.ClientID
 	if clientID == "" {
 		// 用 Node ID 而不是站点名：同一站点内两台网关配了不同 nodeId 却
@@ -98,6 +103,7 @@ func newSparkplugSink(cfg config.MQTT) (*sparkplugSink, error) {
 		ClientID:  clientID,
 		Username:  cfg.Username,
 		Password:  cfg.Password,
+		TLS:       tlsCfg,
 		KeepAlive: 30 * time.Second,
 		// 与 json sink 同样的理由：必须短于 Outbox 单轮 drain 的预算。
 		AckTimeout: 3 * time.Second,

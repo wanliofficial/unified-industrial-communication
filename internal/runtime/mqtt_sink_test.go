@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"uic/internal/mqtt"
 	"uic/internal/mqtt/mqtttest"
 	"uic/internal/scheduler"
+	"uic/internal/tlscert"
 )
 
 // withMQTT 把北向配置成只启用 MQTT。
@@ -618,4 +621,43 @@ func TestLateStateEventForRemovedDeviceIsDropped(t *testing.T) {
 		t.Fatalf("late state event resurrected a removed device; retained now %v",
 			b.RetainedTopics())
 	}
+}
+
+// TestMQTTSinkTLS 守护 northbound.mqtt 的 TLS 字段真的接到客户端上：
+// 用一个只接受 TLS 的 Broker，sink 仍能发布 retained 状态。只测「配置
+// 构造成功」发现不了字段被静默丢弃（那正是本次加固前的真实缺陷）。
+func TestMQTTSinkTLS(t *testing.T) {
+	pair, err := tlscert.Generate("broker.example", time.Hour)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	b := mqtttest.NewTLS(t, pair, nil)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, mqtttest.CertPEM(t, pair), 0o600); err != nil {
+		t.Fatalf("write CA: %v", err)
+	}
+
+	s, err := newMQTTSink(config.MQTT{
+		Enabled: true, Broker: b.Addr(), TLS: true, TLSCA: ca, TLSServerName: "broker.example",
+	}, "plant-a", "uic-plant-a")
+	if err != nil {
+		t.Fatalf("sink: %v", err)
+	}
+	defer s.close()
+
+	s.onState(scheduler.StateEvent{
+		DeviceID: "dev1", From: scheduler.StateConnecting, To: scheduler.StateCollecting,
+		At: time.Now(),
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, m := range b.Messages() {
+			if m.Topic == "uic/plant-a/dev1/$state" {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("TLS sink published nothing")
 }

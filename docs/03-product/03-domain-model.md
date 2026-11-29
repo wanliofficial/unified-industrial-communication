@@ -299,7 +299,14 @@ type Transport struct {
     DataBits int    `json:"dataBits,omitempty"`
     Parity   string `json:"parity,omitempty"` // none|even|odd
     StopBits int    `json:"stopBits,omitempty"`
-    TLS      bool   `json:"tls,omitempty"`
+
+    // TLS 只对 tcp 有意义；驱动必须在 Meta().TLSTransports 声明支持，
+    // 否则配置期拒绝（不静默走明文）。证书字段在 tls=false 时同样拒绝。
+    TLS           bool   `json:"tls,omitempty"`
+    TLSCA         string `json:"tlsCA,omitempty"`         // 追加信任的 PEM；空=系统根
+    TLSCert       string `json:"tlsCert,omitempty"`       // 双向 TLS 客户端证书
+    TLSKey        string `json:"tlsKey,omitempty"`        // 与 tlsCert 成对
+    TLSServerName string `json:"tlsServerName,omitempty"` // 覆盖证书主机名
 }
 ```
 
@@ -308,7 +315,9 @@ type Transport struct {
 1. `Concurrency ∈ [1, 64]`；
 2. 串口通道的 `(Port, Baud, DataBits, Parity, StopBits)` 必须一致——若两个通道指向同一物理端口但参数不同，启动即拒绝（PA-06 的 `SharedSerialChannelManager` 做法）；
 3. `Protocol` 必须已注册；
-4. 同一通道下的设备共享连接（若驱动支持）。
+4. `Transport.TLS=true` 时：`Kind` 必须是 `tcp`，且驱动 `Meta().TLSTransports` 必须包含该 kind；证书文件在配置期加载，路径/配对错误直接拒绝；
+5. `Transport.TLS=false` 时不得出现 `tlsCA`/`tlsCert`/`tlsKey`/`tlsServerName`（避免「配了被忽略」）；
+6. 同一通道下的设备共享连接（若驱动支持）。
 
 ---
 

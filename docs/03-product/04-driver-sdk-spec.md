@@ -88,9 +88,10 @@ type Meta struct {
     Name         string              `json:"name"`
     Version      string              `json:"version"`      // 驱动版本，语义化
     SDKVersion   string              `json:"sdkVersion"`   // 契约版本，当前 "1.0"
-    Roles        []Role              `json:"roles"`
-    Transports   []string            `json:"transports"`   // tcp / serial / udp / memory
-    AddressKinds []model.AddressKind `json:"addressKinds"`
+    Roles         []Role              `json:"roles"`
+    Transports    []string            `json:"transports"`    // tcp / serial / udp / memory
+    TLSTransports []string            `json:"tlsTransports"` // 支持 TLS 的传输子集，空=不支持
+    AddressKinds  []model.AddressKind `json:"addressKinds"`
     Capabilities Capabilities        `json:"capabilities"`
     ConfigFields []ConfigField       `json:"configFields"` // 用于生成配置表单
     PointFields  []ConfigField       `json:"pointFields"`
@@ -1402,7 +1403,8 @@ QoS 取 1：控制命令不能是 fire-and-forget。
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| MQTT 3.1.1 明文 TCP | ✅ | 不支持 TLS / WebSocket（配置期显式报错，不静默降级） |
+| MQTT 3.1.1 over TCP | ✅ | 默认明文；`transport.tls=true` 启用 TLS（`tlsCA`/`tlsCert`/`tlsKey`/`tlsServerName`），握手失败即连接失败、绝不回退明文；不支持 WebSocket |
+| TLS 信任模型 | ✅ | 系统根或 `tlsCA` 指定的 PEM；证书与私钥必须成对；`ServerName` 缺省按连接地址补齐，主机名校验始终开启（无跳过校验开关）；协议下限显式钉 TLS 1.2 |
 | QoS0 / QoS1 | ✅ | QoS2 在编解码层直接拒绝：客户端等的是 PUBACK，等 QoS2 会等成超时 |
 | 订阅取数 | ✅ | 批量 SUBSCRIBE、去重、重连重订、三档质量码 |
 | 纯文本 / JSON 载荷 | ✅ | selector 二级寻址，`a.b` 与 `a[0].b` |
@@ -10057,6 +10059,8 @@ type OpError struct {
 4. Capabilities 是否至少有一项 supported？
 5. ConfigFields 的 Name 是否唯一？
 6. 通道的 transport.kind 是否在 Meta().Transports 内？（装配期校验）
+   `transport.tls=true` 时还要求 kind ∈ `Meta().TLSTransports`，否则拒绝，
+   杜绝「配了 TLS 实际走明文」。
 ```
 
 第 6 条是**装配期**校验而非连接期校验：把 `modbus-tcp` 配到串口上永远不会

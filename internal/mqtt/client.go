@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -66,15 +67,24 @@ type Client struct {
 
 // Options 是客户端参数。
 type Options struct {
-	// Addr 形如 "tcp://h:1883"、"h:1883"、":1883"。仅支持 tcp（不引 TLS/WS
-	// 依赖：TLS 需要证书管理，是独立的一件事，不在这里偷偷降级）。
+	// Addr 形如 "tcp://h:1883"、"h:1883"、":1883"。连接始终先建 TCP，
+	// 是否在其上叠 TLS 由 TLS 字段决定（scheme 不参与判断，避免两处事实源）。
 	Addr      string
 	ClientID  string
 	Username  string
 	Password  string
 	KeepAlive time.Duration
-	// ConnectTimeout 限制单次 CONNECT 往返。
+	// ConnectTimeout 限制单次 CONNECT 往返（含 TLS 握手）。
 	ConnectTimeout time.Duration
+	// TLS 非 nil 时在 TCP 建连后立即做 TLS 握手，握手成功才发 CONNECT。
+	//
+	// 由调用方构造（见 internal/tlscert.ClientConfig），客户端只负责补齐
+	// ServerName 并执行握手。刻意不接受「仅一个 bool」：证书信任必须有
+	// 明确来源，不能在这里替调用方猜系统根是否合适。
+	//
+	// 握手失败即整次连接失败，绝不回退明文：静默降级会让「配置了 TLS」
+	// 变成一句假话。
+	TLS *tls.Config
 	// AckTimeout 是等待 PUBACK 的上限。超时即视为投递失败，由 Outbox 重发。
 	AckTimeout time.Duration
 	// MaxPacket 限制入站报文大小。
@@ -165,6 +175,18 @@ func (c *Client) Connect(ctx context.Context) error {
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("mqtt: dial %s: %w", addr, err)
+	}
+
+	// TLS 握手必须在发 CONNECT 之前完成：MQTT 报文一旦写进明文 socket
+	// 就已经泄露，事后「升级」没有意义。握手受 ConnectTimeout 约束，
+	// 避免半开连接把整个采集周期拖住。
+	if c.opt.TLS != nil {
+		tlsConn, err := handshakeTLS(ctx, conn, addr, c.opt.TLS, c.opt.ConnectTimeout)
+		if err != nil {
+			_ = conn.Close()
+			return err
+		}
+		conn = tlsConn
 	}
 
 	pkt, err := ConnectPacket(ConnectOptions{
@@ -837,9 +859,42 @@ func NormalizeAddr(addr string) (string, error) {
 	switch {
 	case strings.HasPrefix(addr, "tcp://"):
 		return strings.TrimPrefix(addr, "tcp://"), nil
-	case strings.HasPrefix(addr, "ssl://"), strings.HasPrefix(addr, "tls://"),
-		strings.HasPrefix(addr, "wss://"), strings.HasPrefix(addr, "ws://"):
-		return "", fmt.Errorf("mqtt: scheme in %q not supported (tcp only); TLS/WebSocket need separate implementation", addr)
+	case strings.HasPrefix(addr, "ssl://"), strings.HasPrefix(addr, "tls://"):
+		// scheme 不参与 TLS 决策（唯一的开关是 Options.TLS / 配置里的
+		// transport.tls）。把它当地址接受会让「写了 tls:// 但没开 TLS」
+		// 变成静默明文连接，因此仍然拒绝，只是把用户引到正确字段。
+		return "", fmt.Errorf("mqtt: scheme %q: use plain host:port and enable TLS via transport.tls (northbound: northbound.mqtt.tls)", addr)
+	case strings.HasPrefix(addr, "wss://"), strings.HasPrefix(addr, "ws://"):
+		return "", fmt.Errorf("mqtt: scheme in %q not supported: WebSocket transport is not implemented", addr)
 	}
 	return addr, nil
+}
+
+// handshakeTLS 在已建好的 TCP 连接上完成 TLS 握手。
+//
+// ServerName 缺省用连接地址里的主机名补齐：crypto/tls 在没有 ServerName 且
+// 没有 InsecureSkipVerify 时**不会做主机名校验**，这点很容易被忽略——
+// 证书链有效但签给了别人也会被接受。补齐全名让「验链 + 验身份」两件事都发生。
+//
+// 返回的 *tls.Conn 满足 net.Conn，后续 read/write/deadline 语义不变。
+func handshakeTLS(ctx context.Context, conn net.Conn, addr string, cfg *tls.Config, timeout time.Duration) (net.Conn, error) {
+	tcfg := cfg.Clone()
+	if tcfg.ServerName == "" {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			host = addr
+		}
+		tcfg.ServerName = host
+	}
+	tc := tls.Client(conn, tcfg)
+	hctx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		hctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := tc.HandshakeContext(hctx); err != nil {
+		return nil, fmt.Errorf("mqtt: tls handshake with %s: %w", addr, err)
+	}
+	return tc, nil
 }

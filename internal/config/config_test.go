@@ -612,9 +612,15 @@ func TestValidateMQTTNorthbound(t *testing.T) {
 			q := 2
 			f.Northbound.MQTT = MQTT{Enabled: true, Broker: "127.0.0.1:1883", QoS: &q}
 		}, "qos 2"},
-		{"tls", func(f *File) {
+		{"scheme tls", func(f *File) {
 			f.Northbound.MQTT = MQTT{Enabled: true, Broker: "ssl://broker:8883"}
-		}, "not supported"},
+		}, "enable TLS via"},
+		{"tls fields without tls", func(f *File) {
+			f.Northbound.MQTT = MQTT{Enabled: true, Broker: "broker:1883", TLSCA: "/etc/ca.pem"}
+		}, "require tls=true"},
+		{"tls bad ca", func(f *File) {
+			f.Northbound.MQTT = MQTT{Enabled: true, Broker: "broker:1883", TLS: true, TLSCA: "/no/such/ca.pem"}
+		}, "read CA"},
 		{"topic", func(f *File) {
 			f.Northbound.MQTT = MQTT{Enabled: true, Broker: "broker:1883", Topic: "static/topic"}
 		}, "{device}"},
@@ -625,6 +631,61 @@ func TestValidateMQTTNorthbound(t *testing.T) {
 		err := f.Validate()
 		if err == nil {
 			t.Fatalf("%s: expected error", c.name)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s: err = %v, want mention of %q", c.name, err, c.want)
+		}
+	}
+}
+
+// TestValidateChannelTLS 守护南向 TLS 的配置期不变量：
+//   - TLS 只对 tcp 有意义；
+//   - 驱动没声明 TLSTransports 时配 tls=true 必须拒绝，绝不静默明文；
+//   - 证书字段在 tls=false 时是「配了但被忽略」，同样拒绝；
+//   - 证书路径错误在配置期暴露（不当成运行期偶发握手失败）。
+func TestValidateChannelTLS(t *testing.T) {
+	registerDrivers(t)
+	mqttCh := func(mod func(*model.Channel)) *File {
+		f := baseFile()
+		ch := model.Channel{ID: "mq", Protocol: "mqtt", Transport: model.Transport{Kind: "tcp", Address: "broker:1883"}}
+		mod(&ch)
+		f.Channels = append(f.Channels, ch)
+		return f
+	}
+	cases := []struct {
+		name string
+		file *File
+		want string
+	}{
+		{"tls on memory", &File{
+			SchemaVersion: SchemaVersion, Site: "plant-01", Server: Server{Listen: ":8080"},
+			Channels: []model.Channel{{ID: "ch1", Protocol: "virtual",
+				Transport: model.Transport{Kind: "memory", TLS: true}}},
+			Storage: Storage{Dir: "./data"},
+		}, "requires transport.kind=tcp"},
+		{"tls unsupported driver", func() *File {
+			f := baseFile()
+			f.Channels[0].Protocol = "modbus-tcp"
+			f.Channels[0].Transport = model.Transport{Kind: "tcp", Address: "10.0.0.1:502", TLS: true}
+			return f
+		}(), "does not support TLS"},
+		{"tls fields without tls", mqttCh(func(c *model.Channel) { c.Transport.TLSCA = "ca.pem" }), "require transport.tls=true"},
+		{"tls bad ca", mqttCh(func(c *model.Channel) {
+			c.Transport.TLS = true
+			c.Transport.TLSCA = filepath.Join(t.TempDir(), "missing-ca.pem")
+		}), "read CA"},
+		{"tls system roots ok", mqttCh(func(c *model.Channel) { c.Transport.TLS = true }), ""},
+	}
+	for _, c := range cases {
+		err := c.file.Validate()
+		if c.want == "" {
+			if err != nil {
+				t.Fatalf("%s: unexpected error: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s: expected error mentioning %q", c.name, c.want)
 		}
 		if !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: err = %v, want mention of %q", c.name, err, c.want)

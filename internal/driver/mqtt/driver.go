@@ -16,12 +16,15 @@
 // 从未收到过是 bad。这与寄存器型协议的「读到了就是 good」语义不同，
 // 但它是这个协议下唯一诚实的表达。
 //
-// 能力边界：只支持 MQTT 3.1.1 明文 TCP（无 TLS/WebSocket）、QoS0/1
-// （无 QoS2）、载荷为 UTF-8 文本或 JSON（无二进制协议绑定）。
+// 能力边界：支持 MQTT 3.1.1 over TCP，可经 transport.tls 启用 TLS
+// （不做 WebSocket）；QoS0/1（无 QoS2）；载荷为 UTF-8 文本或 JSON
+// （无二进制协议绑定）。TLS 未开启时保持明文，开启后握手失败即连接失败，
+// 绝不回退明文。
 package mqtt
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"strings"
 	"sync"
@@ -31,6 +34,7 @@ import (
 	"uic/internal/driver"
 	"uic/internal/model"
 	"uic/internal/mqtt"
+	"uic/internal/tlscert"
 )
 
 // 默认参数。
@@ -76,12 +80,13 @@ func NewWithDialer(d Dialer) *Driver { return &Driver{dial: d} }
 // Meta 声明 MQTT 南向的能力。
 func (d *Driver) Meta() driver.Meta {
 	return driver.Meta{
-		ID:         "mqtt",
-		Name:       "MQTT 3.1.1 (subscribe)",
-		Version:    "0.1.0",
-		SDKVersion: driver.SDKVersion,
-		Roles:      []driver.Role{driver.RoleMaster},
-		Transports: []string{"tcp"},
+		ID:            "mqtt",
+		Name:          "MQTT 3.1.1 (subscribe)",
+		Version:       "0.1.0",
+		SDKVersion:    driver.SDKVersion,
+		Roles:         []driver.Role{driver.RoleMaster},
+		Transports:    []string{"tcp"},
+		TLSTransports: []string{"tcp"},
 		// 地址的 path 是订阅主题，selector 是 JSON 载荷里的字段路径。
 		// 用 symbol 而不是 register：主题不是「区 + 偏移」。
 		AddressKinds: []model.AddressKind{model.AddressSymbol},
@@ -107,7 +112,17 @@ func (d *Driver) Meta() driver.Meta {
 		ConfigFields: []driver.ConfigField{
 			{Name: "transport.address", Label: "Broker", Type: "string", Required: true,
 				Placeholder: "127.0.0.1:1883", Scope: "channel",
-				Help: "host:port 或 tcp://host:port；不支持 TLS/WebSocket"},
+				Help: "host:port 或 tcp://host:port；不支持 WebSocket，TLS 请用 transport.tls"},
+			{Name: "transport.tls", Label: "启用 TLS", Type: "bool", Scope: "channel",
+				Help: "开启后握手失败即连接失败，不回退明文"},
+			{Name: "transport.tlsCA", Label: "CA 证书文件", Type: "string", Scope: "channel",
+				Help: "PEM 路径；自签/私有 CA 用，留空使用系统根"},
+			{Name: "transport.tlsCert", Label: "客户端证书", Type: "string", Scope: "channel",
+				Help: "双向 TLS 的证书 PEM 路径，必须与 tlsKey 成对"},
+			{Name: "transport.tlsKey", Label: "客户端私钥", Type: "string", Scope: "channel",
+				Help: "双向 TLS 的私钥 PEM 路径，必须与 tlsCert 成对"},
+			{Name: "transport.tlsServerName", Label: "证书主机名", Type: "string", Scope: "channel",
+				Help: "地址是 IP 而证书只签了 DNS 名时填写"},
 			{Name: "username", Label: "用户名", Type: "string", Scope: "channel"},
 			{Name: "password", Label: "密码", Type: "string", Scope: "channel", Secret: true},
 			{Name: "clientId", Label: "客户端 ID", Type: "string", Scope: "channel",
@@ -187,8 +202,15 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 		opened:     time.Now(),
 	}
 
+	tlsCfg, err := mqttClientTLS(cfg.Channel.Transport)
+	if err != nil {
+		return nil, driver.E(driver.ErrInternal, "open", cfg.Device.ID,
+			"mqtt tls", false, err)
+	}
+
 	opt := mqtt.Options{
 		Addr:           t.Address,
+		TLS:            tlsCfg,
 		ClientID:       clientID(cfg.Channel.ID, cfg.Device.ID),
 		Username:       cfg.Channel.Username,
 		Password:       cfg.Channel.Password,
@@ -538,4 +560,18 @@ func decodePayload(payload []byte, ps *pointState) (model.Value, error) {
 // encodePayload 把平台值编成发布载荷。
 func encodePayload(v model.Value, dt model.DataType) ([]byte, error) {
 	return textval.Encode(v, dt)
+}
+
+// mqttClientTLS 把通道的 transport.tls* 字段转成客户端 TLS 配置。
+// 未开启 TLS 时返回 nil（明文是显式选择，不是失败的兜底）。
+func mqttClientTLS(t model.Transport) (*tls.Config, error) {
+	if !t.TLS {
+		return nil, nil
+	}
+	return tlscert.ClientConfig(tlscert.ClientOptions{
+		CAFile:     t.TLSCA,
+		CertFile:   t.TLSCert,
+		KeyFile:    t.TLSKey,
+		ServerName: t.TLSServerName,
+	})
 }

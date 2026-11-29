@@ -132,6 +132,11 @@ func newMQTTSink(cfg config.MQTT, site, gatewayID string) (*mqttSink, error) {
 		alarmStates:     map[string]alarm.Status{},
 		alarmCleared:    map[string]bool{},
 	}
+	tlsCfg, err := mqttTLSConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("northbound.mqtt.tls: %w", err)
+	}
+
 	// 未启用集群时 sink 永远是「活跃发布者」；启用集群时 runtime 会在角色
 	// 循环里按 leader 切换。默认 true 保证单实例行为不受影响。
 	s.active.Store(true)
@@ -140,6 +145,7 @@ func newMQTTSink(cfg config.MQTT, site, gatewayID string) (*mqttSink, error) {
 		ClientID:  clientID,
 		Username:  cfg.Username,
 		Password:  cfg.Password,
+		TLS:       tlsCfg,
 		KeepAlive: 30 * time.Second,
 		// 必须小于 Outbox 单轮 drain 的 5s 预算：否则「Broker 收了但不确认」
 		// 会先撞上外层 context 超时，日志里只剩 context deadline exceeded，

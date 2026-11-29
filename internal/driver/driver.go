@@ -71,17 +71,22 @@ type ConfigField struct {
 
 // Meta 是驱动的不可变元数据。
 type Meta struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name"`
-	Version      string              `json:"version"`
-	SDKVersion   string              `json:"sdkVersion"`
-	Roles        []Role              `json:"roles"`
-	Transports   []string            `json:"transports"`
-	AddressKinds []model.AddressKind `json:"addressKinds"`
-	Capabilities Capabilities        `json:"capabilities"`
-	ConfigFields []ConfigField       `json:"configFields,omitempty"`
-	PointFields  []ConfigField       `json:"pointFields,omitempty"`
-	Description  string              `json:"description,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	SDKVersion string   `json:"sdkVersion"`
+	Roles      []Role   `json:"roles"`
+	Transports []string `json:"transports"`
+	// TLSTransports 声明该驱动能在哪些传输上启用 TLS（当前只有 MQTT 的 tcp）。
+	// 空表示不支持 TLS：配置 `transport.tls=true` 会在装配期被拒绝，而不是
+	// 静默按明文连接。与 Transports 分开表达，因为「能走 TCP」不等于
+	// 「能走 TLS」——把两者揉进一个字符串列表会让配置校验只能靠子串猜测。
+	TLSTransports []string            `json:"tlsTransports,omitempty"`
+	AddressKinds  []model.AddressKind `json:"addressKinds"`
+	Capabilities  Capabilities        `json:"capabilities"`
+	ConfigFields  []ConfigField       `json:"configFields,omitempty"`
+	PointFields   []ConfigField       `json:"pointFields,omitempty"`
+	Description   string              `json:"description,omitempty"`
 }
 
 // Accepts 返回该驱动是否接受某种寻址。

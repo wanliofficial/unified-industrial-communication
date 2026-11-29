@@ -7,7 +7,7 @@
 // 边界（明确不做，而不是做不到）：
 //   - 不支持 QoS2（PUBREC/PUBREL/PUBCOMP），收到 QoS2 订阅申请按 QoS1 授予；
 //   - 不做持久会话：CleanSession 一律当 true，断线即丢订阅；
-//   - 不做 TLS / WebSocket / 认证 / ACL；
+//   - TLS 可经 Options.TLSConfig 开启（仅测试/演示用），WebSocket / 认证 / ACL 不做；
 //   - retained 消息只存在内存里，进程退出即丢。
 //
 // 这些取舍与客户端侧一致：两侧都只实现同一个规范子集，才不会出现「客户端测
@@ -15,6 +15,7 @@
 package mqtt
 
 import (
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -123,6 +124,10 @@ type Options struct {
 	RejectSubscribe bool
 	// IgnorePing 让 Broker 不回 PINGRESP，模拟「半死链路」。
 	IgnorePing bool
+	// TLSConfig 非 nil 时在监听套接字上包一层 TLS。证书由调用方提供
+	// （测试通常用 tlscert.Generate 生成自签证书），Broker 不替调用方
+	// 决定信任模型。
+	TLSConfig *tls.Config
 	// OnMessage 在收到客户端 PUBLISH 并记录之后调用。
 	//
 	// 用途：演示 Broker 用它模拟「设备响应」——把收到设定值回显到同一主题，
@@ -139,6 +144,11 @@ func New(addr string, opt Options) (*Broker, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	if opt.TLSConfig != nil {
+		// tls.NewListener 延迟到 Accept 才握手：监听失败仍在构造期暴露，
+		// 证书问题则在客户端连接时表现为握手错误，与真实 Broker 一致。
+		ln = tls.NewListener(ln, opt.TLSConfig)
 	}
 	b := &Broker{
 		ln:              ln,

@@ -1823,10 +1823,10 @@ OPC UA 服务端（同一份点位表的另一个出口）：
 | Outbox | ✅ | 文件 WAL + 分区确认位点 + 三重上限 + 定期压缩；默认批量 flush |
 | Webhook 上报 | ✅ | 批量 POST、自定义头、失败不推进位点、恢复后自动补投 |
 | journal 本地归档 | ✅ | `storage.journal=true` → `<dir>/journal.ndjson` |
-| MQTT 上报 | ✅ | 自写 MQTT 3.1.1 客户端（零依赖）：QoS1 等 PUBACK 才推进位点、keepalive、重连后补发 `$birth` 与 retained `$state`、LWT `$death`；显式拒绝 QoS2 与 TLS/WS |
+| MQTT 上报 | ✅ | 自写 MQTT 3.1.1 客户端（零依赖）：QoS1 等 PUBACK 才推进位点、keepalive、重连后补发 `$birth` 与 retained `$state`、LWT `$death`；TLS 经 `northbound.mqtt.tls` 显式开启（握手失败不回退明文）；显式拒绝 QoS2 与 WebSocket |
 | MQTT 南向（订阅取数） | ✅ | 连接时按点位主题批量 SUBSCRIBE（同主题只订一次），消息进本地最新值表，`Read` 只读表不发网络请求；载荷支持纯文本标量与 JSON（`address.selector`，`a.b` / `a[0].b`）；写入 = 向同一主题 PUBLISH（QoS1）；SUBACK 0x80 视为配置错误直接失败而非「在线但没数据」；静默且 PING 往返失败才判断链 |
 | MQTT 南向的语义边界 | ⚠️ | 质量码只反映「消息新鲜度」（`staleAfter = max(3×周期, 5s)`，兜底 30s）：收到过且未超时 → good；超时 → stale 且保留最后值；从未收到 → bad。写入成功只代表「已发出」不代表「设备已执行」，因此回读不一致时结果留在 uncertain |
-| MQTT 南向不支持项 | ❌ | 点位的 `path` 只能是具体主题（禁止 `+` / `#` 通配符，否则一个点位对应 N 个主题、值无法归属）；不做持久会话 / ACL / TLS / WebSocket / QoS2；不做二进制载荷解码 |
+| MQTT 南向不支持项 | ❌ | 点位的 `path` 只能是具体主题（禁止 `+` / `#` 通配符，否则一个点位对应 N 个主题、值无法归属）；不做持久会话 / ACL / WebSocket / QoS2 / 二进制载荷解码；TLS 经 `transport.tls` 显式开启 |
 | MQTT 内置 Broker | ✅ | `uic sim -protocol mqtt`：CONNECT/SUBSCRIBE/PUBLISH/PING 全套、retained 内存表、每秒发布演示点位并回显 setpoint 写入；同时是集成测试的对端（全项目唯一一份 Broker 实现） |
 | OPC UA 主站 | ✅ | UACP HEL/ACK + OPN 安全通道 + CreateSession/ActivateSession 会话三层；批量读（≤100 节点/请求）、写、Browse、GetEndpoints；SecurityPolicy=None / SecurityMode=None / 匿名；NodeId 支持 `ns=2;s=` / `ns=2;i=` / `i=` / 裸字符串；TokenId 寿命 3/4 时自动 OPN 续订；数值越界判坏不截断 |
 | OPC UA 订阅 | ✅ | 通道级 `subscribe` 开关（默认关闭 = 每轮 Read 轮询）；CreateSubscription + CreateMonitoredItems + Publish 长轮询 + 逐条确认；走**独立第二条连接**（Publish 不阻塞读写）；`QueueSize=1` + `DiscardOldest` 只保留最新值；监视项建立后立刻收到一次初始样本；建订阅失败让 `Open` 失败（不静默退化成轮询）；运行期断开自动重建（**先关旧连接再拨新连接**，不泄漏 fd/服务端会话）并暂时回退真读 |

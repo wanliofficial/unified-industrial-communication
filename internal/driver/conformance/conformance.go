@@ -177,6 +177,17 @@ func checkTransports(r Reporter, m driver.Meta, prefix string) {
 			r.Errorf("%s: 声明的 transport %q 无法构造合法通道：%v", prefix, t, err)
 		}
 	}
+	// TLSTransports 是 Transports 的子集：驱动不可能在没声明的传输上
+	// 「支持 TLS」，否则配置校验会放行一条该驱动根本走不通的组合。
+	for _, t := range m.TLSTransports {
+		if !validTransports[t] {
+			r.Errorf("%s: TLSTransports 含未知 transport %q", prefix, t)
+			continue
+		}
+		if !seen[t] {
+			r.Errorf("%s: TLSTransports 含未在 Transports 声明的 %q", prefix, t)
+		}
+	}
 }
 
 func checkAddressKinds(r Reporter, m driver.Meta, prefix string) {

@@ -1537,6 +1537,13 @@ LWT；而 `$birth` 是 retained 的，不补一条 `online=false` 就会让消�
 配置结构用 `*int` 而不是 `int`，就是为了区分「没写」与「写了 0」——两者
 的投递语义（at-least-once / at-most-once）差别很大，不能靠零值猜。
 
+**TLS**：`tls: true` 在 TCP 之上完成 TLS 握手后才发 CONNECT；握手失败即整次
+连接失败，**绝不回退明文**。信任来源是系统根或 `tlsCA` 指定的 PEM（自签/私有
+CA 用该证书本身）；`tlsCert`/`tlsKey` 用于双向 TLS，必须成对。Broker 地址是 IP
+而证书只签了 DNS 名时用 `tlsServerName` 覆盖。`tls` 为 false 时出现任何
+`tlsCA`/`tlsCert`/`tlsKey`/`tlsServerName` 都会配置期报错（避免「配了但被忽略」）。
+协议下限显式钉 TLS 1.2，不接受通过 `GODEBUG=tls10client=1` 降级。
+
 **不支持 QoS2**：客户端只实现 QoS0/1。配置 `qos: 2` 直接报错而不是静默降级
 成 1：降级会让运维以为买到了「恰好一次」，而实际语义是「至少一次」。
 
@@ -1553,7 +1560,10 @@ LWT；而 `$birth` 是 retained 的，不补一条 `online=false` 就会让消�
       "qos": 1,
       "retain": false,
       "username": "uic",
-      "password": "******"
+      "password": "******",
+      "tls": true,
+      "tlsCA": "/etc/uic/broker-ca.pem",
+      "tlsServerName": "broker.plant.local"
     }
   }
 }
