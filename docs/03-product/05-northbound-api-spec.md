@@ -668,9 +668,22 @@ POST /api/v1/commands
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/diagnostics/bundle` | 下载诊断包（zip） |
+| GET | `/api/v1/diagnostics/bundle` | 下载诊断包（zip，整包） |
+| GET | `/api/v1/diagnostics/{artifact}` | 拉取单个诊断工件（文档级粒度） |
 | GET | `/api/v1/diagnostics/probe` | 网络端点连通性探测（TCP 握手 + RTT） |
 | GET | `/api/v1/logs?device=&level=&limit=` | 查询日志（尾部） |
+
+#### 4.6.0 单工件 `GET /api/v1/diagnostics/{artifact}`
+
+文档级粒度的诊断导出：与整包 zip 同级权限（`PermDiagnostics`），但只返回单个工件，
+不必下载整包。
+
+- `artifact` 合法值：`manifest` / `config.redacted` / `metrics` / `logs` / `health` /
+  `devices` / `outbox` / `history` / `alarms`。
+- 响应头 `Content-Type` 按工件类型给出（JSON / text-plain）。
+- `outbox` / `history` 为可选子系统：未启用时返回 404 `diagnostics.artifact_unavailable`
+  （不是空文件），与整包在缺子系统时省略该条目保持一致。
+- 未知 `artifact` 返回 404 `diagnostics.unknown_artifact`，并在消息中列出全部合法名。
 
 #### 4.6.1 网络探测 `GET /api/v1/diagnostics/probe`
 

@@ -50,7 +50,7 @@
 | 运行态 | 设备状态机显式区分 `configured / connecting / collecting / degraded / disabled / faulted`，`accepted ≠ 采集中` |
 | 慢设备 | 单次采集耗时 P95 超阈值即标记，并在 API 中返回 |
 | 健康 | `/healthz`（进程）、`/readyz`（依赖就绪）、`/api/v1/health`（业务聚合，含每设备状态） |
-| 诊断 | `/api/v1/diagnostics/bundle` 生成脱敏诊断包（配置 + 日志尾部 + 指标快照 + 版本信息） |
+| 诊断 | `/api/v1/diagnostics/bundle` 生成脱敏诊断包（配置 + 日志尾部 + 指标快照 + 版本信息）；`/api/v1/diagnostics/{artifact}` 按文档级粒度单独拉取（manifest/config.redacted/metrics/logs/health/devices/outbox/history/alarms） |
 
 **验收标准**：给定一台「偶发超时」的设备，运维人员能在 5 分钟内通过 API 判断是网络、协议、还是设备侧问题，无需抓包。
 

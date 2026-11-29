@@ -56,6 +56,12 @@ type fakeBackend struct {
 
 	bundle []byte
 
+	// artifacts 是 DiagnosticsArtifact 的可控返回值（按名索引），artifactErr 非 nil
+	// 时返回该错误。供 per-artifact 端点测试注入。
+	artifacts   map[string][]byte
+	artifactFn  func(name string) ([]byte, error)
+	artifactErr error
+
 	// probeReport 是 Probe 固定返回的响应（probeErr 非 nil 时返回该错误）。
 	probeReport ProbeReport
 	probeErr    error
@@ -287,6 +293,19 @@ func (f *fakeBackend) HistoryStats() (history.Stats, bool) {
 
 func (f *fakeBackend) DiagnosticsBundle(ctx context.Context) ([]byte, error) {
 	return f.bundle, nil
+}
+
+func (f *fakeBackend) DiagnosticsArtifact(ctx context.Context, name string) ([]byte, error) {
+	if f.artifactErr != nil {
+		return nil, f.artifactErr
+	}
+	if f.artifactFn != nil {
+		return f.artifactFn(name)
+	}
+	if data, ok := f.artifacts[name]; ok {
+		return data, nil
+	}
+	return nil, fmt.Errorf("diagnostics: unknown artifact %q", name)
 }
 
 func (f *fakeBackend) Probe(ctx context.Context, q ProbeQuery) (ProbeReport, error) {
@@ -806,6 +825,74 @@ func TestDiagnosticsBundleHeaders(t *testing.T) {
 	}
 	if rec.Body.Len() == 0 {
 		t.Fatal("empty bundle")
+	}
+}
+
+func TestDiagnosticsArtifact(t *testing.T) {
+	be := &fakeBackend{
+		artifacts: map[string][]byte{
+			"manifest":        []byte(`{"product":"uic"}`),
+			"metrics":         []byte("# HELP x y\n"),
+			"config.redacted": []byte(`{"site":"s"}`),
+		},
+	}
+	s := New(Options{}, be, nil)
+
+	// 每个合法 artifact 各返回正确 Content-Type、文件名与内容。
+	for name, want := range be.artifacts {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+				"/api/v1/diagnostics/"+name, nil))
+			if rec.Code != 200 {
+				t.Fatalf("%s: code = %d, want 200 (body=%s)", name, rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != diagnosticsArtifactMime[name] {
+				t.Fatalf("%s: content type = %q, want %q", name, got, diagnosticsArtifactMime[name])
+			}
+			if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "uic-diag-"+name) {
+				t.Fatalf("%s: content disposition = %q", name, cd)
+			}
+			if rec.Body.String() != string(want) {
+				t.Fatalf("%s: body = %q, want %q", name, rec.Body.String(), string(want))
+			}
+		})
+	}
+
+	// 未知 artifact 在路由层被 mime 表拦下，返回 404 + 稳定 code，且不触达后端。
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/diagnostics/bogus", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown: code = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "diagnostics.unknown_artifact") {
+		t.Fatalf("unknown: body = %s", rec.Body.String())
+	}
+}
+
+func TestDiagnosticsArtifactBackendError(t *testing.T) {
+	// 名称合法但后端生成失败时，错误如实上抛而非伪装成空文件。
+	be := &fakeBackend{artifactErr: fmt.Errorf("boom")}
+	s := New(Options{}, be, nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/diagnostics/manifest", nil))
+	if rec.Code == http.StatusOK {
+		t.Fatalf("backend error swallowed: code = %d", rec.Code)
+	}
+}
+
+func TestDiagnosticsArtifactUnavailable(t *testing.T) {
+	// 后端返回「子系统未启用」哨兵时，端点须映射为 404 + 稳定 code，
+	// 而非把它当 500 内部错误——这是调用方可预期的状态，不是服务端故障。
+	be := &fakeBackend{artifactErr: fmt.Errorf("outbox not enabled: %w", ErrArtifactUnavailable)}
+	s := New(Options{}, be, nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/diagnostics/outbox", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("code = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "diagnostics.artifact_unavailable") {
+		t.Fatalf("body = %s", rec.Body.String())
 	}
 }
 

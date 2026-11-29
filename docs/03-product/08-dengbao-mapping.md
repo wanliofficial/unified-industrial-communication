@@ -37,7 +37,7 @@
 | a) 对主体、客体分配标识，设置访问对象粒度 | ✓ | `internal/rbac/rbac.go` `Role`/`Permission`；`internal/model` 设备/点位 | 主体=已认证 `Principal`（用户 + 角色）；客体=设备/点位/配置/审计/命令。访问对象粒度到「设备 + 点位」级（`point.write` 单点与批量）。 |
 | b) 按主体角色授予最小权限，权限分离 | ✓ | `internal/rbac/rbac.go` `Grants`/`CommandPermission`；`05-northbound-api-spec.md` §2.2 RBAC 矩阵 | 三角色 viewer/operator/admin，权限按角色最小集合授予（`rbac.go:permissions`）。「权限分离」体现在：配置与审计属 admin 独占，operator 可写点位/确认报警/导诊断但不可改结构。 |
 | c) 权限变更及时生效 | ✓ | `internal/auth/auth.go` `Reloadable.Set`（原子替换凭据表） | `server.users` 变更 apply 后下一条请求即按新表判定，删除的用户立刻 401（`auth.go:78` 注释；NFR §4 凭据热更新）。 |
-| d) 访问控制粒度：主体到用户级、客体到报表/文档级 | ◐ | `internal/rbac/rbac.go`；`internal/audit` | 主体已到用户级。客体粒度到 API 资源（点位/配置/审计/命令/诊断）；「报表/文档级」对应诊断包导出（脱敏后），粒度到「整包」而非单文件——边缘场景够用，非严格到文档级。 |
+| d) 访问控制粒度：主体到用户级、客体到报表/文档级 | ✓ | `internal/rbac/rbac.go`；`internal/audit`；`internal/runtime/backends.go:DiagnosticsArtifact`；`internal/northbound/httpapi/httpapi.go:diagnosticsArtifact` | 主体已到用户级。客体粒度到 API 资源（点位/配置/审计/命令/诊断）；「报表/文档级」对应诊断导出——除整包 zip（`GET /api/v1/diagnostics/bundle`）外，新增 per-artifact 端点 `GET /api/v1/diagnostics/{artifact}`（manifest/config.redacted/metrics/logs/health/devices/outbox/history/alarms 九类），RBAC 客体粒度严格到单文档，未启用子系统的工件返回 `diagnostics.artifact_unavailable`（404）而非空文件。 |
 | — 最小权限原则 / 未知角色拒绝 | ✓ | `internal/rbac/rbac.go`（未知角色默认拒绝） | 未知角色一律拒绝而非默认放行；`role` 缺省按 admin 仅为兼容历史配置，新配置必须显式写角色（见 API spec §2.2）。 |
 | — 高危命令越权防护 | ✓ | `internal/rbac/rbac.go` `CommandPermission` | `outbox.drop`/`config.rollback`/`log.level` 归 `command.danger`（仅 admin）；命令白名单的「需何权」单点定义在权限包，越权评审只看一处（`rbac.go:130` 注释）。 |
 
@@ -131,6 +131,7 @@
 - 身份鉴别：`internal/auth` `auth_test.go`（Open 模式、sha256-only 凭据不接受明文、用户枚举不泄露 Token、弱口令拒绝）+ `policy_test.go`（per-IP 锁定与解锁、全局熔断与窗口重置、会话闲置超时、可信代理 XFF 提取、默认阈值）+ `internal/northbound/httpapi/httpapi_test.go` 集成测试（IP 锁定、全局熔断、会话超时、可信代理 XFF 端到端）。
 - 认证策略配置：`internal/config`（`AuthPolicy` 字符串时长 ↔ `auth.AuthPolicy` 时长转换、`User.TokenIssuedAt` RFC3339 解析，见 `runtime.go` `buildAuth`）。
 - 访问控制：`internal/rbac/rbac_test.go`（未知角色拒绝、危险命令归 `command.danger`）。
+- 诊断导出文档级粒度：`internal/runtime/diagnostics_artifact_test.go`（9 类工件名分发、未知名报错、可选子系统 outbox/history 未启用时报错而非空文件、启用后返回内容、bundle 重构后仍含全部基础条目）+ `internal/northbound/httpapi/httpapi_test.go`（`TestDiagnosticsArtifact` 逐工件 Content-Type/文件名/内容、`TestDiagnosticsArtifactBackendError`、`TestDiagnosticsArtifactUnavailable` 哨兵映射 404）+ `rbac_test.go` `TestRBACEndpoints`（viewer 不能拉单工件、未知名 404）。变异验证：switch 漏分支 / 未知名放行 / outbox 缺失守卫移除 / MIME 表删条目 / 未知 artifact 返回 200 均先编译通过再变红、还原复绿。
 - 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验、`Since` 游标读取跨段）、`internal/audit/forward_test.go`（NDJSON+HMAC 端到端投递、无密钥仅依赖 TLS、失败不推进游标、重启按游标续发、空洞告警、链重置归零、http/内嵌凭据/损坏游标拒绝）、`internal/runtime/audit_forward_test.go`（外发接进 runtime、失败不影响审计与业务）、`internal/config/config_test.go` `TestValidateAuditForward`（外发需开启审计、https 强制、batch/interval/timeout 边界）。
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。
 - 发布通道：`internal/release/release_test.go`（签名 round-trip、未签名默认拒绝、篡改清单/产物、错误公钥、大小不符、路径遍历、重复文件名、密钥长度严格校验）+ `cmd/uic/release_test.go`（sign→verify 端到端、错误公钥/篡改产物/未签名/-strict 的退出码）。

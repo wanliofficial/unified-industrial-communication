@@ -539,6 +539,7 @@ type Backend interface {
 	HistoryStats() (history.Stats, bool)
 
 	DiagnosticsBundle(ctx context.Context) ([]byte, error)
+	DiagnosticsArtifact(ctx context.Context, name string) ([]byte, error)
 
 	AuditQuery(f audit.Filter) (audit.Result, error)
 	AuditVerify() (audit.VerifyResult, error)
@@ -875,6 +876,7 @@ func (s *Server) routes() {
 	route("POST /api/v1/alarms/{id}/ack", rbac.PermAlarmAck, s.alarmAck)
 	route("GET /api/v1/history", rbac.PermRead, s.history)
 	route("GET /api/v1/diagnostics/bundle", rbac.PermDiagnostics, s.bundle)
+	route("GET /api/v1/diagnostics/{artifact}", rbac.PermDiagnostics, s.diagnosticsArtifact)
 	route("GET /api/v1/diagnostics/probe", rbac.PermDiagnostics, s.probe)
 
 	route("GET /api/v1/audit", rbac.PermAuditRead, s.auditList)
@@ -1112,6 +1114,16 @@ var (
 	errTimeout  = Errf(http.StatusGatewayTimeout, "request.timeout", "request timed out")
 	errInternal = Errf(http.StatusInternalServerError, "internal.error", "internal error")
 )
+
+// ErrArtifactUnavailable 标记「请求的诊断工件对应的子系统未启用」（如未配北向
+// sink 时 outbox 工件、未配历史库时 history 工件）。运行时用 fmt.Errorf("%w", ...)
+// 包裹它返回，端点据此回 404 而非把它当 500 内部错误——「子系统不存在」是调用方
+// 可预期的状态，不是服务端故障。
+//
+// 导出它是因为 internal/runtime（Backend 实现方）需要引用它来标记这一类可预期
+// 的缺失，而 httpapi 负责把它映射成 HTTP 语义。
+var ErrArtifactUnavailable = Errf(http.StatusNotFound, "diagnostics.artifact_unavailable",
+	"artifact unavailable: subsystem not enabled")
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *APIError
@@ -1889,6 +1901,59 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request) error {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 	return nil
+}
+
+// diagnosticsArtifactMime 是 per-artifact 端点的合法名称与 Content-Type 映射。
+// 名称与 DiagnosticsBundle 内的 zip 条目（去掉路径前缀）一一对应。
+var diagnosticsArtifactMime = map[string]string{
+	"manifest":        "application/json",
+	"config.redacted": "application/json",
+	"metrics":         "text/plain; charset=utf-8",
+	"logs":            "application/json",
+	"health":          "application/json",
+	"devices":         "application/json",
+	"outbox":          "application/json",
+	"history":         "application/json",
+	"alarms":          "application/json",
+}
+
+// diagnosticsArtifact 返回单个诊断工件。与 bundle 同级权限（PermDiagnostics），
+// 但粒度到单文件——调用方可按需拉取，不必下载整包。
+func (s *Server) diagnosticsArtifact(w http.ResponseWriter, r *http.Request) error {
+	artifact := r.PathValue("artifact")
+	mime, ok := diagnosticsArtifactMime[artifact]
+	if !ok {
+		s.fail(w, r, Errf(http.StatusNotFound, "diagnostics.unknown_artifact",
+			"unknown artifact %q; valid: %v", artifact, sortedArtifactNames()))
+		return nil
+	}
+	data, err := s.be.DiagnosticsArtifact(r.Context(), artifact)
+	if err != nil {
+		return err
+	}
+	filename := "uic-diag-" + artifact
+	if artifact == "config.redacted" {
+		filename += ".json"
+	} else if artifact == "metrics" {
+		filename += ".txt"
+	} else {
+		filename += ".json"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Disposition", `attachment; filename="uic-diag-`+artifact+`"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+	return nil
+}
+
+func sortedArtifactNames() []string {
+	names := make([]string, 0, len(diagnosticsArtifactMime))
+	for n := range diagnosticsArtifactMime {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // probe 对配置内网络端点做连通性探测，回答「为什么连不上」的第一个分叉：

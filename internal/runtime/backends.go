@@ -488,16 +488,54 @@ func (r *Runtime) DiagnosticsBundle(_ context.Context) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 
-	add := func(name string, data []byte) error {
-		w, err := zw.Create(name)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(data)
-		return err
+	arts := []struct {
+		name    string
+		content []byte
+	}{
+		{"manifest.json", r.diagnosticsManifest()},
+		{"config.redacted.json", r.diagnosticsConfig()},
+		{"metrics.txt", []byte(r.Metrics())},
+		{"logs/uic.json", r.diagnosticsLogs()},
+		{"health.json", r.diagnosticsHealth()},
+		{"devices.json", r.diagnosticsDevices()},
+	}
+	if r.box != nil {
+		arts = append(arts, struct {
+			name    string
+			content []byte
+		}{"outbox.json", r.diagnosticsOutbox()})
+	}
+	if r.hist != nil {
+		arts = append(arts, struct {
+			name    string
+			content []byte
+		}{"history.json", r.diagnosticsHistory()})
+	}
+	if r.alarms != nil {
+		arts = append(arts, struct {
+			name    string
+			content []byte
+		}{"alarms.json", r.diagnosticsAlarms()})
 	}
 
-	manifest := map[string]any{
+	for _, a := range arts {
+		w, err := zw.Create(a.name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(a.content); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// diagnosticsManifest 返回诊断包清单（不含实例敏感信息）。
+func (r *Runtime) diagnosticsManifest() []byte {
+	m := map[string]any{
 		"product":       "uic",
 		"version":       r.version.Version,
 		"commit":        r.version.Commit,
@@ -508,69 +546,107 @@ func (r *Runtime) DiagnosticsBundle(_ context.Context) ([]byte, error) {
 		"uptimeSeconds": int64(time.Since(r.startedAt).Seconds()),
 		"apiVersion":    1,
 		"schemaVersion": config.SchemaVersion,
-		// instanceId 让运维把一份诊断包对应到具体实例：同站点多实例部署时，
-		// 仅凭 site 无法区分，而它与 MQTT clientID/Sparkplug nodeId 同源。
-		"instanceId": r.instanceID,
+		"instanceId":    r.instanceID,
 	}
-	mb, _ := json.MarshalIndent(manifest, "", "  ")
-	if err := add("manifest.json", mb); err != nil {
-		return nil, err
-	}
+	b, _ := json.MarshalIndent(m, "", "  ")
+	return b
+}
 
-	cfg, err := r.Config()
-	if err != nil {
-		return nil, err
+// diagnosticsConfig 返回脱敏后的当前配置 JSON。
+func (r *Runtime) diagnosticsConfig() []byte {
+	b, _ := r.Config()
+	return b
+}
+
+// diagnosticsLogs 返回最近 5000 条日志的 JSON 数组。
+func (r *Runtime) diagnosticsLogs() []byte {
+	b, _ := json.MarshalIndent(r.ring.Query("", "", 5000), "", "  ")
+	return b
+}
+
+// diagnosticsHealth 返回当前 health 快照。
+func (r *Runtime) diagnosticsHealth() []byte {
+	b, _ := json.MarshalIndent(r.Health(), "", "  ")
+	return b
+}
+
+// diagnosticsDevices 返回设备列表（含状态）。
+func (r *Runtime) diagnosticsDevices() []byte {
+	b, _ := json.MarshalIndent(r.Devices(""), "", "  ")
+	return b
+}
+
+// diagnosticsOutbox 返回 Outbox 统计。
+func (r *Runtime) diagnosticsOutbox() []byte {
+	if r.box == nil {
+		return nil
 	}
-	if err := add("config.redacted.json", cfg); err != nil {
-		return nil, err
+	b, _ := json.MarshalIndent(r.box.Stats(), "", "  ")
+	return b
+}
+
+// diagnosticsHistory 返回历史库水位 + 保留策略。
+func (r *Runtime) diagnosticsHistory() []byte {
+	if r.hist == nil {
+		return nil
 	}
-	if err := add("metrics.txt", []byte(r.Metrics())); err != nil {
-		return nil, err
+	b, _ := json.MarshalIndent(map[string]any{
+		"stats":  r.hist.Stats(),
+		"policy": r.cfg.Current().Storage.History,
+		"dir":    r.hist.Dir(),
+	}, "", "  ")
+	return b
+}
+
+// diagnosticsAlarms 返回报警规则与状态。
+func (r *Runtime) diagnosticsAlarms() []byte {
+	if r.alarms == nil {
+		return nil
 	}
-	logs, _ := json.MarshalIndent(r.ring.Query("", "", 5000), "", "  ")
-	if err := add("logs/uic.json", logs); err != nil {
-		return nil, err
-	}
-	health, _ := json.MarshalIndent(r.Health(), "", "  ")
-	if err := add("health.json", health); err != nil {
-		return nil, err
-	}
-	devices, _ := json.MarshalIndent(r.Devices(""), "", "  ")
-	if err := add("devices.json", devices); err != nil {
-		return nil, err
-	}
-	if r.box != nil {
-		stats, _ := json.MarshalIndent(r.box.Stats(), "", "  ")
-		if err := add("outbox.json", stats); err != nil {
-			return nil, err
+	b, _ := json.MarshalIndent(map[string]any{
+		"rules":  r.alarms.Rules(),
+		"status": r.alarms.List(alarm.Filter{}),
+		"counts": r.alarms.Counts(),
+	}, "", "  ")
+	return b
+}
+
+// DiagnosticsArtifact 返回单个诊断工件（按名称），用于 per-artifact 拉取。
+// 合法名称与 DiagnosticsBundle 内的 zip 条目一一对应（去掉路径前缀）：
+//
+//	manifest / config.redacted / metrics / logs / health / devices / outbox / history / alarms
+func (r *Runtime) DiagnosticsArtifact(_ context.Context, name string) ([]byte, error) {
+	switch name {
+	case "manifest":
+		return r.diagnosticsManifest(), nil
+	case "config.redacted":
+		return r.diagnosticsConfig(), nil
+	case "metrics":
+		return []byte(r.Metrics()), nil
+	case "logs":
+		return r.diagnosticsLogs(), nil
+	case "health":
+		return r.diagnosticsHealth(), nil
+	case "devices":
+		return r.diagnosticsDevices(), nil
+	case "outbox":
+		// outbox 是可选子系统（未配北向 sink 时为 nil）。此时不能返回空文件冒充
+		// 数据——端点须报错，让调用方明确「该子系统不存在」，与 bundle 在缺子系统时
+		// 直接省略该条目保持一致。
+		if r.box == nil {
+			return nil, fmt.Errorf("diagnostics: outbox not enabled: %w", httpapi.ErrArtifactUnavailable)
 		}
-	}
-	if r.hist != nil {
-		// 水位 + 策略一起导出：只看字节数无法判断「为什么只存了 3 天」。
-		hist, _ := json.MarshalIndent(map[string]any{
-			"stats":  r.hist.Stats(),
-			"policy": r.cfg.Current().Storage.History,
-			"dir":    r.hist.Dir(),
-		}, "", "  ")
-		if err := add("history.json", hist); err != nil {
-			return nil, err
+		return r.diagnosticsOutbox(), nil
+	case "history":
+		if r.hist == nil {
+			return nil, fmt.Errorf("diagnostics: history not enabled: %w", httpapi.ErrArtifactUnavailable)
 		}
+		return r.diagnosticsHistory(), nil
+	case "alarms":
+		return r.diagnosticsAlarms(), nil
+	default:
+		return nil, fmt.Errorf("diagnostics: unknown artifact %q", name)
 	}
-	if r.alarms != nil {
-		// 规则与状态一起导出：只有状态看不出「为什么没报警」。
-		alarms, _ := json.MarshalIndent(map[string]any{
-			"rules":  r.alarms.Rules(),
-			"status": r.alarms.List(alarm.Filter{}),
-			"counts": r.alarms.Counts(),
-		}, "", "  ")
-		if err := add("alarms.json", alarms); err != nil {
-			return nil, err
-		}
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 // ---------------------------------------------------------------------------

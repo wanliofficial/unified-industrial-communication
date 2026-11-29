@@ -118,6 +118,8 @@ func TestRBACEndpoints(t *testing.T) {
 		{"viewer cannot read config", tok["viewer"], http.MethodGet, "/api/v1/config", "", http.StatusForbidden},
 		{"viewer cannot read audit", tok["viewer"], http.MethodGet, "/api/v1/audit", "", http.StatusForbidden},
 		{"viewer cannot bundle", tok["viewer"], http.MethodGet, "/api/v1/diagnostics/bundle", "", http.StatusForbidden},
+		{"viewer cannot fetch artifact", tok["viewer"], http.MethodGet, "/api/v1/diagnostics/manifest", "", http.StatusForbidden},
+		{"operator cannot artifact unknown", tok["operator"], http.MethodGet, "/api/v1/diagnostics/bogus", "", http.StatusNotFound},
 
 		{"operator reads config", tok["operator"], http.MethodGet, "/api/v1/config", "", http.StatusOK},
 		{"operator writes", tok["operator"], http.MethodPost, "/api/v1/points/d1/p1/write", `{"value":{"type":"float32","num":2}}`, http.StatusOK},

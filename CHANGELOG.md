@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [Unreleased]
 
-> 未来变更将记录在此处。
+### Added
+- 诊断导出文档级粒度（收口等保 2.0 对照表 1.2 d)「客体到报表/文档级」）：新增
+  `GET /api/v1/diagnostics/{artifact}` 端点，与整包 zip（`GET /api/v1/diagnostics/bundle`）
+  同级权限（`PermDiagnostics`），但可单独拉取单个工件——`manifest` / `config.redacted` /
+  `metrics` / `logs` / `health` / `devices` / `outbox` / `history` / `alarms` 九类。RBAC 客体
+  粒度从「整包」收紧到单文档。可选子系统（outbox / history）未启用时返回
+  `diagnostics.artifact_unavailable`（404）而非空文件，与整包在缺子系统时省略该条目一致；
+  未知工件名返回 `diagnostics.unknown_artifact`（404）并列出全部合法名。
+  `DiagnosticsBundle` 重构为复用同一组 per-artifact 方法（`diagnosticsManifest` / … /
+  `diagnosticsAlarms`），bundle 回归仍含全部基础条目。
 
 ## [0.1.0] - 2026-11-29
 
