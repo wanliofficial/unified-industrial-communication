@@ -12,8 +12,21 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**463 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 SSE hello 握手事件回显此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 SSE hello 回显：`northbound-api.md` SSE 参数表
+当前测试基线：**464 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 SSE 空闲心跳真实发送此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 SSE 空闲心跳：`northbound-api.md` 事件表列 `heartbeat`
+事件「空闲到间隔」发 `{ts}`，但所有既有 SSE 用例都用 `heartbeat=30` 且 10 秒内有样本，
+`Task.WhenAny(waitRead, waitHeartbeat)` 的 heartbeat 一侧从未被触发过——文档承诺的「真的按间隔发」
+零断言。心跳是 SSE 判活的唯一机制：缺失会让客户端一直等下去、掉线感知失灵，而现象是「数据流莫名
+卡住」而非「连接已断」。新增 contract/sse_heartbeat_is_sent_when_idle：const 波形（值不变、死区不产生
+新样本）构造空闲场景 + `heartbeat=1`，断言收到载荷带 `ts` 的 heartbeat 事件。非空验证：删除
+`RestApi.Stream.cs` 里的心跳发送块 → rebuild → 实测 FAIL，文案
+`a heartbeat event is sent once the link is idle`；恢复后源码与 HEAD 一致、用例 PASS（连续 3 次
+8.6s/13.2s/9.2s 稳定通过，非 flaky）。过程中发现并修掉用例自身缺陷：读取必须用带超时的 linked token，
+否则心跳被删时一条数据都不来、`ReadLineAsync` 永久阻塞，只能拖到 harness 超时（首次扰动 FAIL 文案为
+`timed out after 180s`，不算有效证据），修行后 12.5s 干净判负。
+文档同步：`testing.md` contract 组 73→74 并追加该条；requirements-traceability.md 基线 463→464。
+
+上一轮（463 条、新增 1 条、钉住 SSE hello 握手事件回显此前零断言）补。本轮补 SSE hello 回显：`northbound-api.md` SSE 参数表
 明确承诺客户端要拿 hello 里的 `filters` 回显核对订阅表达式是否被原样接受——写错分隔符不会
 报错，流照样建立、hello 照样来，只是永远没有样本，回显是发现拼写错误的唯一线索；而
 `heartbeatSeconds` 是客户端判活节奏的唯一依据。但既有 SSE 用例只断言了「流以 event: hello
@@ -31,7 +44,7 @@ filters 原样回显订阅串 v1/temp。非空验证：删掉 hello 载荷里 fi
 实现会把合法值也拒了。非空验证：删掉 `RestApi.Stream.cs` 里 heartbeat 范围校验 → rebuild →
 实测 FAIL，文案 `heartbeat=0 is rejected (below the lower bound): expected <BadRequest>, got <OK>`
 （越界值反而被接受）；恢复后源码与 HEAD 一致、用例 PASS。
-文档同步：`testing.md` contract 组 72→73 并追加该条；requirements-traceability.md 基线 462→463。
+文档同步：`testing.md` contract 组 71→72 并追加该条；requirements-traceability.md 基线 461→462。
 
 上一轮（461 条、新增 1 条、钉住 SSE 事件 id device:point:seq 此前零断言）补。本轮补 SSE 事件 id：`northbound-api.md` SSE 一节明列每条事件带
 `id: device:point:seq` 用于客户端去重/重连对齐，但既有 SSE 用例只解析了 event:/data:，id 行零断言。
@@ -47,14 +60,14 @@ SSE 事件流做压缩/改写（否则 gzip 缓冲导致「数据不动」），
 建一条 SSE 流，断言 Cache-Control 同时含 no-cache 与 no-transform、X-Accel-Buffering 为 no。非空验证：
 删掉 RestApi.Stream.cs 里这两行 → rebuild → 实测 FAIL，文案 `Cache-Control carries no-cache, was <>`
 （响应头缺失时为空字符串）；恢复后源码与 HEAD 一致、用例 PASS。
-文档同步：`testing.md` contract 组 71→72 并追加该条；requirements-traceability.md 基线 460→461。
+文档同步：`testing.md` contract 组 69→70 并追加该条；requirements-traceability.md 基线 459→460。
 
 上一轮（459 条、新增 1 条、钉住写后确认 confirm:true 回读不一致此前零断言的 verify.mismatch 结果码）补。本轮补写后确认 `verify.mismatch`：`northbound-api.md` 写一节明列 confirm:true 会立即回读并比较，不一致时逐条结果 ok=false / quality=uncertain / error 以 verify.mismatch 开头；但 ContractTests 里这条路径零断言——既有 confirm 相关用例要么不传 confirm、要么值完全一致隐式通过，从未触发「不一致」。用 sine 波形写入一个大值 9999，回读拿到持续变化的正弦值必然不匹配；DataValue.Matches 的 1e-6 容差对这种量级差异不起作用。新增 contract/write_confirm_mismatch_is_reported：断言 ok=false / quality=uncertain / error.StartsWith("verify.mismatch") / error 包含写入值 9999。非空验证：删掉 VerifyWriteAsync 里的 mismatch 检查 → rebuild → 实测 FAIL，文案 `a verify mismatch is not ok: expected <False>, got <True>`（不匹配的值反而标成 ok）；恢复后源码与 HEAD 一致、用例 PASS。另：verify.readback_failed（回读本身抛异常）已由引擎层 EngineTests.WriteReadbackFailureIsNotAWriteFailure 用 ScriptedDriver ThrowOnRead 钉住，REST 层 outcome.Error 是纯透传（DeviceActor.cs:840），不编造重复 REST 用例。
-文档同步：`testing.md` contract 组 69→70 并追加该条；requirements-traceability.md 基线 458→459。
+文档同步：`testing.md` contract 组 68→69 并追加该条；requirements-traceability.md 基线 458→459。
 
 上一轮（458 条、新增 1 条、钉住写端点 REST 层 comm_error 逐点结果码此前零断言）补
 [testing.md](testing.md) 最新一轮为准）。本轮补写端点 `comm_error` 逐点结果：`northbound-api.md` 错误表与写一节明列 `comm_error` 是合法质量码，但写端点 REST 层 catch 块（`RestApi.Devices.cs:372-378`）把引擎 `WriteAsync` 整体抛异常转成逐点 `comm_error` 这条路径**零断言**——引擎层有 `CommErrorBatchIsRetried` 钉住「返回坏质量批」路径，但 REST 逐点结果码的「整体抛异常」路径是另一条代码线。`VirtualDriver fault=disconnect` 时写路径整体抛 `DriverException.Connection`，直接冒到 REST catch 块；`DeviceActor.WriteAsync` 没有 offline 前置检查，确保请求到达驱动。新增 `contract/write_driver_disconnect_is_comm_error`：配置设备加 `fault:disconnect` 标签 → REST 写入 → 断言逐点结果 ok=false / quality=comm_error / error 带连接失败信息；`temp` 照常写入的对照已隐含在单点写入的 ok=false 里。非空验证：删掉 catch 块 → rebuild → 实测 FAIL，文案 `a driver disconnect becomes per-item comm_error, not a 4xx/5xx: expected <OK>, got <InternalServerError>`（500 而非 200）；恢复后源码与 HEAD 一致、用例 PASS。
-文档同步：`testing.md` contract 组 68→69 并追加该条；requirements-traceability.md 基线 457→458。
+文档同步：`testing.md` contract 组 67→68 并追加该条；requirements-traceability.md 基线 457→458。
 
 上一轮（457 条、新增 1 条、钉住写端点逐点「未知点位」拒绝此前零断言的 `point.not_found` 结果码）钉住写端点 `point.not_found` 逐条结果：`northbound-api.md` 写一节明列
 三个逐点结果码，其中「点位不存在」的格式是 `point.not_found: '<id>' is not configured`（HTTP 仍 200、

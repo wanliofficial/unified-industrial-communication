@@ -118,6 +118,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/sse_events_carry_id", SseEventsCarryId));
         tests.Add(new TestCase("contract/sse_heartbeat_range_is_enforced", SseHeartbeatRangeIsEnforced));
         tests.Add(new TestCase("contract/sse_hello_echoes_subscription", SseHelloEchoesSubscription));
+        tests.Add(new TestCase("contract/sse_heartbeat_is_sent_when_idle", SseHeartbeatIsSentWhenIdle));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
@@ -4507,6 +4508,94 @@ internal static class ContractTests
             Stream.Dispose();
             _response.Dispose();
         }
+    }
+
+    /// <summary>
+    /// SSE 空闲时必须按 <c>heartbeat</c> 间隔周期性发心跳事件。这条此前零断言——文档在事件
+    /// 表里明确列 <c>heartbeat</c> 事件「空闲到间隔」发 <c>{ts}</c>，但所有既有 SSE 用例都
+    /// 用 <c>heartbeat=30</c> 且 10 秒内有样本，心跳分支（<c>RestApi.Stream.cs</c> 里
+    /// <c>Task.WhenAny(waitRead, waitHeartbeat)</c> 的 heartbeat 一侧）从未被触发过。
+    ///
+    /// 为什么单独立一条：心跳是 SSE 连接**判活**的唯一机制——客户端靠它区分「设备没数据」
+    /// 与「连接悄悄断了」。心跳缺失或被拉长，客户端会一直等下去，掉线感知彻底失灵，而
+    /// 现象是「数据流莫名卡住」而非「连接已断」，排障时极难联想到是心跳没发。文档还专门
+    /// 提醒：只声明 keepalive 而不发心跳，broker/中间件会在 1.5×keepalive 后单方面断开，
+    /// 表现为「没有数据时定时重连」——所以「真的按间隔发」必须被钉住，不能只测「声明了间隔」。
+    ///
+    /// 用 const 波形（值不变、死区不产生新样本）构造空闲场景：设备早在订阅前就在跑，
+    /// baseline 样本可能已经发过，订阅后连接进入空闲；下一个 heartbeat 周期必须发出
+    /// heartbeat 事件。不断言「先有样本」——订阅时机相对采集是任意的，baseline 样本
+    /// 不一定落在订阅之后。
+    /// </summary>
+    private static Task SseHeartbeatIsSentWhenIdle(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // const 波形：值不变，死区判定不再产生样本，订阅后连接会进入空闲。
+            await using var host = await Host.StartAsync(t, BuildConfig);
+
+            // heartbeat=1：1 秒一个心跳，用例只需等几秒就能拿到，不必挂到 30 秒。
+            using var request = Get("/api/v1/stream?points=v1/temp&heartbeat=1");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+            request.Headers.Accept.ParseAdd("text/event-stream");
+
+            using var response = await host.Client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode, "the stream is established");
+
+            await using var stream = await response.Content.ReadAsStreamAsync(t.Ct);
+            using var reader = new StreamReader(stream);
+
+            // 读事件块，等到第一个 heartbeat 事件为止。期间可能先经过若干 sample
+            // （const 波形启动时的一次性 baseline），不关心顺序，只关心 heartbeat 出现。
+            //
+            // 读取必须用带超时的 linked token：心跳被删掉时一条数据都不会来，
+            // ReadLineAsync 会永久阻塞，deadline 检查根本没有机会执行——那样用例
+            // 只会拖到 harness 超时，而不是干净地报「没有心跳」。这跟 ReadSamplesAsync
+            // 用 limit.Token 读是同一个道理。
+            string? eventType = null;
+            var data = new StringBuilder();
+            string? heartbeatData = null;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(t.Ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(8));
+
+            try
+            {
+                while (heartbeatData is null && !limit.IsCancellationRequested)
+                {
+                    var line = await reader.ReadLineAsync(limit.Token);
+                    if (line is null) break;
+                    if (line.Length == 0)
+                    {
+                        if (eventType == "heartbeat") heartbeatData = data.ToString();
+                        eventType = null;
+                        data.Clear();
+                        continue;
+                    }
+                    if (line.StartsWith("event:", StringComparison.Ordinal))
+                    {
+                        eventType = line["event:".Length..].Trim();
+                        data.Clear();
+                    }
+                    else if (line.StartsWith("data:", StringComparison.Ordinal) && eventType is not null)
+                    {
+                        if (data.Length > 0) data.Append('\n');
+                        data.Append(line["data:".Length..].Trim());
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested)
+            {
+                // 超时：没收到心跳，交给下面的断言判负。
+            }
+
+            t.Ok(heartbeatData is not null,
+                "a heartbeat event is sent once the link is idle");
+            using var hb = JsonDocument.Parse(heartbeatData!);
+            t.Ok(hb.RootElement.TryGetProperty("ts", out var ts)
+               && !string.IsNullOrWhiteSpace(ts.GetString()),
+                "the heartbeat carries a timestamp payload");
+        });
     }
 
     /// <summary>
