@@ -1419,13 +1419,22 @@ make check    # build + vet + gofmt + go test -race
 make load     # 负载测试：1000 点 / 50 设备，报告吞吐/常驻内存/协程（ADR C4/C5）
 make release  # 交叉编译 linux/amd64·arm64·windows/amd64 单二进制到 dist/
 make sbom     # 从产物内嵌 buildinfo 生成 CycloneDX SBOM（零第三方工具）
+make release-sign    # 为 dist/ 产物生成 release-manifest.json 并 ed25519 签名（需 UIC_RELEASE_KEY_HEX）
+make release-verify  # 验签 + 逐产物 sha256/大小校验（需 UIC_RELEASE_PUBKEY_HEX）
+```
+
+发布签名私钥只经环境变量注入，绝不落盘/入仓：`UIC_RELEASE_KEY_HEX`（签名侧）、`UIC_RELEASE_PUBKEY_HEX`（校验侧）。等价 CLI：
+
+```bash
+uic release sign   -dir dist -version 1.5.0 -commit <sha> -privkey <hex>
+uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 ```
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `-check` / `version` |
+| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `makepkg` / `upgrade` / `release` / `-check` / `version` |
 | `internal/model` | 通道 / 设备 / 点位 / 地址 / 采样 / 质量码 |
 | `internal/driver` | 驱动契约（Codec / Transport / Driver）、错误分类、注册表、只读 `Lookup` 注入 |
 | `internal/calc` | 零依赖表达式引擎（编译期类型检查、短路求值、引用 `device:point`） |

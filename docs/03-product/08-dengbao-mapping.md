@@ -58,6 +58,7 @@
 |---|---|---|---|
 | a) 重要业务数据完整性鉴别（传输/存储） | ✓ | `internal/audit/audit.go` `chainHash`（SHA-256）；`internal/northbound` 各写端点参数校验 | 审计记录用 SHA-256 哈希链做完整性保护（见 1.3 b）。配置/指令等写入在配置期与写前做结构化校验与边界检查（如点位越界/溢出在写报文前拒绝）。 |
 | b) 重要数据存储完整性 | ✓ | `internal/config/config.go` `VersionOf`（SHA-256）；`internal/upgrade/upgrade.go` 逐文件 SHA-256 | 配置落盘前算 `VersionOf`（canonical SHA-256，排除 cluster），版本快照带内容哈希（`config.go` 快照 hash 比对）；离线升级包逐文件 SHA-256 重算比对（`upgrade.go:317`，`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。 |
+| c) 发布产物来源真实性与完整性（供应链加固） | ✓ | `internal/release`（清单 + ed25519 签名）；`cmd/uic/release.go` `release sign`/`verify`；`Makefile` `release-sign`/`release-verify` | **已修复 R-6**：发布目录内散装产物（三平台二进制 + SBOM）生成 `release-manifest.json`（version/commit/createdAt + 逐产物 sha256/大小），用 ed25519 对清单原文签名（`release-manifest.sig`）。验签覆盖「清单原文」、完整性覆盖「每个产物的 sha256 + 大小」；默认拒绝未签名清单（`ErrUnsigned`），`-allow-unsigned` 才放行并告警；公/私钥长度严格区分、清单路径只允许 base name 防目录遍历；未声明文件默认告警、`-strict` 判失败。私钥/公钥经环境变量注入不落盘。属供应链加固（超出等保最低要求），但直接支撑 §1.7「安装必要运行补丁」与 §2 R-6 的处置证据。 |
 
 ### 1.5 数据保密性（控制点 8.1.4）
 
@@ -104,6 +105,7 @@
 | **R-3** ✅已修复 | ~~无登录失败锁定 / 无会话超时退出~~：已落地 `internal/auth/policy.go`——per-IP 失败锁定（`maxAuthFailures` 默认 5 次/`lockoutDuration` 默认 15 分钟）+ 全局熔断防分布式绕过（`globalMaxFailures` 默认 20/`globalFailureWindow` 默认 5 分钟）+ 会话闲置超时（`idleTimeout` 默认 30 分钟，`SessionAlive` 按 Token sha256 记最后成功时间）+ 可信代理白名单（XFF 防误锁）。全部经 `server.auth` 配置，零值回退等保基线。同时修复 `ServeHTTP.authorized` 单凭据前置认证与 `guard` 双重认证割裂（错 token 在入口即被拦、policy 收不到失败事件）的设计缺陷 | 身份鉴别 b) / 入侵防范 c) | ~~中~~ 已消除 | 已落地并测试守护（`auth` 14 单测 + `httpapi` 4 集成测试：IP 锁定、全局熔断、会话超时、可信代理 XFF）。3 个变异体验证（RecordFailure 不计数、SessionAlive 超时放行、Allow 锁定失效，均先编译通过再变红）。 |
 | **R-4** ✅已修复 | ~~无口令到期强制更换~~：已落地 `server.users[].tokenIssuedAt` + `server.auth.tokenMaxAge`——`Policy.TokenFresh` 在 `authenticate` 检查 `now - issuedAt < maxAge`，超期拒绝（401）；未配 `tokenIssuedAt`（存量/legacy）或 `maxAge` 为零时**不强制过期**（向后兼容）；配置层校验 RFC3339 | 身份鉴别 d) | ~~中~~ 已消除 | 已落地并测试守护（`auth` 8 过期单测 + `httpapi` 4 集成测试：超期拒绝、有效期内通过、legacy 永不过期、maxAge=0 不检查）。3 个变异体验证（TokenFresh 恒真、toConfig 不传 maxAge、TokenIssuedAt 恒 false，均先编译通过再变红、还原复绿）。 |
 | **R-5** ◐已收口（不可达条件硬化） | **依赖与工具链漏洞面按构造为零，但工具链自身仅 1 条已知 advisory**（ADR-0004：GO-2026-6859，1.26.11 修复）：该 advisory 在本仓代码级核实为**不可达**（body 读与响应头写不并发、httpapi 零 goroutine），bump 1.26.11 在 GOSUMDB=off 环境会破坏默认构建，故维持固定 1.26.10。**不可达前提已由 AST 测试硬化**——`internal/northbound/httpapi/toolchain_guard_test.go` 断言「包内零 goroutine + `MaxBytesReader` 锁定 3 处」，一旦引入并发读 body 立即变红强制重评 | 安全审计 / 入侵防范 | 低：advisory 不可达且现由测试强制维持；bump 仍受 GOSUMDB=off 阻断 | 维持 ADR-0004 决策；升 1.26.11 需同时启用 sumdb 或 vendor 工具链（ADR §5.3 触发器 #2）。ADR §5.2「靠 code review 维持」的缺口已由 AST 测试收口。 |
+| **R-6** ✅已修复 | ~~发布通道产物无签名/验签~~：已落地 `internal/release`——`release-manifest.json` 绑定版本/提交/生成时间与逐产物 sha256/大小，`release-manifest.sig` 为清单原文的 ed25519 签名；`uic release sign|verify` + `make release-sign/release-verify`；默认拒绝未签名清单，公/私钥严格区分，路径只允许 base name，产物 sha256+大小双重校验 | 数据完整性 (供应链) / 入侵防范 d) | ~~中~~ 已消除 | 已落地并测试守护（`internal/release` 25 单测 + `cmd/uic/release_test.go` 8 端到端测试）。3 个变异体验证（验签结果被忽略、跳过 sha256 比对、未签名默认放行，均先编译通过再变红、还原复绿）。私钥只经环境变量注入，不落盘、不入仓；生产建议专用密钥 + 定期轮换。 |
 
 > **为什么不在本表把这些标成 ✓**：本仓的安全设计有一条自我纪律（见 `06-nfr.md` §8 安全红线与驱动能力「能力位=实际行为」原则）——**不确定时不虚标**。等保对照表的每一条都是采购/测评要采信的证据，虚标一条就会让整张表的合规性崩塌。因此缺口一律如实登记在 §2，并给出可执行的处置建议。
 
@@ -130,6 +132,7 @@
 - 访问控制：`internal/rbac/rbac_test.go`（未知角色拒绝、危险命令归 `command.danger`）。
 - 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验）。
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。
+- 发布通道：`internal/release/release_test.go`（签名 round-trip、未签名默认拒绝、篡改清单/产物、错误公钥、大小不符、路径遍历、重复文件名、密钥长度严格校验）+ `cmd/uic/release_test.go`（sign→verify 端到端、错误公钥/篡改产物/未签名/-strict 的退出码）。
 - 传输加密：`cmd/uic/main.go:393` TLS 分支。
 
 > 本表本身是**文档**，不含可执行断言，故无变异测试。但它映射的每一条能力都有对应的回归测试在 `make check` 中守护——任一能力被破坏，相关测试即变红，本表也就随之失效。这是本表「只登记真实能力」的执行机制。

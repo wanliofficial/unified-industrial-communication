@@ -1,4 +1,4 @@
-// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / version。
+// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / release / version。
 //
 //	uic -config config.json            # 前台运行
 //	uic run -config config.json        # 同上
@@ -218,6 +218,7 @@ var commands = map[string]func([]string){
 	"token":         tokenCmd,
 	"makepkg":       pkgCmd,
 	"upgrade":       upgradeCmd,
+	"release":       releaseCmd,
 }
 
 func usage() {
@@ -327,6 +328,8 @@ const usageText = `uic — 统一工业通信网关
   uic import -csv points.csv -device press -channel ch-modbus -protocol modbus-tcp
   uic import -csv points.csv -device press -config config.json -out config.new.json [-dry-run]
   uic token [-name ops] [-role viewer|operator|admin] [-count N] [-json]
+  uic release sign -dir dist -version 1.5.0 [-commit <sha>] -privkey <hex>
+  uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
   uic version
 
 参数:
