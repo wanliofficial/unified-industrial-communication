@@ -12,18 +12,44 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**460 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 SSE 反向代理响应头此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 SSE 反向代理响应头：`northbound-api.md` SSE 一节明列
+当前测试基线：**463 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 SSE hello 握手事件回显此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 SSE hello 回显：`northbound-api.md` SSE 参数表
+明确承诺客户端要拿 hello 里的 `filters` 回显核对订阅表达式是否被原样接受——写错分隔符不会
+报错，流照样建立、hello 照样来，只是永远没有样本，回显是发现拼写错误的唯一线索；而
+`heartbeatSeconds` 是客户端判活节奏的唯一依据。但既有 SSE 用例只断言了「流以 event: hello
+开头」，从没读过 hello 的 data 载荷，四个字段（server/apiVersion/heartbeatSeconds/filters）
+全部零断言。新增 contract/sse_hello_echoes_subscription：读 SSE 原始行解析 hello 载荷，
+断言 server=uic、apiVersion 一致、heartbeatSeconds 回显请求的非默认值 42（而非默认 15）、
+filters 原样回显订阅串 v1/temp。非空验证：删掉 hello 载荷里 filters 回显 → rebuild →
+实测 FAIL，文案 `hello carries the filters array`；恢复后源码与 HEAD 一致、用例 PASS。
+文档同步：`testing.md` contract 组 72→73 并追加该条；requirements-traceability.md 基线 462→463。
+
+上一轮（462 条、新增 1 条、钉住 SSE heartbeat 范围校验 1..300 此前零断言）补。本轮补 SSE heartbeat 范围校验：`northbound-api.md` SSE 参数表
+明列 `heartbeat` 取 1..300 秒（默认 15），但既有 SSE 用例都只用合法值（30 或上界 300），从
+没发过越界值，范围判断零断言。新增 contract/sse_heartbeat_range_is_enforced：下界（0）与上界（301）
+两个分支各自独立，都必须是 400 `request.invalid_parameter`；并钉住 1 与 300 本身放行，否则「夹取」
+实现会把合法值也拒了。非空验证：删掉 `RestApi.Stream.cs` 里 heartbeat 范围校验 → rebuild →
+实测 FAIL，文案 `heartbeat=0 is rejected (below the lower bound): expected <BadRequest>, got <OK>`
+（越界值反而被接受）；恢复后源码与 HEAD 一致、用例 PASS。
+文档同步：`testing.md` contract 组 72→73 并追加该条；requirements-traceability.md 基线 462→463。
+
+上一轮（461 条、新增 1 条、钉住 SSE 事件 id device:point:seq 此前零断言）补。本轮补 SSE 事件 id：`northbound-api.md` SSE 一节明列每条事件带
+`id: device:point:seq` 用于客户端去重/重连对齐，但既有 SSE 用例只解析了 event:/data:，id 行零断言。
+新增 contract/sse_events_carry_id：读 SSE 原始行，断言 id 行以 `v1:temp:` 开头且 seq 分量是正整数。
+非空验证：删掉 `RestApi.Stream.cs` 里 id 行写入 → rebuild → 实测 FAIL，文案
+`the first sample event carries an id line`（id 缺失时为 null）；恢复后源码与 HEAD 一致、用例 PASS。
+文档同步：`testing.md` contract 组 70→71 并追加该条；requirements-traceability.md 基线 460→461。
+
+上一轮（460 条、新增 1 条、钉住 SSE 反向代理响应头 Cache-Control/X-Accel-Buffering 此前零断言）补。本轮补 SSE 反向代理响应头：`northbound-api.md` SSE 一节明列
 响应头必须带 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`——前者阻止中间件对
 SSE 事件流做压缩/改写（否则 gzip 缓冲导致「数据不动」），后者明确告诉 nginx 不要缓冲；但既有 SSE
 用例只断言了事件内容（hello/过滤/并发上限），响应头零断言。新增 contract/sse_response_headers_are_set：
 建一条 SSE 流，断言 Cache-Control 同时含 no-cache 与 no-transform、X-Accel-Buffering 为 no。非空验证：
 删掉 RestApi.Stream.cs 里这两行 → rebuild → 实测 FAIL，文案 `Cache-Control carries no-cache, was <>`
 （响应头缺失时为空字符串）；恢复后源码与 HEAD 一致、用例 PASS。
-文档同步：`testing.md` contract 组 69→70 并追加该条；requirements-traceability.md 基线 459→460。
+文档同步：`testing.md` contract 组 71→72 并追加该条；requirements-traceability.md 基线 460→461。
 
-上一轮（459 条、新增 1 条、钉住写后确认 confirm:true 回读不一致此前零断言的 verify.mismatch 结果码）补
-[testing.md](testing.md) 最新一轮为准）。本轮补写后确认 `verify.mismatch`：`northbound-api.md` 写一节明列 confirm:true 会立即回读并比较，不一致时逐条结果 ok=false / quality=uncertain / error 以 verify.mismatch 开头；但 ContractTests 里这条路径零断言——既有 confirm 相关用例要么不传 confirm、要么值完全一致隐式通过，从未触发「不一致」。用 sine 波形写入一个大值 9999，回读拿到持续变化的正弦值必然不匹配；DataValue.Matches 的 1e-6 容差对这种量级差异不起作用。新增 contract/write_confirm_mismatch_is_reported：断言 ok=false / quality=uncertain / error.StartsWith("verify.mismatch") / error 包含写入值 9999。非空验证：删掉 VerifyWriteAsync 里的 mismatch 检查 → rebuild → 实测 FAIL，文案 `a verify mismatch is not ok: expected <False>, got <True>`（不匹配的值反而标成 ok）；恢复后源码与 HEAD 一致、用例 PASS。另：verify.readback_failed（回读本身抛异常）已由引擎层 EngineTests.WriteReadbackFailureIsNotAWriteFailure 用 ScriptedDriver ThrowOnRead 钉住，REST 层 outcome.Error 是纯透传（DeviceActor.cs:840），不编造重复 REST 用例。
+上一轮（459 条、新增 1 条、钉住写后确认 confirm:true 回读不一致此前零断言的 verify.mismatch 结果码）补。本轮补写后确认 `verify.mismatch`：`northbound-api.md` 写一节明列 confirm:true 会立即回读并比较，不一致时逐条结果 ok=false / quality=uncertain / error 以 verify.mismatch 开头；但 ContractTests 里这条路径零断言——既有 confirm 相关用例要么不传 confirm、要么值完全一致隐式通过，从未触发「不一致」。用 sine 波形写入一个大值 9999，回读拿到持续变化的正弦值必然不匹配；DataValue.Matches 的 1e-6 容差对这种量级差异不起作用。新增 contract/write_confirm_mismatch_is_reported：断言 ok=false / quality=uncertain / error.StartsWith("verify.mismatch") / error 包含写入值 9999。非空验证：删掉 VerifyWriteAsync 里的 mismatch 检查 → rebuild → 实测 FAIL，文案 `a verify mismatch is not ok: expected <False>, got <True>`（不匹配的值反而标成 ok）；恢复后源码与 HEAD 一致、用例 PASS。另：verify.readback_failed（回读本身抛异常）已由引擎层 EngineTests.WriteReadbackFailureIsNotAWriteFailure 用 ScriptedDriver ThrowOnRead 钉住，REST 层 outcome.Error 是纯透传（DeviceActor.cs:840），不编造重复 REST 用例。
 文档同步：`testing.md` contract 组 69→70 并追加该条；requirements-traceability.md 基线 458→459。
 
 上一轮（458 条、新增 1 条、钉住写端点 REST 层 comm_error 逐点结果码此前零断言）补

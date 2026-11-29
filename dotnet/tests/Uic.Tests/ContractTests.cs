@@ -115,6 +115,9 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/metrics_report_live_sse_connections", MetricsReportLiveSseConnections));
         tests.Add(new TestCase("contract/sse_refuses_the_connection_past_the_cap", SseRefusesTheConnectionPastTheCap));
         tests.Add(new TestCase("contract/sse_response_headers_are_set", SseResponseHeadersAreSet));
+        tests.Add(new TestCase("contract/sse_events_carry_id", SseEventsCarryId));
+        tests.Add(new TestCase("contract/sse_heartbeat_range_is_enforced", SseHeartbeatRangeIsEnforced));
+        tests.Add(new TestCase("contract/sse_hello_echoes_subscription", SseHelloEchoesSubscription));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
@@ -4001,6 +4004,193 @@ internal static class ContractTests
             t.Ok(response.Headers.TryGetValues("X-Accel-Buffering", out var accel)
                  && accel.Contains("no"),
                 "X-Accel-Buffering is set to no");
+        });
+    }
+
+    /// <summary>
+    /// SSE 每条样本事件必须带 <c>id: device:point:seq</c>。这条此前零断言——文档在 SSE
+    /// 一节明列每条事件带 id 用于客户端去重，但既有 SSE 用例只解析了 event:/data:，
+    /// 从没看过 id: 行。
+    ///
+    /// 为什么单独立一条：id 是 SSE 客户端去重的关键——断线重连时客户端用 Last-Event-ID
+    /// 头回投（虽然本实现不重放历史，但 id 仍然是客户端排序/去重的依据）；
+    /// id 缺失或格式漂移会让客户端的乱序/重放处理静默失效，而事件流本身看起来正常。
+    /// </summary>
+    private static Task SseEventsCarryId(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            RestApi.ResetRateLimitersForTests();
+            await using var host = await Host.StartAsync(t, WaveConfig);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                "/api/v1/stream?points=v1/temp&heartbeat=30");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+            request.Headers.Accept.ParseAdd("text/event-stream");
+
+            using var response = await host.Client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode, "the stream is established");
+
+            await using var stream = await response.Content.ReadAsStreamAsync(t.Ct);
+            using var reader = new StreamReader(stream);
+
+            // 跳过 hello 事件，读到第一个 sample 事件为止，收集它的原始行。
+            string? firstId = null;
+            var deadline = Stopwatch.StartNew();
+            while (firstId is null && deadline.Elapsed < TimeSpan.FromSeconds(10) && !t.Ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(t.Ct);
+                if (line is null) break;
+                if (line.StartsWith("id:", StringComparison.Ordinal))
+                    firstId = line["id:".Length..].Trim();
+            }
+
+            t.Ok(firstId is not null,
+                "the first sample event carries an id line");
+            t.Ok(firstId!.StartsWith("v1:temp:", StringComparison.Ordinal),
+                $"the id is device:point:seq, was <{firstId}>");
+            var seqPart = firstId["v1:temp:".Length..];
+            t.Ok(int.TryParse(seqPart, out var seq) && seq > 0,
+                $"the seq component is a positive integer, was <{seqPart}>");
+        });
+    }
+
+    /// <summary>
+    /// SSE 的 <c>heartbeat</c> 参数必须落在 1..300 秒，越界一律 400
+    /// <c>request.invalid_parameter</c>。这条此前零断言——文档在参数表里明列
+    /// 「心跳间隔秒数，1..300，默认 15」，但既有 SSE 用例都只用了合法值
+    /// （30 或上界 300），从没发过越界值。
+    ///
+    /// 为什么单独立一条：heartbeat 是客户端用来控流与判活的旋钮，两端各有真实代价——
+    /// 设 0 或负数会让服务端按 0 秒间隔狂发心跳，把连接打满、把日志刷爆，
+    /// 而客户端以为「只是心跳密了一点」；设 300 以上则客户端要等 5 分钟才知道连接已死，
+    /// 掉线感知彻底失灵。两个方向都必须是硬拒绝而不是「夹取到边界」——
+    /// 静默夹取会让客户端以为自己的值生效了，实际用的是另一个心跳节奏。
+    /// </summary>
+    private static Task SseHeartbeatRangeIsEnforced(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t, WaveConfig);
+
+            // 两个分支各自独立：下限（0）与上限（301）。只测一端时，
+            /// 另一端的范围判断被删也不会被发现。
+            foreach (var (heartbeat, what) in new[]
+            {
+                (0, "below the lower bound"),
+                (301, "above the upper bound"),
+            })
+            {
+                using var request = Get($"/api/v1/stream?heartbeat={heartbeat}");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+                request.Headers.Accept.ParseAdd("text/event-stream");
+
+                using var response = await host.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+                t.Equal(HttpStatusCode.BadRequest, response.StatusCode,
+                    $"heartbeat={heartbeat} is rejected ({what})");
+
+                using var body = await ReadJsonAsync(t, response);
+                t.Equal("request.invalid_parameter",
+                    body.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    $"heartbeat={heartbeat} names the parameter");
+            }
+
+            // 边界本身必须放行：1 与 300 都合法。否则「夹取」实现会把合法值也拒了。
+            foreach (var heartbeat in new[] { 1, 300 })
+            {
+                using var request = Get($"/api/v1/stream?heartbeat={heartbeat}");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+                request.Headers.Accept.ParseAdd("text/event-stream");
+
+                using var response = await host.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+                t.Equal(HttpStatusCode.OK, response.StatusCode,
+                    $"heartbeat={heartbeat} is accepted");
+                response.Dispose();
+            }
+        });
+    }
+
+    /// <summary>
+    /// SSE 建流后第一个 <c>hello</c> 握手事件必须回显订阅信息。这条此前零断言——既有 SSE
+    /// 用例只断言了「流以 event: hello 开头」，从没读过 hello 的 data 载荷，四个字段
+    /// <c>server</c>/<c>apiVersion</c>/<c>heartbeatSeconds</c>/<c>filters</c> 全部没被断言过。
+    ///
+    /// 为什么单独立一条：hello 是 SSE 客户端唯一的订阅核对通道。文档参数表明确承诺
+    /// 「写错分隔符不会报错，流照样建立、hello 照样来，只是永远没有样本，客户端要拿
+    /// hello 里的 filters 回显核对订阅表达式是否被原样接受」——也就是说客户端发现
+    /// 「订错了」的唯一线索就是这串回显；它缺失或与请求不一致，客户端会把拼写错误的
+    /// 订阅当成有效订阅，表现为「订了却永远没数据」而查无可查。heartbeatSeconds 同样是
+    /// 客户端判活节奏的唯一依据，缺失会让客户端无从知道该等多久。
+    /// </summary>
+    private static Task SseHelloEchoesSubscription(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t, WaveConfig);
+
+            // 用一段明确的订阅表达式 + 非默认 heartbeat，确保回显里的值来自请求
+            // 而不是被默认值覆盖：points 用两段模式、heartbeat 用一个非 15 的值。
+            const string pointsParam = "v1/temp";
+            const int heartbeat = 42;
+            using var request = Get($"/api/v1/stream?points={pointsParam}&heartbeat={heartbeat}");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+            request.Headers.Accept.ParseAdd("text/event-stream");
+
+            using var response = await host.Client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode, "the stream is established");
+
+            await using var stream = await response.Content.ReadAsStreamAsync(t.Ct);
+            using var reader = new StreamReader(stream);
+
+            // 读 SSE 原始行，收集第一个 hello 事件块的 data 载荷。
+            string? eventType = null;
+            var data = new StringBuilder();
+            string? helloData = null;
+            var deadline = Stopwatch.StartNew();
+            while (helloData is null && deadline.Elapsed < TimeSpan.FromSeconds(10) && !t.Ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(t.Ct);
+                if (line is null) break;
+                if (line.Length == 0)
+                {
+                    if (eventType == "hello") helloData = data.ToString();
+                    eventType = null;
+                    data.Clear();
+                    continue;
+                }
+                if (line.StartsWith("event:", StringComparison.Ordinal))
+                {
+                    eventType = line["event:".Length..].Trim();
+                    data.Clear();
+                }
+                else if (line.StartsWith("data:", StringComparison.Ordinal) && eventType is not null)
+                {
+                    if (data.Length > 0) data.Append('\n');
+                    data.Append(line["data:".Length..].Trim());
+                }
+            }
+
+            t.Ok(helloData is not null, "the first event is hello and carries a data payload");
+            using var hello = JsonDocument.Parse(helloData!);
+
+            t.Equal("uic", hello.RootElement.GetProperty("server").GetString(),
+                "hello names the server");
+            t.Equal(RestApi.ApiVersion, hello.RootElement.GetProperty("apiVersion").GetString(),
+                "hello echoes the API version");
+            t.Equal(heartbeat, hello.RootElement.GetProperty("heartbeatSeconds").GetInt32(),
+                "hello echoes the requested heartbeat, not the default");
+
+            // filters 必须原样回显订阅表达式：客户端靠它核对「我订的」和「服务端记下的」
+            // 是不是同一串，这是发现分隔符拼写错误的唯一线索。
+            t.Ok(hello.RootElement.TryGetProperty("filters", out var filters)
+                 && filters.ValueKind == JsonValueKind.Array,
+                "hello carries the filters array");
+            t.Equal(pointsParam, filters.EnumerateArray().Single().GetString(),
+                "hello echoes the subscribed expression verbatim");
         });
     }
 
