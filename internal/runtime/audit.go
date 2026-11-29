@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,33 +32,169 @@ func (r *Runtime) openAudit(f *config.File) error {
 			// 从「开」改成「关」是显式动作，必须留下痕迹。
 			r.log.Warn("audit_disabled",
 				"detail", "storage.audit.enabled=false：写入、配置变更与认证失败都不会留痕")
+			r.closeForwarder()
 			_ = r.audit.Close()
 			r.audit = nil
 		}
 		return nil
 	}
-	if r.audit != nil && auditDir(r.audit) == a.Dir {
-		return nil
+	// 审计目录换了就重开存储并重建外发器（游标按新目录重新起步，绝不拿旧站点游标
+	// 推进新站点记录）。目录不变时只按需启停外发器，热更新其 URL/周期。
+	sameDir := r.audit != nil && auditDir(r.audit) == a.Dir
+	if !sameDir {
+		r.closeForwarder()
+		store, err := audit.Open(audit.Options{
+			Dir:          a.Dir,
+			MaxBytes:     a.MaxBytes,
+			MaxAge:       a.MaxAge.Duration(),
+			SegmentBytes: a.SegmentBytes,
+			Log:          r.log,
+		})
+		if err != nil {
+			return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_audit", "%v", err)
+		}
+		if r.audit != nil {
+			_ = r.audit.Close()
+		}
+		r.audit = store
 	}
-	store, err := audit.Open(audit.Options{
-		Dir:          a.Dir,
-		MaxBytes:     a.MaxBytes,
-		MaxAge:       a.MaxAge.Duration(),
-		SegmentBytes: a.SegmentBytes,
-		Log:          r.log,
-	})
-	if err != nil {
-		return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_audit", "%v", err)
+	if a.Forward.Enabled {
+		if err := r.startForwarder(a.Forward); err != nil {
+			return err
+		}
+	} else if r.forwarder != nil {
+		r.closeForwarder()
 	}
-	if r.audit != nil {
-		_ = r.audit.Close()
-	}
-	r.audit = store
 	return nil
 }
 
 // auditDir 返回当前审计存储目录（用于判断配置是否指向别处）。
 func auditDir(s *audit.Store) string { return s.Dir() }
+
+// auditForwardSecretEnv 是外发 HMAC 密钥的环境变量名。密钥刻意不进配置：避免
+// 随配置快照/备份/版本库扩散，也让「拿到配置」不等于「能伪造外发流量」。
+const auditForwardSecretEnv = "UIC_AUDIT_FORWARD_SECRET"
+
+// startForwarder 从配置构造外发器。密钥来自环境变量；缺失时仅依赖 TLS（仍安全，
+// 但收集端无法验签）。任何构造失败都让配置失败：宁可拒绝启用，不要静默退化成
+// 「配了外发其实没签名」。每次都重建——即便目录不变也重建，这样热更新改 URL/
+// 周期能立即生效；游标从磁盘重新加载，不会重发已确认的记录。
+func (r *Runtime) startForwarder(a config.AuditForward) error {
+	secret := os.Getenv(auditForwardSecretEnv)
+	fwd, err := audit.NewForwarder(r.audit, audit.ForwardOptions{
+		URL:        a.URL,
+		Secret:     secret,
+		CursorPath: filepath.Join(auditDir(r.audit), "forward.cursor"),
+		Batch:      a.Batch,
+		Interval:   a.Interval.Duration(),
+		Timeout:    a.Timeout.Duration(),
+		Observe: func(st audit.ForwardState) {
+			r.metrics.Set("uic_audit_forward_last_seq", float64(st.LastSeq), nil)
+			if st.Gap {
+				r.metrics.Set("uic_audit_forward_gap", 1, nil)
+			}
+		},
+	})
+	if err != nil {
+		return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_audit_forward", "%v", err)
+	}
+	r.setForwarder(fwd)
+	r.log.Info("audit_forward_started", "url", a.URL, "signed", secret != "")
+	return nil
+}
+
+// setForwarder/getForwarder 在 fwdMu 下读写 r.forwarder：后台循环与热更新并发，
+// 裸读写会有数据竞争。循环每轮通过 getForwarder 取当前实例，因此热重建后下一次
+// tick 自然切到新实例，无需重启循环。
+func (r *Runtime) setForwarder(f *audit.Forwarder) {
+	r.fwdMu.Lock()
+	r.forwarder = f
+	r.fwdMu.Unlock()
+}
+
+func (r *Runtime) getForwarder() *audit.Forwarder {
+	r.fwdMu.Lock()
+	defer r.fwdMu.Unlock()
+	return r.forwarder
+}
+
+// closeForwarder 停止外发循环。停掉前做一次带超时的尽力补发，把停机瞬间还没
+// 投递的记录尽量推出去——外发是 at-least-once，少发一段会一直留到下次启动。
+func (r *Runtime) closeForwarder() {
+	f := r.getForwarder()
+	if f == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := f.Flush(ctx); err != nil && r.ctx != nil {
+		r.log.Warn("audit_forward_final_flush_failed", "error", errText(err))
+	}
+	r.setForwarder(nil)
+}
+
+// auditForwardLoop 是外发器的后台驱动。每轮通过 getForwarder 取当前实例并 Flush，
+// 因此热重建（改 URL/周期）与运行时启停都能被这个常驻循环接住，无需重启。外发器
+// 为 nil（未启用/被关闭）时本轮空转，循环本身随 r.ctx 退出。
+func (r *Runtime) auditForwardLoop(ctx context.Context) {
+	r.flushForward(ctx)
+	for {
+		f := r.getForwarder()
+		if f == nil {
+			return
+		}
+		interval := f.Interval()
+		t := time.NewTicker(interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+			r.flushForward(ctx)
+		}
+		t.Stop()
+	}
+}
+
+// flushForward 补发一轮并刷新指标。失败只记日志（外发故障绝不能影响审计写入或
+// 业务），游标与累计状态在 Forwarder 内部维护。
+func (r *Runtime) flushForward(ctx context.Context) {
+	f := r.getForwarder()
+	if f == nil {
+		return
+	}
+	_, err := f.Flush(ctx)
+	r.metrics.Set("uic_audit_forward_failed_total", float64(f.State().Failed), nil)
+	if err != nil && ctx.Err() == nil {
+		r.log.Warn("audit_forward_failed", "error", errText(err), "cursor", f.Cursor())
+	}
+	r.refreshForwardMetrics()
+}
+
+// refreshForwardMetrics 把外发器累计状态写进指标。每次配置生效与启动各调一次，
+// 让「外发到底发了多少」在重启后也能从持久化的游标恢复显示。
+func (r *Runtime) refreshForwardMetrics() {
+	st := r.forwarderState()
+	r.metrics.Set("uic_audit_forward_last_seq", float64(st.LastSeq), nil)
+	r.metrics.Set("uic_audit_forward_gap", boolToFloat(st.Gap), nil)
+}
+
+// forwarderState 在锁内取一份状态快照，供指标读取，避免与热重建竞争。
+func (r *Runtime) forwarderState() audit.ForwardState {
+	r.fwdMu.Lock()
+	defer r.fwdMu.Unlock()
+	if r.forwarder == nil {
+		return audit.ForwardState{}
+	}
+	return r.forwarder.State()
+}
+
+func boolToFloat(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 func (r *Runtime) closeAudit() error {
 	if r.audit == nil {

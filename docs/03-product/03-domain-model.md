@@ -631,6 +631,17 @@ type Record struct {
 开启——一个没有审计的网关在事故复盘时无法回答「是谁把设定值改成了 90」，
 而这恰恰是工业现场最需要回答的问题。
 
+**集中审计（外发）**：哈希链解决「单机被篡改能发现」，但不解决「机器被拿走/
+烧掉，审计还在」——后者要把记录实时送到站外收集器（SIEM/日志平台）。
+`storage.audit.forward` 把本地记录按 `seq` 游标以 at-least-once 语义 POST 到
+站外 HTTPS 收集端：NDJSON 批（与本地段一致），可选 HMAC-SHA256 签名头
+`X-UIC-Signature`（覆盖「时间戳 + 空行 + 体」，密钥经环境变量
+`UIC_AUDIT_FORWARD_SECRET` 注入、不随配置下发）；URL 强制 https（配置期拒绝
+http 与内嵌凭据），POST 成功才推进游标，失败/空洞/链重置如实记
+`uic_audit_forward_*` 指标与日志。语义是 at-least-once，收集端应按记录 `seq`
+去重。刻意不做磁盘队列（本地审计段本身就是队列）、不内置收集端（收集端是部署
+方资产，格式对任何接收方可解析）、不阻塞审计写入（外发是独立协程）。
+
 ### 11.5 窗口聚合（`WindowStats`）
 
 历史库对外除了「查区间」之外，还提供一种更窄的读取：某点位在「最近 window」
@@ -759,7 +770,7 @@ type WindowStats struct {
 | `outboxTtl` | `24h` | 单条记录最长存活时间，过期丢弃并计数 |
 | `journal` | `false` | 开启本地 NDJSON 归档 sink，见下 |
 | `history` | 关闭 | 有界采样日志，见 §11 |
-| `audit` | 开启 | 操作审计，见 §11.4 与 API 规范 §4.10 |
+| `audit` | 开启 | 操作审计，见 §11.4 与 API 规范 §4.10；其 `forward` 子对象配置集中审计外发（`enabled`/`url`(https)/`interval`/`batch`/`timeout`），见 §11.4 |
 
 **`journal` 的定位**：它是一个**兜底 sink**，不是北向协议。开启后每条通过死区过滤的变化事件都会追加到 `<dir>/journal.ndjson`（一行一个 JSON，含 `schemaVersion`），并走与 MQTT/Webhook 完全相同的 Outbox 路径（同样的分区、确认位点、上限与重试语义）。
 

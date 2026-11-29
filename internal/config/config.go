@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"uic/internal/alarm"
+	"uic/internal/audit"
 	"uic/internal/auth"
 	"uic/internal/calc"
 	"uic/internal/config/envelope"
@@ -244,6 +245,26 @@ type Audit struct {
 	MaxBytes     int64          `json:"maxBytes,omitempty"`
 	MaxAge       model.Duration `json:"maxAge,omitempty"`
 	SegmentBytes int64          `json:"segmentBytes,omitempty"`
+	// Forward 是集中审计外发（推到站外 HTTPS 收集端）。
+	Forward AuditForward `json:"forward,omitempty"`
+}
+
+// AuditForward 把本地审计记录按 Seq 游标推到 HTTPS 收集端（SIEM/日志平台）。
+//
+// 这是「集中审计」的软件侧通道：本地哈希链证明「没被改」，外发解决「机器
+// 没了审计还在」。语义是 at-least-once（POST 成功后才推进游标），收集端应
+// 按记录里的 seq 去重。HMAC 密钥不经配置下发：由环境变量
+// UIC_AUDIT_FORWARD_SECRET 注入，避免密钥随配置快照/备份扩散。
+type AuditForward struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// URL 必须是 https；http 在配置期就被拒绝。
+	URL string `json:"url,omitempty"`
+	// Interval 是补发周期（默认 15s）。
+	Interval model.Duration `json:"interval,omitempty"`
+	// Batch 是单次 POST 的最大记录条数（默认 200，上限 1000）。
+	Batch int `json:"batch,omitempty"`
+	// Timeout 是单次 POST 的上限（默认 10s）。
+	Timeout model.Duration `json:"timeout,omitempty"`
 }
 
 // History 是历史采样日志的策略。
@@ -764,6 +785,9 @@ func (f *File) validateCluster() error {
 // validateAudit 校验审计保留策略。
 func (f *File) validateAudit() error {
 	a := f.Storage.Audit
+	if a.Forward.Enabled && (a.Enabled == nil || !*a.Enabled) {
+		return errors.New("storage.audit.forward.enabled requires storage.audit (forwarding a log that is not being written is a silent blind spot)")
+	}
 	if a.Enabled == nil || !*a.Enabled {
 		return nil
 	}
@@ -784,6 +808,20 @@ func (f *File) validateAudit() error {
 	}
 	if a.MaxAge.Duration() > 5*365*24*time.Hour {
 		return fmt.Errorf("storage.audit.maxAge: %s exceeds the 5-year limit", a.MaxAge)
+	}
+	if a.Forward.Enabled {
+		if err := audit.ValidateForwardURL(a.Forward.URL); err != nil {
+			return fmt.Errorf("storage.audit.forward: %w", err)
+		}
+		if a.Forward.Batch < 0 || a.Forward.Batch > audit.MaxForwardBatch {
+			return fmt.Errorf("storage.audit.forward.batch: %d out of range 0..%d", a.Forward.Batch, audit.MaxForwardBatch)
+		}
+		if d := a.Forward.Interval.Duration(); d > 0 && d < time.Second {
+			return fmt.Errorf("storage.audit.forward.interval: %s is too short (min 1s)", d)
+		}
+		if d := a.Forward.Timeout.Duration(); d > 0 && d < time.Second {
+			return fmt.Errorf("storage.audit.forward.timeout: %s is too short (min 1s)", d)
+		}
 	}
 	return nil
 }

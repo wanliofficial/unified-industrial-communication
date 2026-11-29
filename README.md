@@ -290,6 +290,29 @@ Token 在服务端先 SHA-256 再定长比较，配置可以只存 `tokenSha256`
 哪个点没写进去」。审计默认开启；写失败只计数（`uic_audit_write_errors_total`）
 并记 ERROR，绝不让磁盘满导致产线停摆。
 
+**集中审计（外发到 SIEM）**：哈希链证明「没被改」，但机器被拿走/烧掉时审计
+也跟着没。`storage.audit.forward` 把本地记录按 `seq` 游标以 at-least-once 语义
+POST 到站外 HTTPS 收集端，补上「机器没了审计还在」这一半：
+
+```json
+"storage": { "audit": {
+  "enabled": true, "dir": "./data/audit",
+  "forward": {
+    "enabled": true,
+    "url": "https://siem.plant.local/uic/audit",
+    "interval": "15s", "batch": 200, "timeout": "10s"
+  }
+} }
+```
+
+约定：URL 必须 https（配置期拒绝 http 与内嵌凭据）；请求体是 NDJSON，与本地段
+一致；可选 HMAC-SHA256 签名头 `X-UIC-Signature`（覆盖「时间戳 + 空行 + 体」），
+密钥经环境变量 `UIC_AUDIT_FORWARD_SECRET` 注入、**不随配置下发**；POST 成功才推进
+游标（`forward.cursor`），失败只记 `uic_audit_forward_failed_total`、下一轮从头补
+发，绝不丢也不阻塞审计写入；游标之前若被保留策略淘汰会记 `uic_audit_forward_gap`
+（不假装完整）。外发是 best-effort：收集端停机期间本地审计照常累积，恢复后自动
+追平。
+
 组态（模板实例化 + 点表 CSV 导入）：
 
 ```bash

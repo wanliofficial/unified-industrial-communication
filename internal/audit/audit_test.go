@@ -549,3 +549,95 @@ func TestEmptyDirIsAnError(t *testing.T) {
 		t.Fatal("empty dir accepted")
 	}
 }
+
+// TestSinceReturnsRecordsAfterCursor 守护 Seq 游标读取的正向语义：
+// 严格大于 after 的记录按 Seq 升序返回，数量受 limit 约束。
+func TestSinceReturnsRecordsAfterCursor(t *testing.T) {
+	s := openStore(t, Options{})
+	appendN(t, s, 5, "u1")
+
+	recs, err := s.Since(0, 100)
+	if err != nil {
+		t.Fatalf("Since: %v", err)
+	}
+	if len(recs) != 5 {
+		t.Fatalf("got %d records, want 5", len(recs))
+	}
+	for i, r := range recs {
+		if r.Seq != uint64(i+1) {
+			t.Fatalf("recs[%d].Seq = %d, want %d (ascending)", i, r.Seq, i+1)
+		}
+	}
+
+	// 游标之后：只应拿到 Seq > 2 的三条。
+	recs, err = s.Since(2, 100)
+	if err != nil {
+		t.Fatalf("Since: %v", err)
+	}
+	if len(recs) != 3 || recs[0].Seq != 3 {
+		t.Fatalf("Since(2) = %+v, want seq 3,4,5", seqs(recs))
+	}
+
+	// limit 截断。
+	recs, _ = s.Since(0, 2)
+	if len(recs) != 2 || recs[1].Seq != 2 {
+		t.Fatalf("Since(0,2) = %+v, want seq 1,2", seqs(recs))
+	}
+}
+
+// TestSinceAfterLastReturnsEmpty 守护游标追平：after >= 末条 Seq 时返回空，
+// 外发循环据此判断「本轮发完」。
+func TestSinceAfterLastReturnsEmpty(t *testing.T) {
+	s := openStore(t, Options{})
+	appendN(t, s, 3, "u1")
+	recs, err := s.Since(3, 100)
+	if err != nil {
+		t.Fatalf("Since: %v", err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("Since(3) = %d records, want 0", len(recs))
+	}
+}
+
+// TestSinceSpansSegments 守护「整段都已在游标之前」的跳过逻辑：写入足够多
+// 记录触发分段，游标落在中段时仍能拿到后续段里的记录（firstSeq/lastSeq 边界
+// 一旦算错，就会错误跳过仍有新记录的段）。
+func TestSinceSpansSegments(t *testing.T) {
+	s := openStore(t, Options{SegmentBytes: 2048})
+	appendN(t, s, 40, "u1") // 必然跨越多个段
+
+	last := s.Stats().LastSeq
+	if last != 40 {
+		t.Fatalf("LastSeq = %d, want 40", last)
+	}
+	// 从 20 之后续发，应恰好拿到 21..40。
+	recs, err := s.Since(20, 1000)
+	if err != nil {
+		t.Fatalf("Since: %v", err)
+	}
+	if len(recs) != 20 || recs[0].Seq != 21 || recs[len(recs)-1].Seq != 40 {
+		t.Fatalf("Since(20) spans %d..%d, want 21..40", firstSeq(recs), lastSeq(recs))
+	}
+}
+
+func seqs(recs []Record) []uint64 {
+	out := make([]uint64, len(recs))
+	for i, r := range recs {
+		out[i] = r.Seq
+	}
+	return out
+}
+
+func firstSeq(recs []Record) uint64 {
+	if len(recs) == 0 {
+		return 0
+	}
+	return recs[0].Seq
+}
+
+func lastSeq(recs []Record) uint64 {
+	if len(recs) == 0 {
+		return 0
+	}
+	return recs[len(recs)-1].Seq
+}

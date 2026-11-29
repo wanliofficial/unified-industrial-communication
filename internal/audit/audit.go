@@ -159,8 +159,13 @@ type segment struct {
 	// records 是这段里完整的记录条数。Stats 的 Records 要跨重启仍然准确，
 	// 就不能只靠「本进程 Append 了几次」；淘汰整段时也要能把这部分减掉。
 	records uint64
-	f       *os.File
-	w       *bufio.Writer
+	// firstSeq/lastSeq 是段内首尾记录的序号（0 表示空段或无法解析）。
+	// 外发游标按 Seq 推进，有了这两个界就能跳过「整段都已在游标之前」的
+	// 文件，避免每来一条新记录就重读 64MB 历史。
+	firstSeq uint64
+	lastSeq  uint64
+	f        *os.File
+	w        *bufio.Writer
 }
 
 func (s *segment) close() error {
@@ -273,6 +278,10 @@ func (s *Store) scan() error {
 		if t, ok := firstRecordTime(path); ok {
 			seg.start = t
 		}
+		seg.firstSeq = firstRecordSeq(path)
+		if r, ok := lastRecord(path, info.Size()); ok {
+			seg.lastSeq = r.Seq
+		}
 		seg.records = countRecords(path)
 		s.segs = append(s.segs, seg)
 		s.bytes += info.Size()
@@ -328,6 +337,25 @@ func countRecords(path string) uint64 {
 			return n
 		}
 	}
+}
+
+// firstRecordSeq 取一段的首条完整记录的 Seq（0 表示读不到/空段）。
+func firstRecordSeq(path string) uint64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 64<<10)
+	line, err := br.ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return 0
+	}
+	rec, err := decodeRecord(line)
+	if err != nil {
+		return 0
+	}
+	return rec.Seq
 }
 
 func firstRecordTime(path string) (time.Time, bool) {
@@ -488,6 +516,10 @@ func (s *Store) Append(r Record) (Record, error) {
 	}
 	s.active.size += int64(n)
 	s.active.records++
+	if s.active.firstSeq == 0 {
+		s.active.firstSeq = r.Seq
+	}
+	s.active.lastSeq = r.Seq
 	s.bytes += int64(n)
 	s.seq = r.Seq
 	s.lastHash = r.Hash
@@ -557,6 +589,53 @@ func (s *Store) dropLocked(seg *segment) {
 }
 
 // Query 执行一次查询。Items 按时间倒序返回，游标是不透明的偏移量。
+// Since 返回 Seq 严格大于 after 的最多 limit 条记录，按 Seq 升序。
+//
+// 这是审计外发（集中审计）的读口：Seq 在单个 Store 内单调递增且跨重启延续，
+// 因此可以直接当游标；记录被保留策略淘汰后可能出现空洞，调用方据首条记录的
+// Seq 是否等于 after+1 判断「中间丢了一段」并如实告警。
+//
+// 与 Query 的倒序分页不同，这里必须正序——外发方按写入顺序投递，倒序会让
+// 游标语义变成「已发送的最大 Seq」，反而更简单，但重放顺序与事故时间线相反，
+// 排障时最难受。
+func (s *Store) Since(after uint64, limit int) ([]Record, error) {
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	if limit > MaxLimit {
+		limit = MaxLimit
+	}
+	s.mu.Lock()
+	segs := append([]*segment(nil), s.segs...)
+	last := s.seq
+	s.mu.Unlock()
+	if after >= last {
+		return nil, nil
+	}
+
+	out := make([]Record, 0, limit)
+	for _, seg := range segs {
+		// lastSeq 为 0 说明空段或旧段解析失败：保守读取，不跳过。
+		if seg.lastSeq != 0 && seg.lastSeq <= after {
+			continue
+		}
+		recs, err := readSegment(seg.path, seg.size)
+		if err != nil {
+			return out, fmt.Errorf("audit: read segment %s: %w", seg.path, err)
+		}
+		for _, r := range recs {
+			if r.Seq <= after {
+				continue
+			}
+			out = append(out, r)
+			if len(out) >= limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) Query(f Filter) (Result, error) {
 	if f.Limit <= 0 {
 		f.Limit = DefaultLimit

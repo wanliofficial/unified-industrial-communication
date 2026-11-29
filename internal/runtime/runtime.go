@@ -162,6 +162,8 @@ type Runtime struct {
 	histWriter  *historyWriter
 	win         *historyWindow
 	audit       *audit.Store
+	forwarder   *audit.Forwarder
+	fwdMu       sync.Mutex // 保护 forwarder：热重建与后台循环并发读写
 	auth        *auth.Reloadable
 	auditErrors atomic.Uint64
 
@@ -525,6 +527,10 @@ func (r *Runtime) declareMetrics() {
 	d("uic_audit_write_errors_total", "counter", "审计写入失败次数（不等于业务失败）")
 	d("uic_audit_last_seq", "gauge", "审计链最后一条记录的序号")
 	d("uic_audit_query_total", "counter", "审计查询次数")
+	d("uic_audit_forward_sent_total", "counter", "外发审计记录累计投递条数")
+	d("uic_audit_forward_failed_total", "counter", "外发批次失败次数")
+	d("uic_audit_forward_last_seq", "gauge", "已确认外发的最大审计序号（游标）")
+	d("uic_audit_forward_gap", "gauge", "外发游标是否检测到审计链不连续（1=发生过）")
 	d("uic_leader_role", "gauge", "本副本在 raft 集群里的角色（1 表示当前角色）")
 	d("uic_raft_term", "gauge", "raft 当前任期")
 	d("uic_raft_commit_index", "gauge", "raft 已提交日志索引")
@@ -611,6 +617,11 @@ func (r *Runtime) Start(ctx context.Context) {
 		r.wg.Add(1)
 		go r.historyLoop(r.ctx)
 		r.refreshHistoryMetrics()
+	}
+	if r.forwarder != nil {
+		r.wg.Add(1)
+		go r.auditForwardLoop(r.ctx)
+		r.refreshForwardMetrics()
 	}
 	for name, fn := range r.sinks {
 		sink, deliver := name, fn

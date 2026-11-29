@@ -693,6 +693,67 @@ func TestValidateChannelTLS(t *testing.T) {
 	}
 }
 
+// TestValidateAuditForward 守护集中审计外发的配置期不变量：
+//   - 开启外发但审计本身关闭 → 拒绝（否则是静默的盲区）；
+//   - 收集端 URL 必须 https（http 在配置期拒绝，不留到运行期）；
+//   - batch 越界（>1000）、interval/timeout 过短 → 拒绝；
+//   - 合法的 https + 合理参数 → 通过。
+func TestValidateAuditForward(t *testing.T) {
+	registerDrivers(t)
+	enabled := true
+	base := func() *File {
+		f := baseFile()
+		f.Storage.Audit = Audit{Enabled: &enabled, Dir: "./data/audit"}
+		return f
+	}
+	cases := []struct {
+		name string
+		mod  func(*File)
+		want string
+	}{
+		{"forward without audit", func(f *File) {
+			off := false
+			f.Storage.Audit = Audit{Enabled: &off, Dir: "./data/audit",
+				Forward: AuditForward{Enabled: true, URL: "https://siem.example/audit"}}
+		}, "requires storage.audit"},
+		{"http url", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true, URL: "http://siem.example/audit"}
+		}, "https"},
+		{"empty url", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true}
+		}, "url required"},
+		{"url with creds", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true, URL: "https://u:p@siem.example/a"}
+		}, "credentials"},
+		{"batch too large", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true, URL: "https://siem.example/a", Batch: 5000}
+		}, "batch"},
+		{"interval too short", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true, URL: "https://siem.example/a", Interval: model.Duration(100 * time.Millisecond)}
+		}, "interval"},
+		{"valid https", func(f *File) {
+			f.Storage.Audit.Forward = AuditForward{Enabled: true, URL: "https://siem.example/audit", Interval: model.Duration(15 * time.Second), Timeout: model.Duration(10 * time.Second), Batch: 200}
+		}, ""},
+	}
+	for _, c := range cases {
+		f := base()
+		c.mod(f)
+		err := f.Validate()
+		if c.want == "" {
+			if err != nil {
+				t.Fatalf("%s: unexpected error: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s: expected error mentioning %q", c.name, c.want)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s: err = %v, want mention of %q", c.name, err, c.want)
+		}
+	}
+}
+
 // 北向 OPC UA 只做 None/None + 匿名。任何「看起来更安全」的配置都必须
 // 显式失败——静默降级成无加密是最危险的一种兼容。
 func TestValidateOPCUANorthbound(t *testing.T) {

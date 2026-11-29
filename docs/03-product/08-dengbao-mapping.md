@@ -49,7 +49,7 @@
 | b) 审计记录保护：保护未受未授权删除/修改/覆盖 | ✓ | `internal/audit/audit.go` 哈希链（`Record.Prev`/`Record.Hash`、`chainHash`、`Verify`）；`audit.go:426` 文件 0o600 | **哈希链防篡改**：每条记录带序号 + 前一条哈希 + 自身规范化哈希；事后改一条会被 `Verify` 抓住（`TestVerifyDetectsTampering`），删一条会被序号跳空抓住（`TestVerifyDetectsDeletedRecord`）。重启后链接上（`resumeChain`、`TestChainResumesAcrossRestart`）。文件 0o600 权限（`TestDirAndFileMode`）。 |
 | c) 审计进程保护，防未授权中断 | ◐ | `internal/audit/audit.go`；`internal/watchdog` | 审计写失败**不回滚业务**但计入 `uic_audit_write_errors_total`（可见）；有界保留防写满拖垮进程。**但**审计是库而非独立受保护进程——「进程级保护」依赖 OS/部署（非软件可保证）。 |
 | d) 保证日志记录时间准确性 | ✓ | `internal/clockmon`；`/api/v1/health` `clock` 块 | 系统时钟跳变检测（向前/向后）落在 health，并有 3 个指标；审计时间戳用 UTC（`time.Now().UTC()`）。 |
-| e) 对审计进程保护，防止未授权中断；集中审计 | ◐ | `internal/audit` 有界保留 + `/api/v1/audit/verify` | 已落地审计记录保护与防篡改；**集中审计**（日志外发到 SIEM 等）属部署方运维域，软件提供导出端点但不主动外发。 |
+| e) 对审计进程保护，防止未授权中断；集中审计 | ◐ | `internal/audit/audit.go` 有界保留 + `/api/v1/audit/verify`；`internal/audit/forward.go` `Forwarder`；`internal/runtime/audit.go` `startForwarder`/`auditForwardLoop` | 已落地审计记录保护与防篡改。**集中审计已提供软件侧通道**（本次新增）：`storage.audit.forward` 把本地审计记录按 Seq 游标以 at-least-once 语义 POST 到站外 HTTPS 收集端（SIEM/日志平台），NDJSON 批 + 可选 HMAC-SHA256 签名（`X-UIC-Signature`），密钥经环境变量 `UIC_AUDIT_FORWARD_SECRET` 注入、不随配置下发；URL 强制 https（配置期拒绝 http 与内嵌凭据），POST 成功才推进游标，失败/空洞/链重置均如实记指标与日志。本地哈希链解决「单机被改能发现」，外发解决「机器没了审计还在」。**仍 ◐ 的原因**：收集端是部署方资产（本软件只做可被任意接收方解析的 NDJSON，不内置收集端）；保留期短于收集端停机时间会有一段 Seq 空洞（不假装完整，记 `uic_audit_forward_gap`）；审计进程级保护仍依赖 OS/部署。 |
 | 审计记录查阅与保护 | ✓ | `internal/rbac` `PermAuditRead`；`GET /api/v1/audit`/`verify`；`internal/audit` 导出 | 审计查询/校验/统计属 `audit.read`（admin 独占）；导出脱敏。 |
 
 ### 1.4 数据完整性（控制点 8.1.4）
@@ -131,7 +131,7 @@
 - 身份鉴别：`internal/auth` `auth_test.go`（Open 模式、sha256-only 凭据不接受明文、用户枚举不泄露 Token、弱口令拒绝）+ `policy_test.go`（per-IP 锁定与解锁、全局熔断与窗口重置、会话闲置超时、可信代理 XFF 提取、默认阈值）+ `internal/northbound/httpapi/httpapi_test.go` 集成测试（IP 锁定、全局熔断、会话超时、可信代理 XFF 端到端）。
 - 认证策略配置：`internal/config`（`AuthPolicy` 字符串时长 ↔ `auth.AuthPolicy` 时长转换、`User.TokenIssuedAt` RFC3339 解析，见 `runtime.go` `buildAuth`）。
 - 访问控制：`internal/rbac/rbac_test.go`（未知角色拒绝、危险命令归 `command.danger`）。
-- 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验）。
+- 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验、`Since` 游标读取跨段）、`internal/audit/forward_test.go`（NDJSON+HMAC 端到端投递、无密钥仅依赖 TLS、失败不推进游标、重启按游标续发、空洞告警、链重置归零、http/内嵌凭据/损坏游标拒绝）、`internal/runtime/audit_forward_test.go`（外发接进 runtime、失败不影响审计与业务）、`internal/config/config_test.go` `TestValidateAuditForward`（外发需开启审计、https 强制、batch/interval/timeout 边界）。
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。
 - 发布通道：`internal/release/release_test.go`（签名 round-trip、未签名默认拒绝、篡改清单/产物、错误公钥、大小不符、路径遍历、重复文件名、密钥长度严格校验）+ `cmd/uic/release_test.go`（sign→verify 端到端、错误公钥/篡改产物/未签名/-strict 的退出码）。
 - 传输加密：`cmd/uic/main.go` TLS 分支；`internal/tlscert/tlscert_test.go` `TestServerConfigPinsMinVersion`（协议下限钉死 TLS 1.2、空参不带证书）、`TestServerConfigCarriesCerts`（auto 自签证书原样带入）；`internal/northbound/httpapi/httpapi_test.go` `TestSecurityHeaders`（200/401/404 三路径均校验四个安全头）。
