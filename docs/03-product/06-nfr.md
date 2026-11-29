@@ -200,6 +200,7 @@
 | 浸泡 | 72h 稳定负载 | 脚本 + 监控 | 无泄漏 |
 | 压测 | 200/1000 设备 | 虚拟设备 | 达容量目标 |
 | 安全 | 弱口令/明文/越权 | 扫描脚本 | 零高危 |
+| 现场集成（opt-in） | MQTT 客户端对真 broker 的协议语义（CONNECT/SUBSCRIBE/QoS1 PUBACK/retained 补发） | `internal/mqtt` 现场测试（`UIC_LIVE_MQTT=1` 门控） | 手动触发，CI 无 broker 默认跳过 |
 
 ---
 
