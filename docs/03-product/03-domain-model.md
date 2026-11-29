@@ -111,7 +111,10 @@ type Address struct {
 2. `register.Bit` 取 `-1`（整字）或 `0..15`；`Bit >= 0` 只允许出现在布尔点上
    （否则「取第 3 位」这种配置会得到一个语义不明的数值）；
 3. `symbol.Path` 非空，不含控制字符与空格；`symbol.Selector`（可空）同样不含控制字符与空格；
-4. `object.Instance >= 0`，`ObjectType` 与 `Property` 非空；
+4. `object.Instance >= 0`，`ObjectType` 与 `Property` 非空；地址文本里显式写
+     `[0]` 数组下标会被拒（BACnet `propertyArrayIndex` 是 1-based，没有第 0 个
+     元素，仓内用 `propIndex=0` 表示「不携带下标」，收下 `[0]` 会让它与无下标
+     地址坍缩成同一规范串）。
 5. 各类字段不得混填：一条地址只应携带与 `Kind` 对应的字段，其余必须为零值。这张
    「字段 → 合法 Kind」映射是 `Validate` 与 `Canonical` 的**唯一事实源**（`fieldsByKind`）：
    `Validate` 用它拒绝任何越界字段，`Canonical` 用同一分类丢弃越界字段。早先五个 `Kind`

@@ -921,6 +921,15 @@ func parseObjectAddress(expr string) (model.Address, bool, error) {
 			if err != nil || n < 0 {
 				return model.Address{}, true, fmt.Errorf("property index %q is not a non-negative integer", prop[i:])
 			}
+			// BACnet 的 propertyArrayIndex 是 1-based：priority-array 没有
+			// 第 0 个元素（合法是 1..16），0 在本仓表示「不携带下标」。
+			// 若把显式 [0] 也收下，它会和无下标的 PropIndex=0 哨兵坍缩成
+			// 同一规范串——既破坏 Canonical↔parse 往返不变式，又让点表去重
+			// 把两个语义不同的地址（整段数组 vs 第 0 元素）当成同一个。
+			// 这里在导入期就拒掉，让 0 重新成为无歧义的「无下标」哨兵。
+			if n == 0 {
+				return model.Address{}, true, fmt.Errorf("property index %q is invalid: BACnet array indices are 1-based; omit the index to read the whole property", prop[i:])
+			}
 			prop, idx = prop[:i], n
 		}
 	}

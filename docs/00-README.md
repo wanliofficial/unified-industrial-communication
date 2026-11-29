@@ -197,7 +197,8 @@ curl -s -H 'Authorization: Bearer dev-token-0123456789' localhost:8090/api/v1/po
 BACnet/IP 只做 **ReadProperty（0x0C）/ WriteProperty（0x0F）**，不做广播发现、
 不做 COV 订阅、不做批量读、不做分段。点位用 `kind=object` 寻址：
 `objectType`（`analog-input` 或编号）、`instance`、`property`（`present-value` /
-`object-name` / `units` 等）、`propIndex`（数组下标，0 表示不带）。
+`object-name` / `units` 等）、`propIndex`（数组下标，0 表示不带；地址文本里的
+`[0]` 在导入期被拒，BACnet 数组下标从 1 起）。
 `present-value` 的编码由**对象语义**决定（模拟量 REAL、二进制 ENUMERATED、
 多状态 UNSIGNED、字符串 CHARACTER STRING），不是由平台 `dataType` 决定；
 可写性同样由对象决定——`analog-input` 的 `present-value` 永远只读。
