@@ -444,7 +444,7 @@ public sealed class Outbox : IAsyncDisposable
         {
             lock (_lock)
             {
-                var rec = new OutboxRecord(_nextId++, payload, DateTimeOffset.UtcNow);
+                var rec = new OutboxRecord(_nextId++, payload, _time.GetUtcNow());
                 _pending.Add(rec);
                 _enqueuedAt[rec.Id] = _time.GetTimestamp();
                 Append(rec);

@@ -12,8 +12,16 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**468 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住引擎调度「到期的多桶合并成一次读取」此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补引擎分桶合并：`architecture.md` 与 `DeviceActor` 注释都承诺
+当前测试基线：**469 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 Outbox TTL 用单调时钟而非墙钟此前零断言，并附带修复生产代码 `CreatedAt` 必须走注入的 TimeProvider**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 Outbox TTL：`architecture.md` 承诺「TTL 用单调时钟度量在盘上放了多久，不用墙钟：一次校时往前跳不会把积压判成过期」，但
+`outbox/drops_expired_records` 用真实 `Task.Delay` 等过期——实现把 TTL 改成墙钟算年龄那条照样通过。
+新开 `outbox/ttl_ignores_wall_clock_jump_but_drops_on_monotonic_expiry`：`FakeClock` 先把墙钟前跳 10 小时单调不动，
+断言积压安然无恙；之后只拨单调时钟到过期才丢。非空验证：把 TTL 检查改成 `DateTimeOffset.UtcNow - CreatedAt` → FAIL
+`expected <1>, got <2>`（墙钟在测试里不走，记录永不过期）。恢复后源码与 HEAD 的差异仅一行：
+`DateTimeOffset.UtcNow` → `_time.GetUtcNow()`（CreatedAt 走注入 TimeProvider，与 `_enqueuedAt` 同源）。
+14 条 outbox 用例连续 3 次全部通过（0.6-0.9 s，新用例 8-14 ms）。文档同步：`testing.md` outbox 组 13→14 并追加该条。
+
+上一轮（468 条、新增 1 条、钉住引擎调度「到期的多桶合并成一次读取」此前零断言）补。本轮补引擎分桶合并：`architecture.md` 与 `DeviceActor` 注释都承诺
 「同一轮里到期的桶合并成一次读取，分两次调用只会多一轮往返」，但
 `engine/point_interval_overrides_device_period` 数的是**每个点位**被读几次——合并坏成「每桶各发一次」时，
 每个点位仍各读一次，那条照样通过。新开 `engine/due_buckets_merge_into_one_read`：抓启动后**第一轮**

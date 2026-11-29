@@ -21,6 +21,8 @@ internal static class OutboxTests
         tests.Add(new TestCase("outbox/drops_oldest_when_byte_cap_reached", DropsOldestWhenByteCapReached));
         tests.Add(new TestCase("outbox/dropped_last_hour_falls_out_of_the_window", DroppedLastHourFallsOutOfTheWindow));
         tests.Add(new TestCase("outbox/drops_expired_records", DropsExpiredRecords));
+        tests.Add(new TestCase("outbox/ttl_ignores_wall_clock_jump_but_drops_on_monotonic_expiry",
+            TtlIgnoresWallClockJumpButDropsOnMonotonicExpiry));
         tests.Add(new TestCase("outbox/tolerates_a_torn_last_line", ToleratesTornLastLine));
         tests.Add(new TestCase("outbox/stats_report_pending_and_delivered", StatsReportPendingAndDelivered));
         tests.Add(new TestCase("outbox/disk_full_keeps_records_pending", DiskFullKeepsRecordsPending));
@@ -234,6 +236,71 @@ internal static class OutboxTests
             await queue.FlushAsync(t.Ct);
 
             t.Equal("fresh", sink.Delivered()[0], "only the fresh record is delivered");
+        });
+    }
+
+    /// <summary>
+    /// TTL 必须用单调时钟算「在盘上放了多久」，不用墙钟（FR-OBX / architecture.md 承诺）。
+    ///
+    /// 为什么单独立一条：<c>outbox/drops_expired_records</c> 用真实 <see cref="Task.Delay"/>
+    /// 等过期，它证明的是「TTL 会过期」——但实现把 TTL 改成**墙钟**算年龄，那条照样通过：
+    /// 真实场景里 120ms 内两钟一致，看不出差别。
+    ///
+    /// 危害具体且直接：NTP 往前校时一小时 → 盘上积压的未投递记录**同时全部过期** →
+    /// 丢的是一条都没投出去的数据。TTL 本来要防的是「磁盘无限增长」，用单调时钟算出的
+    /// 才是真实的存放时长。
+    ///
+    /// 用 <see cref="FakeClock"/> 分别拨两钟：先把墙钟往前跳 10 小时、单调时钟不动，
+    /// 再入队——若 TTL 用墙钟，积压会被瞬间判成过期；若用单调时钟，记录安然无恙。
+    /// 之后只拨单调时钟到过期，记录才该被丢掉。全程不 sleep，确定顺序。
+    /// </summary>
+    private static Task TtlIgnoresWallClockJumpButDropsOnMonotonicExpiry(TestContext t)
+    {
+        return RunAsync(t, async () =>
+        {
+            var clock = new FakeClock();
+            await using var queue = new OutboxQueue(
+                t.TempDir, FastOptions(ttl: TimeSpan.FromHours(1)), clock);
+
+            queue.Enqueue("journal", "r1");
+            t.Equal(1L, queue.Stats().Pending, "the first record is pending");
+
+            // 墙钟往前跳 10 小时（模拟 NTP 校时），单调时钟不动。
+            // 再查状态：若 TTL 用墙钟，r1 已被判成过期。
+            clock.Advance(TimeSpan.FromHours(10), TimeSpan.Zero);
+
+            t.Equal(1L, queue.Stats().Pending,
+                "a forward wall-clock jump must not expire records that are still fresh on the monotonic clock");
+            t.Equal(0L, queue.Stats().DroppedTotal,
+                "the wall-clock jump causes no expiry drops");
+
+            // 这次只拨单调时钟 2 小时（超过 1 小时 TTL），再入队。
+            // 入队会触发队头 TTL 检查——这次 r1 的单调年龄 = 2h > 1h，应被丢弃。
+            clock.Advance(TimeSpan.Zero, TimeSpan.FromHours(2));
+            queue.Enqueue("journal", "r2");
+
+            t.Equal(1L, queue.Stats().Pending,
+                "the record expires when the monotonic clock says so, not the wall clock");
+            t.Equal(1L, queue.Stats().DroppedTotal,
+                "monotonic-clock expiry is counted as a drop");
+
+            // 再让单调时钟走 2 小时（超过 1h TTL），r2 也过期；再入队 r3 触发检查。
+            clock.Advance(TimeSpan.Zero, TimeSpan.FromHours(2));
+            queue.Enqueue("journal", "r3");
+
+            t.Equal(1L, queue.Stats().Pending,
+                "each record expires only when its own monotonic age exceeds TTL");
+            t.Equal(2L, queue.Stats().DroppedTotal,
+                "every monotonic expiry is counted");
+
+            // 被过期丢掉的是最旧的那条（r1），而非后来入队的。
+            var sink = new RecordingSink("journal");
+            queue.RegisterSink(sink);
+            await queue.FlushAsync(t.Ct);
+
+            var delivered = sink.Delivered();
+            t.Equal(1, delivered.Length, "only the newest record survives");
+            t.Equal("r3", delivered[0], "r1 and r2 (expired by monotonic clock) are the ones dropped");
         });
     }
 
