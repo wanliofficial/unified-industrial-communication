@@ -12,8 +12,25 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**469 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 Outbox TTL 用单调时钟而非墙钟此前零断言，并附带修复生产代码 `CreatedAt` 必须走注入的 TimeProvider**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 Outbox TTL：`architecture.md` 承诺「TTL 用单调时钟度量在盘上放了多久，不用墙钟：一次校时往前跳不会把积压判成过期」，但
+当前测试基线：**470 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住串口帧间隔计时的「超时后重新计时」此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补串口帧间隔重新计时：`protocol-status.md` 承诺帧间静默
+「超时后同样重新计时，避免迟到响应撞进下一次事务」。`serial/rtu_waits_between_frames` 只在**成功路径**
+量过两次请求间隔；超时路径同样重新计时这条没有断言——RTU/ASCII 两条 `RoundTripAsync` 的 `finally`
+都调 `MarkFrameEnd`，但「超时→重发」时是否真的重置了计时起点，端到端没人钉过。
+曾尝试在真实伪终端上复现（从站第一次沉默触发超时、第二次正常回复，量两次请求间隔），
+但 3.5 字符时间在 300 bps 下约 128 ms 的信号被内核伪终端的调度噪声（约 50-100 ms）淹没，
+退化与否的两次请求间隔分不开（退化 gap 实测 85-200 ms、正常约 200 ms，区间重叠），
+且从站回复延迟在 20 ms 读超时下又会引入新的不稳定——这条端到端路径**无法稳定断言**。
+改为直接钉底层状态机 `serial/bus_rearms_frame_gap_on_mark`：`SerialBus.MarkFrameEnd` 之后
+`WaitFrameGapAsync` 必须等满静默，连续两次 `MarkFrameEnd` 之间各自从新时刻重新计时
+（RTU/ASCII 的 `finally` 调用在源码可见，超时路径自然覆盖）。
+非空验证：把 `MarkFrameEnd` 退化成「只第一次设值」（模拟超时路径不重新计时）→ FAIL
+`a second mark re-arms the gap from now (took 0 ms, gap 120 ms)`（第二次 `WaitFrameGapAsync`
+在旧时刻上看到 elapsed 已超 gap，直接返回不等待）。10 条 serial 用例连续 3 次全部通过
+（4.9 s，新用例 241-242 ms）。文档同步：`testing.md` serial 组 9→10 并追加该条。
+
+上一轮（469 条、新增 1 条、钉住 Outbox TTL 用单调时钟而非墙钟此前零断言，并附带修复生产代码 `CreatedAt` 必须走注入的 TimeProvider）补。
+Outbox TTL：`architecture.md` 承诺「TTL 用单调时钟度量在盘上放了多久，不用墙钟：一次校时往前跳不会把积压判成过期」，但
 `outbox/drops_expired_records` 用真实 `Task.Delay` 等过期——实现把 TTL 改成墙钟算年龄那条照样通过。
 新开 `outbox/ttl_ignores_wall_clock_jump_but_drops_on_monotonic_expiry`：`FakeClock` 先把墙钟前跳 10 小时单调不动，
 断言积压安然无恙；之后只拨单调时钟到过期才丢。非空验证：把 TTL 检查改成 `DateTimeOffset.UtcNow - CreatedAt` → FAIL
@@ -21,7 +38,8 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 `DateTimeOffset.UtcNow` → `_time.GetUtcNow()`（CreatedAt 走注入 TimeProvider，与 `_enqueuedAt` 同源）。
 14 条 outbox 用例连续 3 次全部通过（0.6-0.9 s，新用例 8-14 ms）。文档同步：`testing.md` outbox 组 13→14 并追加该条。
 
-上一轮（468 条、新增 1 条、钉住引擎调度「到期的多桶合并成一次读取」此前零断言）补。本轮补引擎分桶合并：`architecture.md` 与 `DeviceActor` 注释都承诺
+上一轮（468 条、新增 1 条、钉住引擎调度「到期的多桶合并成一次读取」此前零断言）补。
+引擎分桶合并：`architecture.md` 与 `DeviceActor` 注释都承诺
 「同一轮里到期的桶合并成一次读取，分两次调用只会多一轮往返」，但
 `engine/point_interval_overrides_device_period` 数的是**每个点位**被读几次——合并坏成「每桶各发一次」时，
 每个点位仍各读一次，那条照样通过。新开 `engine/due_buckets_merge_into_one_read`：抓启动后**第一轮**

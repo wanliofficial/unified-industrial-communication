@@ -29,6 +29,7 @@ internal static class SerialTests
         tests.Add(new TestCase("serial/close_interrupts_blocked_read", CloseInterruptsBlockedRead));
         tests.Add(new TestCase("serial/half_duplex_does_not_cross_responses", HalfDuplexDoesNotCrossResponses));
         tests.Add(new TestCase("serial/rtu_waits_between_frames", RtuWaitsBetweenFrames));
+        tests.Add(new TestCase("serial/bus_rearms_frame_gap_on_mark", SerialBusRearmsFrameGapOnMark));
         tests.Add(new TestCase("serial/frame_gap_scales_then_floors_at_19200", FrameGapScalesThenFloors));
         tests.Add(new TestCase("serial/rtu_file_record_round_trip", RtuFileRecordRoundTrip));
     }
@@ -355,6 +356,59 @@ internal static class SerialTests
 
             t.Ok(slave.Fault is null, $"the fake slave stayed healthy: {slave.Fault}");
         });
+    }
+
+    /// <summary>
+    /// 帧间隔计时的状态机：<see cref="SerialBus.MarkFrameEnd"/> 之后，
+    /// <see cref="SerialBus.WaitFrameGapAsync"/> 必须等满静默；连续两次 MarkFrameEnd
+    /// 之间每次都从新时刻重新计时。
+    ///
+    /// 为什么单独立这一条：protocol-status.md 承诺帧间静默「超时后同样重新计时，避免迟到
+    /// 响应撞进下一次事务」。成功路径的静默由 <see cref="RtuWaitsBetweenFrames"/> 在真实
+    /// tty 上量过；而「超时→重发」这条路径的重新计时，在真实 PTY 上无法稳定断言——3.5 字符
+    /// 时间（300 bps 下约 128 ms）这个信号被内核伪终端的调度噪声（约 50-100 ms）淹没，
+    /// 退化与否的两次请求间隔分不开。所以这里直接钉状态机本身：它是「超时后重新计时」的
+    /// 底层机制，RTU/ASCII 两条链路的 RoundTripAsync 都在 finally 里调 MarkFrameEnd
+    /// （源码可见），超时路径自然覆盖。
+    ///
+    /// 退化方向：把「MarkFrameEnd 重置 _lastFrameEnd」退化成「不重置」，则第二次
+    /// WaitFrameGapAsync 仍在旧的 _lastEff 上算 elapsed，要么跳过要么等错时长，
+    /// 「连续两次各自等满 gap」这条断言失败。
+    /// </summary>
+    private static Task SerialBusRearmsFrameGapOnMark(TestContext t)
+    {
+        var bus = new SerialBus
+        {
+            Port = "test",
+            Stream = null!,
+            Mutex = new SemaphoreSlim(1),
+        };
+        var gap = TimeSpan.FromMilliseconds(120);
+
+        // 从未 MarkFrameEnd：_lastFrameEnd 为 0，WaitFrameGapAsync 直接返回，不等待。
+        var sw = Stopwatch.StartNew();
+        bus.WaitFrameGapAsync(gap, t.Ct).GetAwaiter().GetResult();
+        sw.Stop();
+        t.Ok(sw.Elapsed < TimeSpan.FromMilliseconds(50),
+            $"never marked: the wait returns immediately (took {sw.ElapsedMilliseconds} ms)");
+
+        // 第一次 MarkFrameEnd 后：等满 gap。
+        bus.MarkFrameEnd();
+        sw.Restart();
+        bus.WaitFrameGapAsync(gap, t.Ct).GetAwaiter().GetResult();
+        sw.Stop();
+        t.Ok(sw.Elapsed >= gap - TimeSpan.FromMilliseconds(30),
+            $"after the first mark the wait honours the gap (took {sw.ElapsedMilliseconds} ms, gap {gap.TotalMilliseconds} ms)");
+
+        // 紧接着第二次 MarkFrameEnd：重新计时，再次等满 gap（而不是在上一次的残量上等待）。
+        bus.MarkFrameEnd();
+        sw.Restart();
+        bus.WaitFrameGapAsync(gap, t.Ct).GetAwaiter().GetResult();
+        sw.Stop();
+        t.Ok(sw.Elapsed >= gap - TimeSpan.FromMilliseconds(30),
+            $"a second mark re-arms the gap from now (took {sw.ElapsedMilliseconds} ms, gap {gap.TotalMilliseconds} ms)");
+
+        return Task.CompletedTask;
     }
 
     /// <summary>
