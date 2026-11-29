@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"uic/internal/release"
+	isecret "uic/internal/secret"
 )
 
 // releaseCmd 是「发布通道签名/验签」的入口，含两个子命令：
@@ -139,6 +140,11 @@ func releaseSignCmd(args []string) {
 	if len(privBytes) == ed25519.PrivateKeySize {
 		pubHex = hex.EncodeToString(ed25519.PrivateKey(privBytes).Public().(ed25519.PublicKey))
 	}
+	// 私钥已用完（签名 + 推导公钥都已结束）：立即清零解码后的明文私钥字节。
+	// 命令行传入的 *privkey 是 string、不可原地清零（语言层固有限制），但这份
+	// 由 hex 解码出的 []byte 私钥用后必须清零，否则会在进程剩余生命周期里以
+	// 明文驻留（等保剩余信息保护：敏感信息用后清除）。
+	isecret.Wipe(privBytes)
 
 	if *asJSON {
 		out := struct {

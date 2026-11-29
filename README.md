@@ -1557,6 +1557,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/slave/modbus` | Modbus TCP 从站（把点位映射给外部主站，写穿透到南向） |
 | `internal/planner` | 点位 → 批量读请求 |
 | `internal/scheduler` | tick / actor / 信号量 / 退避 / 熔断 / 代次隔离 |
+| `internal/secret` | 敏感密钥 `[]byte` 用后清零原语（`Wipe`，接 KEK 与 release 私钥；best-effort，见 domain-model §11.4） |
 | `internal/pipeline` | 缩放 / 质量 / 死区 |
 | `internal/cache` | 当前值唯一事实源 + 变更订阅 |
 | `internal/outbox` | 持久上报队列（分区 / WAL / 确认位点 / 三重上限） |

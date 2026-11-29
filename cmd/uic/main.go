@@ -77,6 +77,7 @@ import (
 	"uic/internal/model"
 	"uic/internal/opcuaserver"
 	uicruntime "uic/internal/runtime"
+	isecret "uic/internal/secret"
 	adssim "uic/internal/sim/ads"
 	bacnetsim "uic/internal/sim/bacnet"
 	bacnetmstpsim "uic/internal/sim/bacnetmstp"
@@ -150,6 +151,10 @@ func injectConfigKEK(mgr *config.Manager) {
 		return // 都没配，明文落盘（向后兼容）
 	}
 	mgr.SetKEK(kek)
+	// SetKEK 已把密钥拷进 Manager 自持的副本，本地的 kek（环境变量解出的 base64
+	// 字节，或 token 派生的 SHA-256 结果）用完后立即清零：这份临时缓冲不该在
+	// 进程剩余生命周期里继续以明文驻留（等保剩余信息保护：敏感信息用后清除）。
+	isecret.Wipe(kek)
 }
 
 func main() {
