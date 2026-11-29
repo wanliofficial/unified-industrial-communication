@@ -4,6 +4,9 @@
 
 设计重心不在「能连多少种设备」，而在**可治理**：断网不丢数据、配置改坏能退回、设备坏了能看出为什么坏、一个二进制能拷到 ARM 盒子上跑。
 
+版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，变更日志见 `CHANGELOG.md`
+（格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)）。
+
 ## 快速开始
 
 ```bash
