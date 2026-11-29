@@ -143,10 +143,15 @@ func (c *conn) Write(_ context.Context, reqs []driver.WriteRequest) ([]driver.Wr
 		}
 	}
 	out := make([]driver.WriteResult, 0, len(reqs))
+	// 必须在锁内写 map：written 被 sample()（读路径）在锁下读取，两个并发
+	// Write 也会同时写它。漏锁既是数据竞争（go test -race 直接报），也可能
+	// 在并发写 map 时触发 fatal error: concurrent map writes。
+	c.mu.Lock()
 	for _, r := range reqs {
 		c.written[r.PointID] = r.Value
 		out = append(out, driver.WriteResult{PointID: r.PointID, OK: true, Quality: model.QualityGood})
 	}
+	c.mu.Unlock()
 	return out, nil
 }
 
