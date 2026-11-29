@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"uic/internal/rbac"
 )
@@ -46,15 +47,17 @@ var Anonymous = Principal{User: "anonymous", Role: rbac.RoleAdmin, Anonymous: tr
 // Token 与 Sha256 二选一：给出 Sha256 时表示「配置文件里只有哈希」，此时
 // 明文 Token 不存在于任何地方（除了部署时的那次输出）。
 type User struct {
-	Name   string
-	Role   rbac.Role
-	Token  string
-	Sha256 string
+	Name          string
+	Role          rbac.Role
+	Token         string
+	Sha256        string
+	TokenIssuedAt time.Time `json:"-"` // R-4: token 创建时间；零值=未知（永不过期）
 }
 
 type entry struct {
 	principal Principal
 	sum       [32]byte
+	issuedAt  time.Time // R-4: token 创建时间
 }
 
 // Reloadable 是一份可以在运行期整体替换的凭据表。
@@ -164,6 +167,7 @@ func NewStore(users []User, legacyToken string) (*Store, error) {
 		s.entries = append(s.entries, entry{
 			principal: Principal{User: name, Role: u.Role},
 			sum:       sum,
+			issuedAt:  u.TokenIssuedAt,
 		})
 		return nil
 	}
@@ -212,6 +216,19 @@ func (s *Store) Users() []Principal {
 		out[i] = e.principal
 	}
 	return out
+}
+
+// TokenIssuedAt 返回给定 Token 哈希的创建时间。未设置时返回零值。
+func (s *Store) TokenIssuedAt(sum [32]byte) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	for i := range s.entries {
+		if s.entries[i].sum == sum && !s.entries[i].issuedAt.IsZero() {
+			return s.entries[i].issuedAt, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // Authenticate 校验 Token 并返回身份。

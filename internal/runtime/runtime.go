@@ -424,6 +424,7 @@ func New(opt Options) (*Runtime, error) {
 			GlobalFailureWindow:   parseDur(f.Server.Auth.GlobalFailureWindow, def.GlobalFailureWindow),
 			GlobalLockoutDuration: parseDur(f.Server.Auth.GlobalLockoutDuration, def.GlobalLockoutDuration),
 			IdleTimeout:           parseDur(f.Server.Auth.IdleTimeout, def.IdleTimeout),
+			TokenMaxAge:           parseDur(f.Server.Auth.TokenMaxAge, def.TokenMaxAge),
 		}
 	}
 	var trustedProxies []string

@@ -1809,3 +1809,78 @@ func TestPolicyTrustedProxyXFF(t *testing.T) {
 		t.Fatalf("untrusted proxy: want 401, got %d", rec4.Code)
 	}
 }
+
+// R-4 口令到期集成测试。使用 /api/v1/health（需 auth.read）验证过期语义。
+
+// TestTokenMaxAge_ExpiredHTTP 守护：token 超期后认证被拒绝（401）。
+func TestTokenMaxAge_ExpiredHTTP(t *testing.T) {
+	token := "token-for-maxage-expired-1234"
+	issuedAt := time.Now().Add(-time.Hour)
+	users := []auth.User{{Name: "t", Role: rbac.RoleAdmin, Token: token, TokenIssuedAt: issuedAt}}
+	store, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := &auth.AuthPolicy{TokenMaxAge: 30 * time.Minute}
+	s, _ := newPolicyServer(t, "", cfg)
+	// 替换凭据表（带创建时间）。
+	s.opt.Auth.(*auth.Reloadable).Set(store)
+	rec := doGet(t, s, token, "192.0.2.1:1234")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired token: want 401, got %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestTokenMaxAge_ValidWithinWindowHTTP 守护：token 在有效期内认证通过（200）。
+func TestTokenMaxAge_ValidWithinWindowHTTP(t *testing.T) {
+	token := "token-for-maxage-valid-1234"
+	issuedAt := time.Now().Add(-5 * time.Minute)
+	users := []auth.User{{Name: "t", Role: rbac.RoleAdmin, Token: token, TokenIssuedAt: issuedAt}}
+	store, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := &auth.AuthPolicy{TokenMaxAge: 30 * time.Minute}
+	s, _ := newPolicyServer(t, "", cfg)
+	s.opt.Auth.(*auth.Reloadable).Set(store)
+	rec := doGet(t, s, token, "192.0.2.1:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid token: want 200, got %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestTokenMaxAge_LegacyTokenNeverExpiresHTTP 守护：未配 issuedAt 的 legacy token 永不过期。
+func TestTokenMaxAge_LegacyTokenNeverExpiresHTTP(t *testing.T) {
+	token := "legacy-no-issuedat-123456"
+	users := []auth.User{{Name: "api", Role: rbac.RoleAdmin, Token: token}}
+	store, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := &auth.AuthPolicy{TokenMaxAge: time.Minute}
+	s, _ := newPolicyServer(t, "", cfg)
+	s.opt.Auth.(*auth.Reloadable).Set(store)
+	rec := doGet(t, s, token, "192.0.2.1:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy token: want 200, got %d", rec.Code)
+	}
+}
+
+// TestTokenMaxAge_ZeroMaxAgeNoCheckHTTP 守护：tokenMaxAge 未配置时不做过期检查。
+func TestTokenMaxAge_ZeroMaxAgeNoCheckHTTP(t *testing.T) {
+	token := "token-zero-maxage-1234"
+	issuedAt := time.Now().Add(-time.Hour)
+	users := []auth.User{{Name: "t", Role: rbac.RoleAdmin, Token: token, TokenIssuedAt: issuedAt}}
+	store, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// TokenMaxAge 为零：不启用过期检查。
+	cfg := &auth.AuthPolicy{TokenMaxAge: 0}
+	s, _ := newPolicyServer(t, "", cfg)
+	s.opt.Auth.(*auth.Reloadable).Set(store)
+	rec := doGet(t, s, token, "192.0.2.1:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("maxAge=0: want 200, got %d", rec.Code)
+	}
+}

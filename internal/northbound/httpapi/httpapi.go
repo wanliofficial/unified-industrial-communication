@@ -61,6 +61,8 @@ type Credentials interface {
 	Authenticate(token string) (auth.Principal, bool)
 	Open() bool
 	Users() []auth.Principal
+	// Store 返回底层凭据表，R-4 用它查 Token 创建时间。Reloadable 已有此方法。
+	Store() *auth.Store
 }
 
 // Auditor 是 HTTP 层的审计出口。runtime 实现它；测试可以用假实现。
@@ -683,6 +685,10 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 	// 的存储方式一致——内存里留哈希不留 Token 原文。
 	if s.opt.Policy != nil {
 		sum := sha256.Sum256([]byte(token))
+		// R-4：口令到期检查。未配置 maxAge 或 Token 无创建时间时不强制过期。
+		if !s.opt.Policy.TokenFresh(s.opt.Auth.Store(), sum) {
+			return Actor{}, false
+		}
 		if !s.opt.Policy.SessionAlive(sum) {
 			return Actor{}, false
 		}

@@ -79,8 +79,17 @@ func (r *Runtime) buildAuth(f *config.File) error {
 			// 配置层已校验；走到这里说明有校验没覆盖到的路径。
 			return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_user", "%v", err)
 		}
+		issuedAt := time.Time{}
+		if u.TokenIssuedAt != "" {
+			t, err := time.Parse(time.RFC3339, u.TokenIssuedAt)
+			if err != nil {
+				return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_user",
+					"user %q: tokenIssuedAt must be RFC3339: %v", u.Name, err)
+			}
+			issuedAt = t
+		}
 		users = append(users, auth.User{
-			Name: u.Name, Role: role, Token: u.Token, Sha256: u.TokenSha256,
+			Name: u.Name, Role: role, Token: u.Token, Sha256: u.TokenSha256, TokenIssuedAt: issuedAt,
 		})
 	}
 	store, err := auth.NewStore(users, firstNonEmpty(r.opt.Token, f.Server.Token))

@@ -28,7 +28,7 @@
 | a) 对登录用户进行身份标识和鉴别，标识唯一，鉴别有难度 | ✓ | `internal/auth/auth.go` `Store.Authenticate`；`internal/auth/token.go` | Token 明文不落盘：配置可只存 `tokenSha256`（不可逆），比对时先对入参做 SHA-256 再比（`auth.go:225`）。多用户各自唯一标识（用户名进 `Principal`，用于审计）。「有难度」靠 Token 自身熵（≥16 字符、禁弱口令表，见下）。 |
 | b) 登录失败处理：失败次数限制、结束会话、超时自动退出 | ✓ | `internal/auth/policy.go` `Policy`；`internal/northbound/httpapi/httpapi.go` `guard`/`authenticate`/`authorized`；`internal/config` `AuthPolicy` | 三条等保子项全部落地（已修复 R-3）：**失败次数限制 + 锁定**——`Policy.RecordFailure` 维护 per-IP 失败计数，达 `maxAuthFailures`（默认 5）即锁定 `lockoutDuration`（默认 15 分钟），锁定期间 `Policy.Allow` 返回 429；**防分布式绕过**——另有全局熔断 `globalMaxFailures`（默认 20）/`globalFailureWindow`（默认 5 分钟），窗口内累计失败触发全站拒绝 `globalLockoutDuration`；**超时自动退出**——`Policy.SessionAlive` 按 Token 的 sha256 记录最后成功时间，闲置超 `idleTimeout`（默认 30 分钟）即拒绝并要求轮换。**可信代理白名单**：`trustedProxies` 控制 XFF 提取真实 IP（反代部署必配，否则按反代 IP 计数致全体被锁）。全部阈值/时长经 `server.auth` 配置，零值回退等保基线默认。 |
 | c) 远程管理防鉴别信息被窃听 | ✓ | `cmd/uic/main.go:393` `ListenAndServeTLS`；`internal/model` `Server.TLS`；`internal/tlscert` | 配齐 `server.tls`（enabled + certFile + keyFile）即强制 TLS，传输加密防窃听；或 `auto:true` 启动时生成自签证书（免证书分发、开箱即用，不提供来源可信）。**fail-closed**（已修复 R-1）：`enabled` 却既无证书文件也无 `auto` 时，配置期（`config.validateServerTLS`）直接拒绝，**不再静默回退明文 HTTP**。 |
-| d) 口令复杂度与定期更换 | ◐ | `internal/auth/auth.go` `ValidateToken` | 已有：≥16 字符、≤512、禁空白、禁已知弱口令占位符（`weakTokens`）。**缺**：「定期更换」无强制机制（配置项可手工换，无到期强制）。 |
+| d) 口令复杂度与定期更换 | ✓ | `internal/auth/auth.go` `ValidateToken`；`internal/auth/policy.go` `TokenFresh`；`config.AuthPolicy.TokenMaxAge` | 已有：≥16 字符、≤512、禁空白、禁已知弱口令占位符（`weakTokens`）。**定期更换已落地（修复 R-4）**：配 `server.users[].tokenIssuedAt`（RFC3339 创建时间）+ `server.auth.tokenMaxAge`（如 "720h"）后，`Policy.TokenFresh` 在 `authenticate` 里检查 `now - issuedAt < tokenMaxAge`，超期 Token 拒绝（401，与错误 Token 同响应不泄露「过期」线索）。未配 `tokenIssuedAt`（存量/legacy Token）或 `tokenMaxAge` 为零时**不强制过期**（向后兼容）。配置层校验 `tokenIssuedAt` 必须是 RFC3339，否则配置期拒绝。 |
 
 ### 1.2 访问控制（控制点 8.1.4）
 
@@ -102,7 +102,7 @@
 | **R-1** ✅已修复 | ~~TLS 开启但缺证书时静默回退明文 HTTP~~：已改为 fail-closed——`enabled` 无证书文件且无 `auto` 时配置期（`config.validateServerTLS`）直接拒绝，不再静默降级；同时实现 `server.tls.auto` 自动生成自签证书（`internal/tlscert`，纯标准库），免证书分发即可拿到传输加密 | 安全通信 / 数据保密性 (传输) | ~~高~~ 已消除 | 已落地并测试守护（`tlscert.TestGenerateProducesUsableCert` 证书可用、config `TestValidateServerTLS` 三合法两非法形态）。自签不提供来源可信，生产仍建议 CA 证书。 |
 | **R-2** ✅已修复 | ~~配置内链路凭据明文存储~~：已改为信封加密——`internal/config/envelope`（AES-256-GCM）+ `config.encryptChannelSecrets`/`decryptChannelSecrets`，写盘加密、读盘解密，KEK 来自 `UIC_CONFIG_KEK` 环境变量或派生自 `server.token`；未注入 KEK 时明文落盘（向后兼容），KEK 不匹配/篡改时 fail-closed | 数据保密性 (存储) / 剩余信息保护 | ~~中~~ 已消除 | 已落地并测试守护（`envelope.TestRoundTrip`/`TestTamperDetection`/`TestWrongKEK`、`config.TestConfigEnvelopeEncryption` 端到端）。3 个变异体验证。自签证书不提供来源可信，生产仍建议专用 KEK（环境变量）+ 定期轮换。 |
 | **R-3** ✅已修复 | ~~无登录失败锁定 / 无会话超时退出~~：已落地 `internal/auth/policy.go`——per-IP 失败锁定（`maxAuthFailures` 默认 5 次/`lockoutDuration` 默认 15 分钟）+ 全局熔断防分布式绕过（`globalMaxFailures` 默认 20/`globalFailureWindow` 默认 5 分钟）+ 会话闲置超时（`idleTimeout` 默认 30 分钟，`SessionAlive` 按 Token sha256 记最后成功时间）+ 可信代理白名单（XFF 防误锁）。全部经 `server.auth` 配置，零值回退等保基线。同时修复 `ServeHTTP.authorized` 单凭据前置认证与 `guard` 双重认证割裂（错 token 在入口即被拦、policy 收不到失败事件）的设计缺陷 | 身份鉴别 b) / 入侵防范 c) | ~~中~~ 已消除 | 已落地并测试守护（`auth` 14 单测 + `httpapi` 4 集成测试：IP 锁定、全局熔断、会话超时、可信代理 XFF）。3 个变异体验证（RecordFailure 不计数、SessionAlive 超时放行、Allow 锁定失效，均先编译通过再变红）。 |
-| **R-4** | **无口令到期强制更换** | 身份鉴别 d) | 低 | 配置项可手工轮换；建议纳入运维制度。 |
+| **R-4** ✅已修复 | ~~无口令到期强制更换~~：已落地 `server.users[].tokenIssuedAt` + `server.auth.tokenMaxAge`——`Policy.TokenFresh` 在 `authenticate` 检查 `now - issuedAt < maxAge`，超期拒绝（401）；未配 `tokenIssuedAt`（存量/legacy）或 `maxAge` 为零时**不强制过期**（向后兼容）；配置层校验 RFC3339 | 身份鉴别 d) | ~~中~~ 已消除 | 已落地并测试守护（`auth` 8 过期单测 + `httpapi` 4 集成测试：超期拒绝、有效期内通过、legacy 永不过期、maxAge=0 不检查）。3 个变异体验证（TokenFresh 恒真、toConfig 不传 maxAge、TokenIssuedAt 恒 false，均先编译通过再变红、还原复绿）。 |
 | **R-5** | **依赖与工具链漏洞面按构造为零，但工具链自身仅 1 条已知 advisory**（ADR-0004：GO-2026-6859，1.26.11 修复） | 安全审计 / 入侵防范 | 低：advisory 在固定 1.26.10 上「已知但接受」，bump 受 GOSUMDB=off 阻断 | 维持 ADR-0004 决策；升 1.26.11 需同时启用 sumdb 或 vendor 工具链。 |
 
 > **为什么不在本表把这些标成 ✓**：本仓的安全设计有一条自我纪律（见 `06-nfr.md` §8 安全红线与驱动能力「能力位=实际行为」原则）——**不确定时不虚标**。等保对照表的每一条都是采购/测评要采信的证据，虚标一条就会让整张表的合规性崩塌。因此缺口一律如实登记在 §2，并给出可执行的处置建议。
@@ -126,7 +126,7 @@
 本表的每一条「✓ / ◐」都对应**可运行、可复核**的代码与测试：
 
 - 身份鉴别：`internal/auth` `auth_test.go`（Open 模式、sha256-only 凭据不接受明文、用户枚举不泄露 Token、弱口令拒绝）+ `policy_test.go`（per-IP 锁定与解锁、全局熔断与窗口重置、会话闲置超时、可信代理 XFF 提取、默认阈值）+ `internal/northbound/httpapi/httpapi_test.go` 集成测试（IP 锁定、全局熔断、会话超时、可信代理 XFF 端到端）。
-- 认证策略配置：`internal/config`（`AuthPolicy` 字符串时长 ↔ `auth.AuthPolicy` 时长转换，见 `runtime.go` `buildAuth` 后的转换闭包）。
+- 认证策略配置：`internal/config`（`AuthPolicy` 字符串时长 ↔ `auth.AuthPolicy` 时长转换、`User.TokenIssuedAt` RFC3339 解析，见 `runtime.go` `buildAuth`）。
 - 访问控制：`internal/rbac/rbac_test.go`（未知角色拒绝、危险命令归 `command.danger`）。
 - 安全审计：`internal/audit/audit_test.go`（哈希链成立、篡改被抓、删除被抓、重启续链、0o600 权限、淘汰后可校验）。
 - 数据完整性：配置 `VersionOf` 快照哈希、升级包逐文件 SHA-256（`upgrade_test.go`、`cmd/uic/pkg_test.go` `TestUpgradeTamperedRejected`）。

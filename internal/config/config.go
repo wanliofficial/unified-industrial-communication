@@ -67,10 +67,11 @@ type Server struct {
 // 两者都支持而不是只留哈希，是因为现场最常见的事故是「Token 只在部署时
 // 出现过一次，然后丢了」。`uic token` 一次生成两者，写哪份由部署方决定。
 type User struct {
-	Name        string `json:"name"`
-	Role        string `json:"role"`
-	Token       string `json:"token,omitempty"`
-	TokenSha256 string `json:"tokenSha256,omitempty"`
+	Name          string `json:"name"`
+	Role          string `json:"role"`
+	Token         string `json:"token,omitempty"`
+	TokenSha256   string `json:"tokenSha256,omitempty"`
+	TokenIssuedAt string `json:"tokenIssuedAt,omitempty"`
 }
 
 // AuthPolicy 是北向认证策略的配置（R-3 等保身份鉴别 b：登录失败限制、
@@ -97,6 +98,7 @@ type AuthPolicy struct {
 	GlobalLockoutDuration string `json:"globalLockoutDuration,omitempty"`
 	// IdleTimeout 是会话闲置超时，如 "30m"。默认 30 分钟。
 	IdleTimeout string `json:"idleTimeout,omitempty"`
+	TokenMaxAge string `json:"tokenMaxAge,omitempty"`
 }
 
 // TLS 是 API 的 TLS 配置。默认关闭；生产要求开启。

@@ -96,6 +96,7 @@ var zhCatalog = map[string]string{
 	"unknown state %q (want normal|pending|active|acked|cleared)":           "未知的状态 %q（应为 normal|pending|active|acked|cleared）",
 	"unexpected apply result type %T":                                       "配置应用返回了非预期的结果类型 %T",
 	"unexpected rollback result type %T":                                    "回滚返回了非预期的结果类型 %T",
+	"user %q: tokenIssuedAt must be RFC3339: %v":                            "用户 %q: tokenIssuedAt 必须是 RFC3339 时间: %v",
 	"version is required":                                                   "version 不能为空",
 	"writes must not be empty":                                              "写入列表不能为空",
 }

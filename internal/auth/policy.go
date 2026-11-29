@@ -39,6 +39,7 @@ type AuthPolicy struct {
 	GlobalFailureWindow   time.Duration `json:"globalFailureWindow,omitempty"`   // 全局计数窗口，默认 5 分钟
 	GlobalLockoutDuration time.Duration `json:"globalLockoutDuration,omitempty"` // 全局熔断时长，默认 15 分钟
 	IdleTimeout           time.Duration `json:"idleTimeout,omitempty"`           // 会话闲置超时，默认 30 分钟
+	TokenMaxAge           time.Duration `json:"tokenMaxAge,omitempty"`           // Token 最大有效期，默认 0=不过期
 }
 
 // PolicyConfig 是内部化后的默认值视图（已把零值替换为默认）。
@@ -49,6 +50,7 @@ type policyConfig struct {
 	globalFailureWindow   time.Duration
 	globalLockoutDuration time.Duration
 	idleTimeout           time.Duration
+	tokenMaxAge           time.Duration
 }
 
 func (p *AuthPolicy) toConfig() policyConfig {
@@ -59,6 +61,7 @@ func (p *AuthPolicy) toConfig() policyConfig {
 		globalFailureWindow:   5 * time.Minute,
 		globalLockoutDuration: 15 * time.Minute,
 		idleTimeout:           30 * time.Minute,
+		tokenMaxAge:           0,
 	}
 	if p == nil {
 		return c
@@ -81,6 +84,9 @@ func (p *AuthPolicy) toConfig() policyConfig {
 	if p.IdleTimeout > 0 {
 		c.idleTimeout = p.IdleTimeout
 	}
+	if p.TokenMaxAge > 0 {
+		c.tokenMaxAge = p.TokenMaxAge
+	}
 	return c
 }
 
@@ -92,6 +98,7 @@ var DefaultPolicy = AuthPolicy{
 	GlobalFailureWindow:   5 * time.Minute,
 	GlobalLockoutDuration: 15 * time.Minute,
 	IdleTimeout:           30 * time.Minute,
+	TokenMaxAge:           0,
 }
 
 // ErrIPLocked 是 per-IP 锁定的哨兵错误。
@@ -303,6 +310,19 @@ func (p *Policy) SessionAlive(tokenSum [32]byte) bool {
 	// 首次使用：接受并登记。
 	p.sessions[tokenSum] = now
 	return true
+}
+
+// TokenFresh 检查 Token 是否未超过最大有效期。maxAge <= 0 或 Token 无创建
+// 时间时返回 true（不强制过期）。创建时间超过 maxAge 时返回 false。
+func (p *Policy) TokenFresh(store *Store, sum [32]byte) bool {
+	if p.cfg.tokenMaxAge <= 0 {
+		return true
+	}
+	t, ok := store.TokenIssuedAt(sum)
+	if !ok {
+		return true
+	}
+	return p.now().Sub(t) < p.cfg.tokenMaxAge
 }
 
 // DumpState 返回内部状态的快照（仅测试/诊断用，不保证线程安全）。
