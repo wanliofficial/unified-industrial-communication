@@ -12,8 +12,18 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**467 条**（带 `--opcua` 全量；本轮**新增 3 条**用例（新开 `sse/*` 组）、**钉住 SSE 扇出队列的背压语义此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 SSE 背压：`SseHub` 的注释承诺「每个连接一个有界队列、慢了就丢最旧、
+当前测试基线：**468 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住引擎调度「到期的多桶合并成一次读取」此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补引擎分桶合并：`architecture.md` 与 `DeviceActor` 注释都承诺
+「同一轮里到期的桶合并成一次读取，分两次调用只会多一轮往返」，但
+`engine/point_interval_overrides_device_period` 数的是**每个点位**被读几次——合并坏成「每桶各发一次」时，
+每个点位仍各读一次，那条照样通过。新开 `engine/due_buckets_merge_into_one_read`：抓启动后**第一轮**
+（所有桶共用启动相位、首轮两个桶同时到期），让驱动首轮读到达即交出「本轮读到的点位集合」并阻塞，
+断言**同一次** `ReadAsync` 同时带了 fast 与 slow。非空验证：把合并逻辑改成逐桶各发一次读 → FAIL
+`the merged first round carries the slow point in the SAME call`（0.2 s，非超时）。恢复后 22 条 engine 用例
+连续 3 次全部通过（4.1-4.7 s，新用例 29-117 ms）。文档同步：`testing.md` engine 组 21→22 并追加该条；
+`architecture.md` 已有该承诺，无需新增。
+
+上一轮（467 条、新增 3 条、钉住 SSE 扇出队列的背压语义此前零断言）补。`SseHub` 的注释承诺「每个连接一个有界队列、慢了就丢最旧、
 绝不因为一个慢客户端把采集主链路堵住」，但既有 SSE 用例走的都是 REST 端到端路径、客户端一直在读，
 队列永远填不满，**丢最旧那条分支从未被执行过**。直接驱动真实 `SseHub` 写三条（触发队列满要上千条事件，
 走真实采样得等上百秒；这里断言的正是 hub 自身的入队语义）：`sse/queue_drops_oldest_when_full`（容量 1000、
@@ -28,7 +38,7 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 `northbound-api.md` 的 SSE 一节（含「被丢掉的事件不补发、要历史请查 journal」）。
 文档同步：`testing.md` 新增 `sse/* | 3` 一行；requirements-traceability.md 基线 464→467。
 
-上一轮（464 条、新增 1 条、钉住 SSE 空闲心跳真实发送此前零断言）补。本轮补 SSE 空闲心跳：`northbound-api.md` 事件表列 `heartbeat`
+上一轮（464 条、新增 1 条、钉住 SSE 空闲心跳真实发送此前零断言）补。`northbound-api.md` 事件表列 `heartbeat`
 事件「空闲到间隔」发 `{ts}`，但所有既有 SSE 用例都用 `heartbeat=30` 且 10 秒内有样本，
 `Task.WhenAny(waitRead, waitHeartbeat)` 的 heartbeat 一侧从未被触发过——文档承诺的「真的按间隔发」
 零断言。心跳是 SSE 判活的唯一机制：缺失会让客户端一直等下去、掉线感知失灵，而现象是「数据流莫名

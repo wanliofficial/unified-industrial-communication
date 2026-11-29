@@ -38,6 +38,7 @@ internal static class EngineTests
         tests.Add(new TestCase("engine/array_write_shape_is_validated_before_the_device", ArrayWriteShapeIsValidated));
         tests.Add(new TestCase("engine/point_interval_overrides_device_period", PointIntervalOverridesDevicePeriod));
         tests.Add(new TestCase("engine/point_interval_failure_is_scoped_to_due_bucket", PointIntervalFailureIsScoped));
+        tests.Add(new TestCase("engine/due_buckets_merge_into_one_read", DueBucketsMergeIntoOneRead));
     }
 
     /// <summary>
@@ -835,6 +836,80 @@ internal static class EngineTests
     }
 
     /// <summary>
+    /// 到期的多个桶合并成一次读（FR-COL-10 的「分桶」另一半）。
+    ///
+    /// 点位周期覆盖设备周期后，设备内按有效周期分成多个桶（快变量一个、慢变量一个）。
+    /// architecture.md 与 DeviceActor 注释都承诺：**同一轮里到期的桶合并成一次读取**，
+    /// 因为同一设备上的请求必须串行，分两次调用只会多一轮往返。
+    ///
+    /// 为什么 <c>engine/point_interval_overrides_device_period</c> 还不够：那条只证明
+    /// 「快慢两个点位各自的读取次数对得上」，它数的是**每个点位**被读了几次，而合并与否
+    /// 改变的是**驱动被调用了几次**——合并坏成「每桶各发一次」时，每个点位仍然各被读一次，
+    /// 那条用例照样通过。要钉住「合并」，必须断言的是**单次调用里同时带了哪几个点位**。
+    ///
+    /// 抓第一轮的确定时机：所有桶共用同一个启动相位（DeviceActor 把每个 NextDue 都设成
+    /// started + phase），所以**启动后第一轮两个桶同时到期**。让驱动首轮读到达就交出「本轮
+    /// 读到的点位集合」并阻塞（不阻塞则 1s 的慢桶稍后会单独成第二轮，污染计数）。拿到首轮
+    /// 点位集就能证明：是同一次 ReadAsync 同时带了 fast 与 slow，而不是分了两次。
+    /// </summary>
+    private static Task DueBucketsMergeIntoOneRead(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var driver = new MergingDriver();
+            var device = new Device
+            {
+                Id = "dev-1",
+                ChannelId = "ch-1",
+                Interval = TimeSpan.FromSeconds(1),
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "fast",
+                        Address = Address.Register("holding", 0),
+                        DataType = DataType.UInt16,
+                        Interval = TimeSpan.FromMilliseconds(100),
+                    },
+                    new()
+                    {
+                        Id = "slow",
+                        Address = Address.Register("holding", 1),
+                        DataType = DataType.UInt16,
+                    },
+                },
+            };
+
+            var actor = new DeviceActor(
+                device,
+                BuildChannel(),
+                driver,
+                new PointCache(),
+                new ChannelGate(1),
+                NullLogger.Instance,
+                new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
+
+            t.Equal(2, actor.CollectionIntervals.Count, "the two points fall into two cadences");
+
+            actor.Start();
+
+            // 等首轮读进入：这是一个确定的交接点，不靠 sleep 猜时序。
+            // 若合并坏成「每桶各发一次」，首轮只会带 fast（桶按周期升序、fast 在前），
+            // 此时拿到的就是单点集，下面的「含 slow」断言失败。
+            var firstRoundPoints = await driver.WaitFirstRoundAsync(t);
+
+            driver.ReleaseAll();
+            await actor.StopAsync();
+
+            t.Equal(1, driver.ReadCallsAtFirstRound,
+                "the first round reads both buckets, not one call per bucket");
+            t.Ok(firstRoundPoints.Contains("fast"), "the merged first round carries the fast point");
+            t.Ok(firstRoundPoints.Contains("slow"),
+                "the merged first round carries the slow point in the SAME call (merged, not two round-trips)");
+        });
+    }
+
+    /// <summary>
     /// 记录每个点位被读了多少次，并可选地让「含 fast 的读取」在首轮之后失败。
     /// 周期用例要的是「哪个点位在什么时候被读到」，只有驱动自己数得清。
     /// </summary>
@@ -917,7 +992,77 @@ internal static class EngineTests
     }
 
     /// <summary>
-    /// 跨设备并行（FR-RUN-02 的另一半）：两台设备各自跑自己的采集循环，互不等待。
+    /// 为「到期的桶合并成一次读」而生的驱动：首轮读到达就交出「本轮读到的点位集合」并阻塞，
+    /// 让「首轮合并读」成为一个确定的、可等待的交接点，而不是靠 sleep 去猜。
+    ///
+    /// 首轮读不立即返回（等 <see cref="ReleaseAll"/>），是为了把慢桶（1s）单独成轮之前的
+    /// 窗口固定下来：合并读没完成之前不会有第二次读，于是「首轮那次调用带了哪些点位」就是
+    /// 合并与否的唯一证据。坏实现（每桶各发一次）会让首轮只带 fast，断言立即命中。
+    /// </summary>
+    private sealed class MergingDriver : IDriver
+    {
+        private readonly SemaphoreSlim _firstRound = new(0);
+        private readonly SemaphoreSlim _release = new(0);
+        private readonly TaskCompletionSource<string[]> _firstPoints = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _reads;
+
+        /// <summary>首轮那次 ReadAsync 被调用时，已发生的读调用总数（含本次）。</summary>
+        public int ReadCallsAtFirstRound => Volatile.Read(ref _reads);
+
+        public DriverMeta Meta { get; } = new()
+        {
+            Id = "merge",
+            Name = "合并驱动",
+            Transports = new[] { "none" },
+            Roles = new[] { DriverRole.Master },
+        };
+
+        public IConn Open(OpenContext context) => new Conn(this);
+
+        /// <summary>等首轮读进入并返回它读到的点位集合；超时即失败。</summary>
+        public async Task<string[]> WaitFirstRoundAsync(TestContext t)
+        {
+            if (!await _firstRound.WaitAsync(TimeSpan.FromSeconds(10), t.Ct).ConfigureAwait(false))
+                t.Fail("the collection loop never issued a first read");
+            if (!_firstPoints.Task.Wait(TimeSpan.FromSeconds(10), t.Ct))
+                t.Fail("the first read did not report which points it carried");
+            return _firstPoints.Task.Result;
+        }
+
+        /// <summary>收尾：放行在途的首轮读，让 actor 能干净停止。</summary>
+        public void ReleaseAll() => _release.Release(8);
+
+        private sealed class Conn(MergingDriver owner) : IConn
+        {
+            public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
+
+            public async Task<IReadOnlyList<RawSample>> ReadAsync(
+                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+            {
+                var call = Interlocked.Increment(ref owner._reads);
+                if (call == 1)
+                {
+                    // 记录首轮点位集并交出交接点，然后阻塞到用例收尾，挡住后续轮次。
+                    owner._firstPoints.TrySetResult(
+                        spans.SelectMany(s => s.Points).Select(p => p.Id).ToArray());
+                    owner._firstRound.Release();
+                    await owner._release.WaitAsync(ct).ConfigureAwait(false);
+                }
+
+                return spans.SelectMany(s => s.Points)
+                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                    .ToArray();
+            }
+
+            public Task<IReadOnlyList<WriteResult>> WriteAsync(
+                IReadOnlyList<WriteCommand> commands, CancellationToken ct)
+                => Task.FromResult<IReadOnlyList<WriteResult>>(commands
+                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .ToArray());
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
     ///
     /// 为什么单独立一条：矩阵写的是「每设备串行、跨设备并行」，但此前只有
     /// <c>engine/conn_is_never_called_concurrently</c>——它证明的是「同一连接不并发」，
