@@ -7,50 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [Unreleased]
 
+> 未来变更将记录在此处。
+
+## [0.1.0] - 2026-11-29
+
 ### Added
-- MQTT 现场集成验证（opt-in，CI 默认跳过）：新增 `internal/mqtt/live_rabbitmq_test.go` 与
-  `internal/runtime/mqtt_sink_live_test.go`，用真 internal/mqtt 客户端连真 MQTT broker
-  验证协议语义——裸客户端 CONNECT/SUBSCRIBE/QoS1 PUBACK/retained 补发；生产代码
-  mqtt_sink 的 deliver/$state retained/$death will 全链路对真 broker 成立。
-  `UIC_LIVE_MQTT=1` 门控，文件内不含任何真实 host / 账号 / 密码。
-- 敏感密钥用后清零：新增 `internal/secret` 包，`Wipe([]byte)` 提供尽力清零原语
-  （写零 + 逃逸到全局的 blackhole 抵抗死存储消除，`//go:noinline`）；接进配置信封
-  KEK 与 release 签名私钥两处真实密钥材料。
+
+- 30+ 协议驱动：Modbus（RTU/ASCII/TCP/从站/位写/FC15/FC22 掩码写）、S7（S7comm/ISO-on-TCP/块目录与上传/DB STRING）、OPC UA（二进制客户端/订阅推送/北向服务端）、MQTT（3.1.1 南向订阅 + 北向上报/Sparkplug B）、IEC 60870-5-104（总召唤+主动上送+命令）、IEC 101（串行远动）、DNP3（主站/内置从站/冻结计数器/模拟量输出）、BACnet-IP（对象属性读写/写 NULL  relinquish /优先级透传）、BACnet MS/TP（主站/从站/双 CRC 分帧）、KNXnet/IP（隧道主站/编解码）、IEC 61850（MMS 主站/内置 IED）、EtherNet/IP CIP（显式报文/大标签分片读写）、FINS/TCP（欧姆龙）、Host Link（上位链接 FINS）、M-Bus（EN 13757-2/3）、DLMS/COSEM（IEC 62056）、SL 651（水文监测）、MTConnect（主站/内置 Agent）、CoAP（主站/服务端/ Observe 订阅）、DLT645（多功能电能表）、CJ/T 188（户用计量仪表）、SNMP（v1/v2c/v3/USM）、ADS/AMS、SECS/GEM、三菱 MC 3E、Mewtocol、Toledo、virtual（故障注入）、computed（计算点驱动/零依赖表达式引擎）
+- 安全基线：RBAC（三角色 viewer/operator/admin + 九权限 + 命令危险分级 + 未知角色拒绝）、审计哈希链（SHA-256 防篡改/防删除/重启续链 + 文件 0o600 权限）、TLS 1.2 下限钉死（防 `GODEBUG=tls10server=1` 降级）、API 统一安全响应头（`nosniff`/`DENY`/`no-referrer`/`no-store`，含 401/404/CORS 预检路径）、Token 最小复杂度（≥16 字符 + 禁弱口令占位符）
+- 登录失败锁定 + 全局熔断 + 会话闲置超时 + 可信代理白名单：per-IP 失败计数（默认 5 次锁定 15 分钟）、全局熔断（默认 20 次/5 分钟）、Token 闲置超时（默认 30 分钟，`tokenIssuedAt`+`tokenMaxAge`）、XFF 真实 IP 提取防反代误锁
+- 边缘自治：Outbox 断网补发（有界 NDJSON 段 + 保留策略）、配置版本快照 / 一键回滚 / diff 查看、灰度发布（staged rollout + 观察窗口 + 失败率超阈值自动回滚）、进程级看门狗（检测「进程活着但采集中枢卡死」）、心跳文件 stale 降级
+- 数据契约双版本：`schemaVersion` / `contractVersion`，v2 双发过渡（两条独立 Outbox lane，运行期热切不重启采集），覆盖 MQTT/Webhook/Journal；Sparkplug B 自带契约、不参与 JSON v2 双发
+- 时钟监测：单调钟跳变检测（`internal/clockmon`，阈值 1s，四态 unknown/ok/drifted/jumped），health / 指标（`uic_clock_jumps_total`/`uic_clock_offset_seconds`/`uic_clock_last_jump_seconds`）/ 日志三维度输出
+- 跨平台构建：linux/amd64 · linux/arm64 · windows/amd64 三平台二进制，Makefile 统一入口 `make build/vet/fmt/test/race/check/release/sbom`，CycloneDX SBOM 内嵌
+- 发布通道：SBOM 内嵌 + ed25519 清单签名 / 验签（`uic release sign|verify` + `make release-sign/release-verify`），清单覆盖 SBOM 与三平台二进制，默认拒绝未签名清单，公/私钥严格区分，路径只允许 base name 防目录遍历
+- 离线升级包（`uic makepkg / uic upgrade`）：gzip+tar 包内含 manifest.json + 可选签名 + 二进制，校验分层（来源 ed25519 + 完整性 sha256 + 适配性 os/arch），安装走 tmp+rename 并先备份旧二进制到 `.bak`，需 `-yes` 确认人工闸
+- 实例标识消歧：默认 clientId/nodeId 带稳定实例身份，同站点多实例部署可区分
+- 网络探测端点：`GET /api/v1/diagnostics/probe` 只探测配置里已声明的通道，不接受任意主机（防 SSRF）
+- 北向 API 错误消息中/英双语（code 不变、message 按语言渲染）
+- 驱动能力声明机读事实源：`internal/driver/spec52_test.go` 对 17 驱动 × 7 能力维度逐行断言，暴露并修正两处文档漂移（opcua Discovery、virtual Subscribe/Browse）
 
 ### Changed
-- MQTT 南北向 TLS 显式开启：`transport.tls` / `northbound.mqtt.tls` 字段不再被静默
-  忽略；协议下限钉死 TLS 1.2，握手失败不回退明文，配置期拒绝孤儿证书字段与未声明
-  TLS 能力的驱动配 `tls=true`。
+
+- 北向数据契约 v2 双发过渡：同一条采集数据经两条独立 Outbox lane（`<transport>` + `<transport>#v2`）同时发 v1 与 v2，运行期原子热切不重启采集
+- 集群多实例 leader 选举：raft 全状态机复制纯包（`internal/consensus`），站点级 json MQTT 控制面只由 leader 发布，非 leader 不误发 `$birth/$state/$death`
+- 配置链路凭据信封加密（AES-256-GCM）：写盘前加密、读盘后解密，KEK 来自环境变量 `UIC_CONFIG_KEK` 或派生自 `server.token`
+- MQTT 南北向 TLS 显式开启：`transport.tls` / `northbound.mqtt.tls` 字段不再被静默忽略；协议下限钉死 TLS 1.2，握手失败不回退明文，配置期拒绝孤儿证书字段与未声明 TLS 能力的驱动配 `tls=true`
+- 站点侧配置只读镜像端点：为中心配置下发铺路
+- SNMP v3  Walk 接 GetBulk：大表遍历不再退化成 N 次往返
 
 ### Fixed
-- 窗口引用纳入计算点环检测，拒绝纯窗口 / 混合依赖环。
-- 重启段边界取真实 min/max，修复非单调段查询漏样本。
-- CoAP Observe 对 CON 通知逐条回 ACK（RFC 7641 §4.5）。
-- TLS fail-closed：`enabled` 却无证书且无 `auto` 时配置期拒绝，不再静默降级明文；
-  同时实现 `server.tls.auto` 自签证书，免证书分发即可拿到传输加密。
+
+- 窗口引用纳入计算点环检测，拒绝纯窗口 / 混合依赖环
+- 重启段边界取真实 min/max，修复非单调段查询漏样本
+- CoAP Observe 对 CON 通知逐条回 ACK（RFC 7641 §4.5）
+- TLS fail-closed：`enabled` 却无证书且无 `auto` 时配置期拒绝，不再静默降级明文；同时实现 `server.tls.auto` 自签证书
+- 25+ 驱动双轴复核（Modbus/S7/OPC UA/EnIP/FINS/MC/HostLink/Mewtocol/BACnet/BACnet-MSTP/IEC 104/IEC 60870/DNP3/DLMS/DLT645/CJT188/M-Bus/SNMP/MTConnect/CoAP/virtual/computed）：部分失败契约、写路径范围校验、质量码派生、滞留帧排空、链路判死即时唤醒、解码宽度精确校验等
+- 协议合规审计修复：7 处对外线格式偏差与轻项
+- 历史段索引上下界取段内极值，避免非单调时间导致整段漏查
+- Outbox Pending 遇中段损坏记录不再连带丢弃前面未确认的好记录
+- TCP 不再用 5s 兜底静默截断协议层设置的 deadline
+- 数值编码收口范围校验，堵住 Modbus/Mewtocol 写值静默越界
+- 设备超时继承所属 channel，而非 `Channels[0]`
+- CSV length 列上限跟着协议走，ADS 长变量不再被误拒
+- MQTT 并发 Ping 在死链路上不再误报成功；dropConn 只对当前连接生效；订阅窗口自锁；QoS1 packet id 跳过在飞者消除回绕覆盖竞态
+- Sparkplug：序号改为边缘节点级、序数 0 必须上线、NDEATH 不带序号、只扮演 Edge Node、QoS/retain 按消息类型定死、删除即清 retained
+- SNMP：删除幻影标签 0x47、v3 摘要截断按标准表、重发真正生效且每轮换 salt、入站校验时间窗口、双轴复核 v1/v2c（OID 首弧回绕/写路径质量码/链路失败样本保留）
+- IEC 61850：会话层 LI 的 255 走长形式；decodeUnsigned 拒绝前导 0xFF；Initiate servicesSupported 位图收窄到实际实现
+- OPC UA：订阅重连先关闭旧连接避免泄漏 TCP fd；写路径分块结果不丢失；StatusChangeNotification diagnosticInfo 用 1 字节掩码
+- DNP3：控制写 index 超过 0xFFFF 用 32 位前缀；连接后激活非请求响应 IIN 报重启/溢出；组 41 模拟量输出补 CommandStatus；transport 序号与分片发送串行化；写失败不洗白错误类别
+- KNX：awaitValue 清理 deadline 时不得解引用已置空的 c.link（防 panic）
+- DLMS：A-XDR 字符串长度按单字节 0..255 解析；null-data 应答按坏质量上报；date_time 年字段按整段 0xFFFF 判未指定；Register 取不到 scaler 时判坏
+- DLT645：写通信地址成功后回填连接地址；从站回实际地址（非回显 AA）；广播读/写静默；结算日 2 月 30 日拒绝
+- CJ/T 188：异常应答数据域按标准解析为 SER+ST(2)；数据标识按 2004 标准改为大端传输
+- M-Bus：变长记录按 LVAR 形态解码；CI=70h/71h 错误应答作为协议错上抛；按 EN 13757-3:2018/2025 Table 5 修正 LVAR 表；transact 尊重 retryable 标记
+- IEC 60870：测量值 QDS 品质位按标准位序解码；补步位置与位串；补调节步命令 C_RC_NA_1
+- EnIP：STRING 声明长度超过实际数据时报错；Write Tag Fragmented 接受 0x06 partial transfer；bytes 重读元素数越 16 位上限时按地址错拦下；滞留帧排空
+- FINS：跨块读保留好样本；写路径范围校验
+- MC：结束码分类；滞留帧排空；读写短路；部分样本保留
+- HostLink：读部分失败接线；写结果逐项化；labels.options 非法值显式报错
+- Mewtocol：质量码从错误码派生；T/C 分组读不被坏点位顶偏；索引寄存器宽度；多帧 span 解码
+- virtual：Subscribe/Browse 能力位改 `CapUnsupported`；disconnect 故障注入遵守 faultAt
+- computed：计算点 int64/uint64 越界按开区间判坏
+- Sparkplug reconnect 用例快照竞态；NBIRTH 重连用例时序修正
+- 指标标签归一化补全报警路由与 404 子路径，杜绝基数泄漏
+- 进程级看门狗 onJump 回调移到锁外，修复 Sample/Snapshot 自锁死锁
+- 单节点 raft 测试等 bootstrap 配置 commit，消除启动竞态
+- 条件缺级别时判坏而非放行（fail-closed）
 
 ### Security
-- 配置链路凭据信封加密（AES-256-GCM），消除落盘明文（R-2）。
-- 登录失败锁定 + 全局熔断 + 会话闲置超时 + 可信代理白名单（R-3）。
-- Token 到期强制更换（tokenIssuedAt + tokenMaxAge）（R-4）。
-- AST 测试守护工具链 advisory 不可达前提，收口依赖面零 goroutine 缺口（R-5）。
-- 发布通道清单 ed25519 签名 / 逐产物 sha256+大小双重校验，默认拒绝未签名清单（R-6）。
 
-## [0.1.0] - 2026-11-24
-
-### Added
-- 30+ 协议驱动（Modbus / S7 / OPC UA / MQTT / IEC 60870-5-104 / IEC 101 /
-  DNP3 / BACnet-IP / BACnet MS/TP / KNX / IEC 61850 / EtherNet-IP / FINS /
-  Host Link / M-Bus / DLMS / SL 651 / MTConnect / CoAP / DLT645 / CJ/T 188 /
-  ADS / SECS / Toledo / SNMP / MC / Mewtocol / virtual / computed）
-- 安全基线：RBAC（三角色 viewer/operator/admin）、审计哈希链、TLS 1.2 下限钉死、
-  API 安全响应头、Token 最小复杂度。
-- 边缘自治：Outbox 断网补发、配置版本快照 / 一键回滚、看门狗进程保护、
-  心跳文件 stale 降级。
-- 跨平台构建：linux/amd64 · linux/arm64 · windows/amd64 三平台二进制，
-  Makefile 统一入口 `make build/vet/fmt/test/race/check/release`。
-- 发布通道：SBOM（CycloneDX）内嵌 + ed25519 清单签名 / 验签 + 离线升级包
-  （gzip+tar，校验分层，原子安装）。
-- 数据契约双版本：schemaVersion / contractVersion，v2 双发过渡不重启采集。
-- 时钟监测：单调钟跳变检测，health / 指标 / 日志三维度输出。
-- 驱动能力声明机读事实源：`spec52_test.go` 对 17 驱动 × 7 能力维度逐行断言。
+- 配置链路凭据信封加密（AES-256-GCM），消除落盘明文（R-2）
+- 登录失败锁定 + 全局熔断 + 会话闲置超时 + 可信代理白名单（R-3）
+- Token 到期强制更换（`tokenIssuedAt` + `tokenMaxAge`）（R-4）
+- AST 测试守护工具链 advisory 不可达前提，收口依赖面零 goroutine 缺口（R-5）
+- 发布通道清单 ed25519 签名 / 逐产物 sha256+大小双重校验，默认拒绝未签名清单（R-6）
+- TLS 改 fail-closed 并实现 `server.tls.auto` 自签证书，消除静默降级（R-1）
+- MQTT 南北向 TLS 显式开启，协议下限钉死 TLS 1.2，握手失败不回退明文
+- 敏感密钥用后清零：`internal/secret.Wipe([]byte)` 尽力清零原语，接进配置信封 KEK 与 release 签名私钥
+- MQTT 现场集成验证（opt-in）：裸客户端 + 生产代码 mqtt_sink 对真 broker 的协议语义验证
