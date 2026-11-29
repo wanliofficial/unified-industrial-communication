@@ -376,7 +376,9 @@ func TestCorruptLinesAreSkipped(t *testing.T) {
 	}
 }
 
-func TestFirstAndLastRecordTime(t *testing.T) {
+// recordBounds 必须给出段内真实的最小/最大时间（跳过垃圾行与末行半截），
+// 段内非单调时也不能退化成「首行/末行」。
+func TestRecordBounds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "seg-00000000000000000001.ndjson")
 	good := func(n int64) string {
@@ -386,21 +388,20 @@ func TestFirstAndLastRecordTime(t *testing.T) {
 		}
 		return string(b)
 	}
-	body := "garbage\n" + good(1000) + good(2000) + `{"t":3000,"d":"d","p":"p"`
+	// 2000 写在最后但不是最大值：真实上界是 3000。
+	body := "garbage\n" + good(1000) + good(3000) + good(2000) + `{"t":4000,"d":"d"`
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	start, ok := firstRecordTime(path)
-	if !ok || !start.Equal(time.UnixMilli(1000).UTC()) {
-		t.Fatalf("first = %s, ok = %v", start, ok)
+	start, end, ok := recordBounds(path)
+	if !ok {
+		t.Fatal("recordBounds = not ok")
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	if !start.Equal(time.UnixMilli(1000).UTC()) {
+		t.Fatalf("start = %s, want 1000ms", start)
 	}
-	end, ok := lastRecordTime(path, info.Size())
-	if !ok || !end.Equal(time.UnixMilli(2000).UTC()) {
-		t.Fatalf("last = %s, ok = %v", end, ok)
+	if !end.Equal(time.UnixMilli(3000).UTC()) {
+		t.Fatalf("end = %s, want 3000ms (max, not last line)", end)
 	}
 }
 
@@ -540,6 +541,121 @@ func TestSegmentIndexUsesMaxTimeNotLast(t *testing.T) {
 	}
 }
 
+// 回归：段内末行不是最大时间，且末行时间 >= 首行时间（不会触发旧的
+// end<start 自愈分支）时，重启恢复的 end 若取「末行」会小于真实最大值，
+// 查询窗口只覆盖真实最大值时 snapshotSegments 会整段跳过，漏掉这条记录。
+// 覆盖两条恢复路径：边车存在（正常停机）与边车缺失（崩溃/旧目录）。
+func TestRestartBoundsDoNotUnderstateMax(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	build := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		s, _ := openTest(t, dir, Options{SegmentBytes: 1 << 20, MaxBytes: 1 << 20, MaxAge: 24 * time.Hour})
+		mustWrite(t, s, numRec(base.Add(100*time.Second), "dev", "p", 10)) // 首行
+		mustWrite(t, s, numRec(base.Add(300*time.Second), "dev", "p", 30)) // 真实最大（中间行）
+		mustWrite(t, s, numRec(base.Add(200*time.Second), "dev", "p", 20)) // 末行
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	verify := func(t *testing.T, dir string) {
+		t.Helper()
+		clock := newClock(base.Add(400 * time.Second))
+		s2, err := Open(Options{Dir: dir, SegmentBytes: 1 << 20, MaxBytes: 1 << 20,
+			MaxAge: 24 * time.Hour, Now: clock.Now, Log: quietLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s2.Close()
+		if got, want := s2.segs[0].end, base.Add(300*time.Second); !got.Equal(want) {
+			t.Fatalf("scanned end = %v, want %v (true max, not last line)", got, want)
+		}
+		res, err := s2.Query(Query{Device: "dev", Point: "p",
+			From: base.Add(250 * time.Second), To: base.Add(350 * time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Count != 1 {
+			t.Fatalf("query [250,350] count = %d, want 1 (the 300s record)", res.Count)
+		}
+		if v, _ := res.Points[0].Value.AsFloat(); v != 30 {
+			t.Fatalf("value = %v, want 30", v)
+		}
+	}
+
+	// 正常停机：Close 写下 .bounds 边车，重开只读边车。
+	verify(t, build(t))
+
+	// 崩溃/旧目录：删掉边车，重开必须靠完整扫描还原真实边界。
+	dir := build(t)
+	segs := segmentFiles(t, dir)
+	if len(segs) != 1 {
+		t.Fatalf("want 1 segment, got %d", len(segs))
+	}
+	if err := os.Remove(boundsPath(filepath.Join(dir, segs[0]))); err != nil {
+		t.Fatalf("remove sidecar: %v", err)
+	}
+	verify(t, dir)
+}
+
+// 回归（start 侧）：首行不是最小时间时，重启若把 start 取成「首行」会偏大；
+// 查询窗口落在真实最小值附近（早于首行、晚于 start）时 snapshotSegments 会
+// 因 seg.start > to 整段跳过，漏掉更早的那条记录。覆盖边车与全扫两条路径。
+func TestRestartBoundsDoNotOverstateMin(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	build := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		s, _ := openTest(t, dir, Options{SegmentBytes: 1 << 20, MaxBytes: 1 << 20, MaxAge: 24 * time.Hour})
+		mustWrite(t, s, numRec(base.Add(300*time.Second), "dev", "p", 30)) // 首行（不是最小）
+		mustWrite(t, s, numRec(base.Add(100*time.Second), "dev", "p", 10)) // 真实最小（中间行）
+		mustWrite(t, s, numRec(base.Add(200*time.Second), "dev", "p", 20)) // 末行
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	verify := func(t *testing.T, dir string) {
+		t.Helper()
+		clock := newClock(base.Add(400 * time.Second))
+		s2, err := Open(Options{Dir: dir, SegmentBytes: 1 << 20, MaxBytes: 1 << 20,
+			MaxAge: 24 * time.Hour, Now: clock.Now, Log: quietLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s2.Close()
+		// start 只要求「不晚于真实最小」（可更早，例如段创建时间），但绝不能
+		// 取成首行时间 base+300 那样把更早的记录挡在窗口外。
+		if got := s2.segs[0].start; got.After(base.Add(100 * time.Second)) {
+			t.Fatalf("scanned start = %v, must be <= %v (true min, not first line)", got, base.Add(100*time.Second))
+		}
+		res, err := s2.Query(Query{Device: "dev", Point: "p",
+			From: base.Add(100 * time.Second), To: base.Add(150 * time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Count != 1 {
+			t.Fatalf("query [100,150] count = %d, want 1 (the 100s record)", res.Count)
+		}
+		if v, _ := res.Points[0].Value.AsFloat(); v != 10 {
+			t.Fatalf("value = %v, want 10", v)
+		}
+	}
+
+	verify(t, build(t)) // 正常停机：边车给出真实 min。
+
+	dir := build(t)
+	segs := segmentFiles(t, dir)
+	if len(segs) != 1 {
+		t.Fatalf("want 1 segment, got %d", len(segs))
+	}
+	if err := os.Remove(boundsPath(filepath.Join(dir, segs[0]))); err != nil {
+		t.Fatalf("remove sidecar: %v", err)
+	}
+	verify(t, dir) // 崩溃/旧目录：完整扫描还原真实 min。
+}
+
 // 旧版本可能已经把 end 写坏（end < start）。启动扫描必须自愈，否则这段
 // 数据会在每次重启后继续被漏掉，且没有任何错误提示。
 func TestScanRepairsTornSegmentBounds(t *testing.T) {
@@ -556,9 +672,11 @@ func TestScanRepairsTornSegmentBounds(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-
-	// 人为把内存索引不存在、但「磁盘上的末行」就是较小时间的旧库形态
-	// 交给 Open：它只能靠 scan 从末行推断，正是旧版本写坏的形态。
+	// 删掉 Close 写下的边车，模拟「只有 ndjson、没有元数据」的旧库/崩溃形态；
+	// scan 只能退化为完整扫描求真实边界（首行 200、末行 150，真实最大 200）。
+	if err := os.Remove(boundsPath(path)); err != nil {
+		t.Fatalf("remove sidecar: %v", err)
+	}
 	clock := newClock(base.Add(210 * time.Second))
 	s2, err := Open(Options{Dir: dir, SegmentBytes: 1 << 20, MaxBytes: 1 << 20,
 		MaxAge: 24 * time.Hour, Now: clock.Now, Log: quietLogger()})

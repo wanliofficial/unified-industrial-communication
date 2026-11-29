@@ -18,7 +18,7 @@ package history
 
 import (
 	"bufio"
-	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -179,17 +179,28 @@ func Open(o Options) (*Store, error) {
 	return s, nil
 }
 
-// scan 读取目录里已有的段，按首条记录时间排序。
+// scan 读取目录里已有的段，按时间上界排序。
 //
-// 只读每个文件的首行与末行：段内的记录按时间单调追加，首行是下界，末行是
-// 上界。读全文件会让重启耗时与历史数据量成正比，而启动时间是边缘设备最
-// 敏感的指标之一。不用 mtime 作上界：mtime 是「最后一次写」，但保留期要
-// 判断的是「数据有多老」，两者只在正常退出时一致；掉电重启后 mtime 可能
-// 比真实数据新，会让本该淘汰的段被当成新鲜的。
+// 每个段的时间上下界（start/end）用于查询时按区间剪枝，必须满足
+// start <= 段内真实最小时间 且 end >= 段内真实最大时间；否则落在查询窗口里
+// 的记录会被整段跳过。**首行/末行不等于最小/最大**：段内记录时间并不单调
+// （多设备采集互不相关、按到达顺序落盘，后写的记录完全可能更早），用末行
+// 当 end 会在 end > start 但不等于真实最大值时漏掉中间那条最新样本。
+//
+// 因此优先读与段同名的 .bounds 边车（rotate/Close 时按内存里维护好的真实
+// min/max 原子写入）；边车缺失或与段大小不一致（崩溃留下的 active 段、旧
+// 版本目录）时，只对这一段做一次完整扫描求真实边界，并把结果写成边车。正常
+// 重启只读少量元数据，仅崩溃/升级时多扫一个段，启动成本仍不与历史总量成正比。
 func (s *Store) scan() error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return fmt.Errorf("history: read dir: %w", err)
+	}
+	have := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".ndjson") {
+			have[e.Name()] = true
+		}
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -204,28 +215,35 @@ func (s *Store) scan() error {
 			continue
 		}
 		path := filepath.Join(s.dir, name)
-		seg := &segment{path: path, size: info.Size(), end: info.ModTime().UTC()}
-		if start, ok := firstRecordTime(path); ok {
-			seg.start = start
-		} else {
-			seg.start = info.ModTime().UTC()
-		}
-		if end, ok := lastRecordTime(path, info.Size()); ok {
-			seg.end = end
-		} else {
-			seg.end = info.ModTime().UTC()
-		}
-		// 旧版本把 end 写成「最后一条记录」而不是「最大时间」：段内时间
-		// 非单调时 end 会小于 start，成为一个自相矛盾的区间，查询按重叠
-		// 判断就会整段跳过。读到这种段时重扫一遍求真实上界——只在启动
-		// 时发生一次，且只针对被写坏的段（正常段 end >= start 不受影响）。
-		if seg.end.Before(seg.start) || seg.end.Equal(seg.start) && seg.size > 0 {
-			if maxT, ok := maxRecordTime(path, info.Size()); ok && maxT.After(seg.end) {
-				seg.end = maxT
+		seg := &segment{path: path, size: info.Size()}
+		if b, ok := readBounds(path, info.Size()); ok {
+			seg.start, seg.end = b.Start, b.End
+		} else if start, end, ok := recordBounds(path); ok {
+			seg.start, seg.end = start, end
+			// 边车是纯优化：写失败只让下次重启再扫一遍，不影响正确性。
+			if err := writeBounds(seg); err != nil {
+				s.log.Warn("history_bounds_write_failed", "path", path, "error", err.Error())
 			}
+		} else {
+			// 空段或整段不可解析：用 mtime 兜底（空段在查询侧按 size==0 跳过）。
+			seg.start = info.ModTime().UTC()
+			seg.end = seg.start
 		}
 		s.segs = append(s.segs, seg)
 		s.bytes += info.Size()
+	}
+	// 清理孤立边车（段被淘汰后残留的 .bounds），避免目录无限堆积小文件。
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "seg-") || !strings.HasSuffix(name, ".ndjson.bounds") {
+			continue
+		}
+		if !have[strings.TrimSuffix(name, ".bounds")] {
+			_ = os.Remove(filepath.Join(s.dir, name))
+		}
 	}
 	sort.Slice(s.segs, func(i, j int) bool {
 		if s.segs[i].start.Equal(s.segs[j].start) {
@@ -236,45 +254,59 @@ func (s *Store) scan() error {
 	return nil
 }
 
-func firstRecordTime(path string) (time.Time, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer f.Close()
-	br := bufio.NewReaderSize(f, 64<<10)
-	for i := 0; i < 4; i++ { // 容忍开头最多 3 行垃圾
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			if rec, derr := decodeRecord(line); derr == nil {
-				return rec.Time, true
-			}
-		}
-		if err != nil {
-			return time.Time{}, false
-		}
-	}
-	return time.Time{}, false
+// segmentBounds 是段的 .bounds 边车内容：真实的最小/最大记录时间与文件大小。
+// Size 用于识别「边车写完后又追加了记录」（崩溃的 active 段）：不一致就重扫，
+// 绝不让陈旧上界把新记录漏在查询窗口之外。
+type segmentBounds struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	Size  int64     `json:"size"`
 }
 
-// maxRecordTime 扫描整个段，返回其中最大的记录时间。
-//
-// 只在 scan() 遇到自相矛盾的段（end < start）时调用：正常段的 end 由
-// Write 用最大值维护，无需全扫。它的存在是为了让被旧版本写坏的段在下次
-// 启动时自愈，而不是永久漏掉一段数据。
-func maxRecordTime(path string, size int64) (time.Time, bool) {
-	var maxT time.Time
-	ok := false
-	if _, _, err := scanSegment(path, func(rec Record) bool {
-		if !ok || rec.Time.After(maxT) {
-			maxT = rec.Time
-			ok = true
-		}
-		return true
-	}); err != nil {
-		return time.Time{}, false
+func boundsPath(segPath string) string { return segPath + ".bounds" }
+
+// readBounds 读边车；只有大小与段文件一致、且区间自洽时才可信。
+func readBounds(segPath string, size int64) (segmentBounds, bool) {
+	b, err := os.ReadFile(boundsPath(segPath))
+	if err != nil {
+		return segmentBounds{}, false
 	}
-	return maxT, ok
+	var sb segmentBounds
+	if err := json.Unmarshal(b, &sb); err != nil {
+		return segmentBounds{}, false
+	}
+	if sb.Size != size || sb.End.Before(sb.Start) {
+		return segmentBounds{}, false
+	}
+	return sb, true
+}
+
+// writeBounds 按段内存索引里的真实 min/max 原子写入边车。
+func writeBounds(seg *segment) error {
+	b, err := json.Marshal(segmentBounds{Start: seg.start, End: seg.end, Size: seg.size})
+	if err != nil {
+		return err
+	}
+	return atomicWrite(boundsPath(seg.path), b)
+}
+
+// recordBounds 完整扫描一个段，求段内真实的最小/最大记录时间。
+// 仅在边车缺失或不可信时调用，且只针对单个段（≤ segmentBytes）。
+func recordBounds(path string) (start, end time.Time, ok bool) {
+	_, _, err := scanSegment(path, func(rec Record) bool {
+		if !ok || rec.Time.Before(start) {
+			start = rec.Time
+		}
+		if !ok || rec.Time.After(end) {
+			end = rec.Time
+		}
+		ok = true
+		return true
+	})
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	return start, end, ok
 }
 
 // endsWithNewline 检查段文件是否以换行结束（空文件视为安全）。
@@ -292,35 +324,6 @@ func endsWithNewline(path string, size int64) (bool, error) {
 		return false, err
 	}
 	return b[0] == '\n', nil
-}
-
-// lastRecordTime 从文件尾部最多读 64KB，取最后一条可解析的记录。
-// 尾部可能因为掉电留下半行，所以从后往前找第一条能解析的。
-func lastRecordTime(path string, size int64) (time.Time, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer f.Close()
-	const tail = 64 << 10
-	off := size - tail
-	if off < 0 {
-		off = 0
-	}
-	buf := make([]byte, size-off)
-	if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
-		return time.Time{}, false
-	}
-	lines := bytes.Split(buf, []byte{'\n'})
-	for i := len(lines) - 1; i >= 0; i-- {
-		if len(lines[i]) == 0 {
-			continue
-		}
-		if rec, derr := decodeRecord(lines[i]); derr == nil {
-			return rec.Time, true
-		}
-	}
-	return time.Time{}, false
 }
 
 // openActive 打开最后一个段继续追加；它已经接近段上限时改开新段。
@@ -435,6 +438,11 @@ func (s *Store) rotateLocked() error {
 		if err := s.active.close(); err != nil {
 			s.log.Warn("history_segment_close_failed", "path", s.active.path, "error", err.Error())
 		}
+		// 段封口：内存里的 min/max 已是该段的真实边界，写成边车，重启时
+		// 无需全扫即可正确剪枝。
+		if err := writeBounds(s.active); err != nil {
+			s.log.Warn("history_bounds_write_failed", "path", s.active.path, "error", err.Error())
+		}
 		s.active = nil
 	}
 	return s.createSegmentLocked()
@@ -460,6 +468,8 @@ func (s *Store) enforceLocked() {
 			s.log.Warn("history_segment_remove_failed", "path", oldest.path, "error", err.Error())
 			return
 		}
+		// 段与它的边车同生共死；只删段会留下孤立的 .bounds 小文件。
+		_ = os.Remove(boundsPath(oldest.path))
 		s.bytes -= oldest.size
 		if s.bytes < 0 {
 			s.bytes = 0
@@ -491,7 +501,12 @@ func (s *Store) Close() error {
 	if s.active == nil {
 		return nil
 	}
-	return s.active.close()
+	err := s.active.close()
+	// 正常停机时也把 active 段的边界落成边车；写失败只影响下次重启的耗时。
+	if berr := writeBounds(s.active); berr != nil {
+		s.log.Warn("history_bounds_write_failed", "path", s.active.path, "error", berr.Error())
+	}
+	return err
 }
 
 // Stats 返回当前水位。
@@ -573,4 +588,27 @@ func scanSegment(path string, onRecord func(Record) bool) (read, skipped int, er
 			return read, skipped, rerr
 		}
 	}
+}
+
+// atomicWrite 写临时文件 + fsync + 原子改名，保证边车要么是旧值要么是新值，
+// 不会出现半截 JSON 让下次启动误判。
+func atomicWrite(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".bounds-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
