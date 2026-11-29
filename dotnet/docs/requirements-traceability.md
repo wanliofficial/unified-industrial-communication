@@ -12,8 +12,23 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**464 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住 SSE 空闲心跳真实发送此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补 SSE 空闲心跳：`northbound-api.md` 事件表列 `heartbeat`
+当前测试基线：**467 条**（带 `--opcua` 全量；本轮**新增 3 条**用例（新开 `sse/*` 组）、**钉住 SSE 扇出队列的背压语义此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补 SSE 背压：`SseHub` 的注释承诺「每个连接一个有界队列、慢了就丢最旧、
+绝不因为一个慢客户端把采集主链路堵住」，但既有 SSE 用例走的都是 REST 端到端路径、客户端一直在读，
+队列永远填不满，**丢最旧那条分支从未被执行过**。直接驱动真实 `SseHub` 写三条（触发队列满要上千条事件，
+走真实采样得等上百秒；这里断言的正是 hub 自身的入队语义）：`sse/queue_drops_oldest_when_full`（容量 1000、
+丢最旧留最新）、`sse/publish_never_blocks_on_a_slow_subscriber`（不读的订阅者不拖住发布端、内存有界）、
+`sse/finished_subscription_releases_its_slot`（关闭连接归还名额——名额就是 50 路并发上限的判据）。
+非空验证分两组互不遮蔽的扰动，全部干净判负（0.1–0.4 s，非超时）：队列改无界 → FAIL
+`expected <1000>, got <1500>` 与 `expected <1000>, got <5000>`（内存随采集线性增长）；只去掉
+`FullMode = DropOldest`（退回默认 Wait、`TryWrite` 失败）→ FAIL `expected <502>, got <2>` 与
+`expected <5000>, got <1000>`（丢的是**最新**，客户端恢复后拿到陈旧数据却以为是当前状态）；
+去掉 `_hub.Remove(_subscriber)` → FAIL `expected <1>, got <2>`。恢复后源码与 HEAD 一致，
+三条连续 3 次稳定通过（0.3–0.4 s）。顺带把这条此前只写在代码注释里的承诺补进
+`northbound-api.md` 的 SSE 一节（含「被丢掉的事件不补发、要历史请查 journal」）。
+文档同步：`testing.md` 新增 `sse/* | 3` 一行；requirements-traceability.md 基线 464→467。
+
+上一轮（464 条、新增 1 条、钉住 SSE 空闲心跳真实发送此前零断言）补。本轮补 SSE 空闲心跳：`northbound-api.md` 事件表列 `heartbeat`
 事件「空闲到间隔」发 `{ts}`，但所有既有 SSE 用例都用 `heartbeat=30` 且 10 秒内有样本，
 `Task.WhenAny(waitRead, waitHeartbeat)` 的 heartbeat 一侧从未被触发过——文档承诺的「真的按间隔发」
 零断言。心跳是 SSE 判活的唯一机制：缺失会让客户端一直等下去、掉线感知失灵，而现象是「数据流莫名
