@@ -38,12 +38,13 @@
 
 ### 2.2 可达性核实：本仓不可达
 
-`MaxBytesReader` 在本仓仅两处使用，都在 `internal/northbound/httpapi`：
+`MaxBytesReader` 在本仓仅三处使用，都在 `internal/northbound/httpapi`（ADR 初稿为两处，后新增灰度策略处理一处；行号以当前源码为准，下文用 AST 测试锁定不再漂移）：
 
 | 位置 | 函数 | 模式 |
 |---|---|---|
-| `httpapi.go:812` | `Server.body` | `json.Decoder.Decode(dst)` **同步读完 body** 后才返回，调用方之后才写响应 |
-| `httpapi.go:1227` | `Server.readConfig` | `io.ReadAll(r.Body)` **同步读完** 后才返回 |
+| `httpapi.go:1158` | `Server.body` | `json.Decoder.Decode(dst)` **同步读完 body** 后才返回，调用方之后才写响应 |
+| `httpapi.go:1602` | `Server.readConfig` | `io.ReadAll(r.Body)` **同步读完** 后才返回 |
+| `httpapi.go:1683` | 灰度策略处理（staged policy） | `json.Decoder.Decode(&body)` **同步读完** 后才返回 |
 
 逐条核实竞态的前提在本仓**全部不成立**：
 
@@ -53,6 +54,8 @@
 4. **SSE 流式端点不读 body**：`alarmsStream` / `stream` 只写事件流、从不碰 `r.Body`，不可能触发该竞态。
 
 **结论**：触发条件（body 读与响应头写并发）在本仓不存在，`GO-2026-6859` **当前不可达**。「当前不可达」不是零风险——它依赖「没有人往 `httpapi` 加并发读 body 的 handler」这条约定，见 §5.3 的触发器。
+
+**约定已由 AST 测试守护（§5.2 缺口已收口）**：`internal/northbound/httpapi/toolchain_guard_test.go` 用 `go/ast` 解析本包非测试源码，断言「包内零 goroutine」且「`MaxBytesReader` 使用点锁定在 3 处」。一旦有人引入 `go func` 或新增 `MaxBytesReader` 使用点，测试立即变红，强制在合入前重评工具链升级——把原先「靠 code review 维持」的口头约定变成 CI 可执行的硬约束。
 
 ---
 
@@ -106,14 +109,14 @@ go: download go1.26.11: golang.org/toolchain@v0.0.1-go1.26.11.linux-amd64:
 ### 5.2 负面
 
 - `go.mod` 固定在 `1.26.10`，比最新工具链落后一条 advisory；该 advisory 在 `1.26.11` 之前一直「已知但接受」。
-- 不可达性依赖一条**约定**（`httpapi` 不并发读 body），约定靠 code review 维持，没有编译期强制。
+- 不可达性依赖一条**约定**（`httpapi` 不并发读 body）。初稿时该约定仅靠 code review 维持；现已由 `toolchain_guard_test.go` 的 AST 断言强制（零 goroutine + `MaxBytesReader` 使用点锁定），缺口收口。
 - 维护者若不知道 §3.2，自己 bump 后会撞上 GOSUMDB 失败并被误导成「仓库坏了」。
 
 ### 5.3 退出条件 / revisit 触发器
 
 出现以下任一情况时，应重新评估（优先升级工具链到 ≥1.26.11 再考虑）：
 
-1. **新增任何「在读 `r.Body` 的同时写响应头」的 handler**（例如 `go func` 流式读 body、或把 body 读放进单独 goroutine）——`GO-2026-6859` 的不可达前提被打破，必须先升级；
+1. **新增任何「在读 `r.Body` 的同时写响应头」的 handler**（例如 `go func` 流式读 body、或把 body 读放进单独 goroutine）——`GO-2026-6859` 的不可达前提被打破，必须先升级；`toolchain_guard_test.go` 的 `TestNoGoroutinesInHTTPAPI` 会在引入 `go` 语句时立即变红，作为合入前的强制闸门；
 2. **构建 / CI 环境启用 `GOSUMDB`**（或改为 vendor 工具链）——§3.1 的构建破坏消失，升级成本归零，可直接 bump；
 3. **出现影响本仓实际使用的其它 stdlib advisory**（不止 `MaxBytesReader`）——按可达性逐条评估，但会改变「工具链整体够用」的判断；
 4. **本仓需要 `1.27` 线特性**——届时连带必须处理一批 advisory，升级成为主线任务。
@@ -127,8 +130,8 @@ go: download go1.26.11: golang.org/toolchain@v0.0.1-go1.26.11.linux-amd64:
 | 断言 | 位置 / 命令 |
 |---|---|
 | 依赖面为零第三方依赖、无 `go.sum` / `vendor` / CGO | `go list -m all`（仅 uic）、`go.mod` 内容、源码 import 扫描 |
-| `MaxBytesReader` 仅两处且均同步读完再写响应 | `internal/northbound/httpapi/httpapi.go:812` / `:1227` |
-| `httpapi` 包零 goroutine（无并发读 body 结构） | `grep "go func\|go <method>" internal/northbound/httpapi/`（空） |
+| `MaxBytesReader` 仅三处且均同步读完再写响应 | `internal/northbound/httpapi/httpapi.go:1158` / `:1602` / `:1683`；由 `TestMaxBytesReaderSites` 锁定 |
+| `httpapi` 包零 goroutine（无并发读 body 结构） | `TestNoGoroutinesInHTTPAPI`（AST 断言，进入前先编译通过）+ `grep "go func\|go <method>" internal/northbound/httpapi/`（空） |
 | 全仓工具链漏洞仅 `GO-2026-6859` 一条且不可达 | OSV 直查（Go 生态, 1.26.10）+ 上三行可达性核实 |
 | bump 到 1.26.11 在默认环境破坏构建 | `GOTOOLCHAIN=go1.26.11 go build ./...`（GOSUMDB=off → 校验失败） |
 | 启用 sumdb 时 1.26.11 全量兼容 | `GOSUMDB=sum.golang.org GOTOOLCHAIN=go1.26.11 go test -race -count=1 ./...`（113 包 0 FAIL） |
