@@ -114,6 +114,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/rate_limit_returns_429_with_the_shared_code", RateLimitReturns429));
         tests.Add(new TestCase("contract/metrics_report_live_sse_connections", MetricsReportLiveSseConnections));
         tests.Add(new TestCase("contract/sse_refuses_the_connection_past_the_cap", SseRefusesTheConnectionPastTheCap));
+        tests.Add(new TestCase("contract/sse_response_headers_are_set", SseResponseHeadersAreSet));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
@@ -3963,6 +3964,43 @@ internal static class ContractTests
                 again, HttpCompletionOption.ResponseHeadersRead, t.Ct);
             t.Equal(HttpStatusCode.OK, reconnected.StatusCode,
                 "a slot freed by a disconnect is usable again");
+        });
+    }
+
+    /// <summary>
+    /// SSE 响应头必须带 <c>Cache-Control: no-cache, no-transform</c> 与
+    /// <c>X-Accel-Buffering: no</c>。这条此前零断言——文档在 SSE 一节明列了两项，
+    /// 但既有 SSE 用例只断言了事件内容（hello / 过滤 / 并发上限），从没看过响应头。
+    ///
+    /// 为什么单独立一条：这两项是**反向代理**的契约——
+    /// <c>no-transform</c> 阻止中间件对响应体做压缩/改写（SSE 事件流被 gzip 后，
+    /// 客户端会等到整块缓冲才吐出第一批事件，表现为「数据不动」）；
+    /// <c>X-Accel-Buffering: no</c> 明确告诉 nginx 不要缓冲这条响应。两者任何一个
+    /// 被删，在开发环境（Kestrel 直连）完全看不出来，只有上了反向代理才暴露，
+    /// 而现场排障时很难把「代理缓冲」当成根因。所以必须在直连时就钉住。
+    /// </summary>
+    private static Task SseResponseHeadersAreSet(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/stream?heartbeat=300");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+            request.Headers.Accept.ParseAdd("text/event-stream");
+
+            using var response = await host.Client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode, "the stream is established");
+
+            var cacheControl = response.Headers.CacheControl?.ToString() ?? string.Empty;
+            t.Ok(cacheControl.Contains("no-cache"),
+                $"Cache-Control carries no-cache, was <{cacheControl}>");
+            t.Ok(cacheControl.Contains("no-transform"),
+                $"Cache-Control carries no-transform, was <{cacheControl}>");
+            t.Ok(response.Headers.TryGetValues("X-Accel-Buffering", out var accel)
+                 && accel.Contains("no"),
+                "X-Accel-Buffering is set to no");
         });
     }
 
