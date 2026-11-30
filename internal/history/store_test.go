@@ -692,3 +692,44 @@ func TestScanRepairsTornSegmentBounds(t *testing.T) {
 		t.Fatalf("segment bounds still inverted: start %v end %v", seg.start, seg.end)
 	}
 }
+
+// TestDirAndSegmentMode 钉住历史库目录 0o700、段文件 0o600：段里是带设备/点位
+// 标签的时序采样，目录若 0o755 会让同机其它用户列出全部段文件名与边车元数据
+// （哪些设备/点位在何时有多少采样），对「剩余信息保护」是不必要的暴露。与
+// internal/audit 同姿势。用不存在的子目录让 Open 真正创建它（MkdirAll 权限位
+// 才生效）。FS 不保留权限位时（如某些容器 FS）skip，避免假失败。
+func TestDirAndSegmentMode(t *testing.T) {
+	base := t.TempDir()
+	// 探测文件系统是否保留权限位；不保留则跳过。
+	probe := filepath.Join(base, "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(probe); err == nil && info.Mode().Perm() != 0o600 {
+		t.Skipf("filesystem does not preserve permission bits (probe mode %o)", info.Mode().Perm())
+	}
+
+	dir := filepath.Join(base, "history") // 不存在 → Open 以 0o700 创建
+	s, clock := openTest(t, dir, Options{})
+	mustWrite(t, s, numRec(clock.Now(), "press", "power", 1))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("history dir mode = %o, want 700", mode)
+	}
+	for _, name := range segmentFiles(t, dir) {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := fi.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", name, mode)
+		}
+	}
+}

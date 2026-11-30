@@ -161,7 +161,10 @@ func Open(o Options) (*Store, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
+	// 0o700：段文件是 0o600，目录若 0o755 会让同机其它用户列出全部历史段文件名与
+	// 边车元数据（哪些设备/点位在何时有多少采样），对「剩余信息保护」是不必要的暴露。
+	// 目录只由本进程使用，收紧到 0o700 不影响功能（查询/导出都经同一进程）。
+	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("history: create dir: %w", err)
 	}
 	s := &Store{
@@ -340,7 +343,7 @@ func (s *Store) openActive() error {
 			// 查），新开一段从干净的边界开始。
 			s.log.Warn("history_segment_torn_tail", "path", last.path)
 		} else if last.size < s.segmentBytes*3/4 {
-			f, err := os.OpenFile(last.path, os.O_WRONLY|os.O_APPEND, 0o644)
+			f, err := os.OpenFile(last.path, os.O_WRONLY|os.O_APPEND, 0o600)
 			if err == nil {
 				last.f = f
 				last.w = bufio.NewWriterSize(f, 64<<10)
@@ -360,7 +363,7 @@ func (s *Store) createSegmentLocked() error {
 	now := s.now().UTC()
 	for i := 0; i < 100; i++ {
 		path := filepath.Join(s.dir, fmt.Sprintf("seg-%020d.ndjson", now.UnixNano()+int64(i)))
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}

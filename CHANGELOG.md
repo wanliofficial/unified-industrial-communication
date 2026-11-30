@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- 落盘数据文件权限收紧（收口等保 2.0 对照表 1.6 c)「剩余信息保护」）：历史采样段
+  从 `0o644` 收紧到 `0o600`、目录从 `0o755` 收紧到 `0o700`（`internal/history`）。段里
+  是带设备/点位标签的时序采样数据，目录 `0o755` 会让同机其它用户列出全部段文件名与
+   `.bounds` 边车元数据（哪些设备/点位在何时有多少采样），对「剩余信息保护」是不必要的
+  暴露；与 `internal/audit` 同姿势。`TestDirAndSegmentMode` 钉住目录与段文件权限位
+  （FS 不保留权限位时 skip），变异（目录 `0o700→0o755`）先编译通过再变红、还原复绿。
 - 诊断导出文档级粒度（收口等保 2.0 对照表 1.2 d)「客体到报表/文档级」）：新增
   `GET /api/v1/diagnostics/{artifact}` 端点，与整包 zip（`GET /api/v1/diagnostics/bundle`）
   同级权限（`PermDiagnostics`），但可单独拉取单个工件——`manifest` / `config.redacted` /
