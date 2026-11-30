@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"uic/internal/alarm"
 	"uic/internal/config"
@@ -128,7 +129,14 @@ func redactValue(v any, key string) any {
 		return x
 	case string:
 		if isSecretKey(key) {
-			return "***"
+			return redactedValue
+		}
+		// 字段名不是凭据，但值里可能内嵌 key=value（如 SL 651 驱动把
+		// password 编进 labels.options）。仅当 key 看起来像凭据时才整串
+		// 遮蔽：内嵌 *** 会破坏回填（resolvePlaceholders 只认同路径整体
+		// == ***），而且运维也无法从半个口令里得到任何有用信息。
+		if hasInlineSecret(x) {
+			return redactedValue
 		}
 		return x
 	default:
@@ -139,6 +147,24 @@ func redactValue(v any, key string) any {
 // redactedValue 是 GET /config 用来替换凭据的字面量。apply 时必须把它
 // 还原回当前配置里的真实值。
 const redactedValue = "***"
+
+// hasInlineSecret 判断一个字符串值里是否内嵌了「key=value 且 key 像凭据」
+// 的片段，分隔符为逗号、分号或空白。用于覆盖「字段名不是凭据、凭据藏在值里」
+// 的形态（典型：SL 651 的 labels.options 里写 password=1234）。
+func hasInlineSecret(s string) bool {
+	for _, field := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || unicode.IsSpace(r)
+	}) {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok || v == "" {
+			continue
+		}
+		if k = strings.TrimSpace(k); k != "" && driver.LooksSecret(k) {
+			return true
+		}
+	}
+	return false
+}
 
 // fillRedacted 把提交配置里的 *** 占位符还原成当前配置里的对应值。
 //

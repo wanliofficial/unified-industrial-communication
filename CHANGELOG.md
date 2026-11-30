@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （body: `{"except":"<token>"}`），Open 模式拒绝，`authenticate` 在 TokenFresh/
   SessionAlive 后新增 `Revoked` 检查，吊销立即生效。审计留痕（操作者 + 被吊销用户 /
   吊销条数）。
+- 内嵌凭据串脱敏（收口等保 2.0 对照表 1.6 c)「剩余信息保护」的真实泄露面）：此前
+  脱敏只按「字段名是否像凭据」判断，SL 651 与 DLT645 驱动把通信密码编进
+  `labels.options`（如 `retries=2,password=1234`），字段名 `options` 不含凭据片段，
+  导致 `GET /api/v1/config` 与诊断包的 `config.redacted` 整串明文回显设备口令。新增
+  `hasInlineSecret`：按逗号/分号/空白切分字符串值，任一 `k=v` 的 `k` 命中
+  `driver.LooksSecret` 时把**整串**替换为 `***`。不把 `***` 内嵌进串内，是为了让
+  `resolvePlaceholders` 走「同路径整体 == ***」的既有回填路径，`GET → 改一个字段 →
+  apply` 的运维路径不会把设备口令写坏；无凭据的 options 原样保留，不过度脱敏。
 
 ## [0.1.0] - 2026-11-29
 

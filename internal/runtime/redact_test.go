@@ -229,6 +229,92 @@ func TestRedactJSONMasksSNMPCredentials(t *testing.T) {
 	}
 }
 
+// TestRedactJSONMasksInlineCredentials 验证：凭据藏在「字段名不是凭据、但值里
+// 内嵌 key=value」的字符串里（如 SL 651 驱动把 password 编进 labels.options），
+// 整串必须被遮蔽成 ***。否则 GET /config 与诊断包会明文回显设备密码。
+//
+// 设计要点：遮蔽的是**整串**而非把 *** 嵌进串内。这样回填（fillRedacted）走
+// 「该字段整体 == ***」的既有路径，不会把某段 password 写回成字面量 *** 而
+// 破坏设备口令。
+func TestRedactJSONMasksInlineCredentials(t *testing.T) {
+	raw := []byte(`{
+	  "channels": [{"id": "ch-sl", "protocol": "sl651"}],
+	  "devices": [{
+	    "id": "station01",
+	    "labels": {
+	      "options": "retries=2,gap=30ms,center=1,password=1234,query=all",
+	      "address": "7"
+	    }
+	  }]
+	}`)
+	out, err := redactJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if strings.Contains(s, "password=1234") {
+		t.Fatalf("内嵌口令未脱敏：\n%s", s)
+	}
+	// 整个 options 字段被替换为 ***（而非内嵌 ***）。
+	if !strings.Contains(s, `"options": "***"`) {
+		t.Fatalf("期望 options 整体遮蔽，实得：\n%s", s)
+	}
+	// 不含凭据的字段保留。
+	if !strings.Contains(s, `"address": "7"`) {
+		t.Fatalf("非凭据字段被误伤：\n%s", s)
+	}
+}
+
+// TestRedactJSONKeepsPlainOptions 验证：options 里没有凭据形态的 key=value 时
+// 不遮蔽（否则运维看不清正常开关，过度脱敏同样是可用性缺陷）。
+func TestRedactJSONKeepsPlainOptions(t *testing.T) {
+	raw := []byte(`{"devices":[{"id":"d","labels":{"options":"retries=2,gap=30ms,query=all","address":"7"}}]}`)
+	out, err := redactJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "retries=2,gap=30ms,query=all") {
+		t.Fatalf("无凭据的 options 被误遮蔽：\n%s", s)
+	}
+}
+
+// TestResolvePlaceholdersRestoresInlineSecret 验证内嵌口令走「整串遮蔽」后能
+// 原样回填：这是选择整串遮蔽而非嵌 *** 的根本理由——apply 时 resolvePlaceholders
+// 只认同路径整体 == *** 的占位符，半个 *** 会把设备口令写坏。
+func TestResolvePlaceholdersRestoresInlineSecret(t *testing.T) {
+	cur := map[string]any{
+		"devices": []any{map[string]any{
+			"id": "station01",
+			"labels": map[string]any{
+				"options": "retries=2,password=1234,query=all",
+				"address": "7",
+			},
+		}},
+	}
+	sub := map[string]any{
+		"devices": []any{map[string]any{
+			"id": "station01",
+			"labels": map[string]any{
+				"options": "***", // 运维 GET 后原样写回
+				"address": "8",   // 同时改了别的字段
+			},
+		}},
+	}
+	got, err := resolvePlaceholders(sub, cur, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := got.(map[string]any)["devices"].([]any)[0].(map[string]any)
+	labels := dev["labels"].(map[string]any)
+	if labels["options"] != "retries=2,password=1234,query=all" {
+		t.Fatalf("options 未回填：%v", labels["options"])
+	}
+	if labels["address"] != "8" {
+		t.Fatalf("非占位符字段被覆盖：%v", labels["address"])
+	}
+}
+
 // TestResolvePlaceholdersRestoresCommunity 验证往返：脱敏后的 *** 在原路径
 // 上被还原成当前值。社区名与 v3 口令都必须能「GET 后原样写回」而不丢。
 func TestResolvePlaceholdersRestoresCommunity(t *testing.T) {
