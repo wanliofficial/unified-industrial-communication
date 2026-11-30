@@ -324,7 +324,11 @@ func New(opt Options) (*Runtime, error) {
 	out := io.Writer(os.Stderr)
 	var logFile io.Closer
 	if f.Logging.File != "" {
-		fh, err := os.OpenFile(f.Logging.File, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		// 0o600 而非 0o644：应用日志会带设备 ID、错误文本，极端情况下还可能
+		// 夹带上报载荷片段。日志路径由运维显式配置（可落在任意位置），不该默认
+		// 对同机其它用户可读——与审计/历史/outbox 落盘文件同姿势（等保 1.6 c)
+		// 剩余信息保护）。运维若刻意要共享日志文件给非属主账号读，可显式 chmod。
+		fh, err := os.OpenFile(f.Logging.File, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("runtime: log file: %w", err)
 		}

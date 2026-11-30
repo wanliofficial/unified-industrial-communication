@@ -135,6 +135,41 @@ func newHarnessTuned(t *testing.T, dir string, mutate func(cfg map[string]any), 
 	return h
 }
 
+// TestLogFileMode 钉住应用日志文件 0o600：日志会带设备 ID/错误文本，极端情况下
+// 还可能夹带上报载荷片段，路径由运维任意配置，不该默认对同机其它用户可读——
+// 与审计/历史/outbox 落盘文件同姿势（等保 1.6 c 剩余信息保护）。FS 不保留权限
+// 位时 skip。变异：日志 OpenFile 0o600 → 0o644 先编译通过再变红、还原复绿。
+func TestLogFileMode(t *testing.T) {
+	base := t.TempDir()
+	// 探测文件系统是否保留权限位；不保留则跳过。
+	probe := filepath.Join(base, "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(probe); err == nil && info.Mode().Perm() != 0o600 {
+		t.Skipf("filesystem does not preserve permission bits (probe mode %o)", info.Mode().Perm())
+	}
+
+	dir := filepath.Join(base, "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(base, "app.log")
+	h := newHarnessAt(t, dir, func(cfg map[string]any) {
+		l := cfg["logging"].(map[string]any)
+		l["file"] = logPath
+	})
+	defer h.rt.Stop(5 * time.Second)
+
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("log file not created: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("log file mode = %o, want 600", mode)
+	}
+}
+
 func (h *harness) do(method, path, body string) (int, []byte) {
 	h.t.Helper()
 	var rdr *strings.Reader
