@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -389,5 +390,57 @@ func TestClosedStoreRejectsWrites(t *testing.T) {
 	}
 	if err := s.Flush(); err != ErrClosed {
 		t.Fatalf("flush err = %v, want ErrClosed", err)
+	}
+}
+
+// TestDirAndFileMode 钉住 outbox 目录 0o700、WAL 段文件 0o600：WAL 里是断网
+// 时尚未投递的北向载荷（发往 MQTT/Sparkplug 的设备读数），目录若 0o755 会让
+// 同机其它用户列出全部 WAL 文件名与游标元数据。与 internal/audit /
+// internal/history 同姿势。FS 不保留权限位时（如某些容器 FS）skip。
+func TestDirAndFileMode(t *testing.T) {
+	base := t.TempDir()
+	// 探测文件系统是否保留权限位；不保留则跳过。
+	probe := filepath.Join(base, "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(probe); err == nil && info.Mode().Perm() != 0o600 {
+		t.Skipf("filesystem does not preserve permission bits (probe mode %o)", info.Mode().Perm())
+	}
+
+	dir := filepath.Join(base, "outbox") // 不存在 → Open 以 0o700 创建
+	s, err := Open(dir, Options{Sync: true})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := s.Enqueue("s1", "k0", []byte(`{"i":0}`), time.Now()); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("outbox dir mode = %o, want 700", mode)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".wal") {
+			continue // .cursor 走 atomicWrite 的 CreateTemp，本就是 0o600
+		}
+		fi, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := fi.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", e.Name(), mode)
+		}
 	}
 }

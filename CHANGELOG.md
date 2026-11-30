@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- Outbox 落盘数据文件权限收紧（收口等保 2.0 对照表 1.6 c)「剩余信息保护」）：断网补发的
+  WAL 缓冲段从 `0o644` 收紧到 `0o600`、目录从 `0o755` 收紧到 `0o700`（`internal/outbox`）。
+  WAL 里是尚未投递到 MQTT/Sparkplug 的北向载荷（设备读数），目录 `0o755` 会让同机其它
+  用户列出全部 WAL 文件名与游标元数据。与 `internal/audit` / `internal/history` 同姿势，
+  `TestDirAndFileMode` 钉住目录与 WAL 段权限位（FS 不保留权限位时 skip），变异（目录
+  `0o700→0o755`）先编译通过再变红、还原复绿。
 - 落盘数据文件权限收紧（收口等保 2.0 对照表 1.6 c)「剩余信息保护」）：历史采样段
   从 `0o644` 收紧到 `0o600`、目录从 `0o755` 收紧到 `0o700`（`internal/history`）。段里
   是带设备/点位标签的时序采样数据，目录 `0o755` 会让同机其它用户列出全部段文件名与

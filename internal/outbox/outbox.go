@@ -124,7 +124,7 @@ func Open(dir string, opt Options) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("outbox: dir required")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("outbox: mkdir: %w", err)
 	}
 	s := &Store{dir: dir, opt: opt.withDefaults(), sinks: map[string]*sink{}}
@@ -165,7 +165,7 @@ func (s *Store) loadSink(name string) error {
 		return fmt.Errorf("outbox: read cursor: %w", err)
 	}
 
-	f, err := os.OpenFile(dataPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(dataPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("outbox: open wal: %w", err)
 	}
@@ -471,7 +471,7 @@ func (s *Store) compact(k *sink) error {
 		return err
 	}
 	tmpPath := k.dataPath + ".tmp"
-	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("outbox: compact create: %w", err)
 	}
