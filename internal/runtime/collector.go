@@ -67,12 +67,8 @@ func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driv
 		if rt.ext == nil {
 			return nil, httpapi.Errf(500, "runtime.ext_unavailable", "channel %q: driver process manager not initialized", ch.ID)
 		}
-		opt := driverproc.Options{
-			Command: ch.Ext.Command,
-			Env:     ch.Ext.Env,
-			Dir:     ch.Ext.Dir,
-			Log:     rt.log.With("device", dev.ID, "channel", ch.ID, "protocol", ch.Protocol, "ext", true),
-		}
+		opt := extDriverOptions(ch)
+		opt.Log = rt.log.With("device", dev.ID, "channel", ch.ID, "protocol", ch.Protocol, "ext", true)
 		ad, err := rt.ext.Driver(ch.Protocol, opt)
 		if err != nil {
 			return nil, httpapi.Errf(422, "config.ext_driver",
@@ -85,6 +81,41 @@ func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driv
 		return nil, httpapi.Errf(422, "config.invalid_protocol", "protocol %q not registered", ch.Protocol)
 	}
 	return d, nil
+}
+
+// extDriverOptions 从通道的 ext 块构造宿主选项。键只看 Command/Env/Dir（Log 不参与），
+// 因此 resolveDriver 与 reconcileExtDrivers 必须用同一个构造函数，否则对账会算错键。
+func extDriverOptions(ch model.Channel) driverproc.Options {
+	return driverproc.Options{
+		Command: ch.Ext.Command,
+		Env:     ch.Ext.Env,
+		Dir:     ch.Ext.Dir,
+	}
+}
+
+// reconcileExtDrivers 按「最终配置还需哪些进程外驱动」回收不再被引用的子进程。
+//
+// 判据是「仍有设备挂在该 ext 通道上」：没有设备引用时，子进程即使还活着也只是
+// 空占资源。与 KeepOnly 的对账语义配套，避免热更新移除通道/设备后子进程常驻。
+func (r *Runtime) reconcileExtDrivers(channels []model.Channel, devices []model.Device) {
+	if r.ext == nil {
+		return
+	}
+	chans := make(map[string]model.Channel, len(channels))
+	for _, ch := range channels {
+		chans[ch.ID] = ch
+	}
+	keep := make(map[string]bool, len(channels))
+	for _, d := range devices {
+		ch, ok := chans[d.ChannelID]
+		if !ok || ch.Ext == nil {
+			continue
+		}
+		keep[r.ext.Key(ch.Protocol, extDriverOptions(ch))] = true
+	}
+	if stopped := r.ext.KeepOnly(keep); len(stopped) > 0 {
+		r.log.Info("driverproc_reclaimed", "protocols", stopped)
+	}
 }
 
 // CheckDriverBindings 校验每条通道声明的协议与传输方式是否匹配。

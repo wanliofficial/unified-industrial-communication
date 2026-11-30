@@ -15,9 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `driver.Driver`/`Conn`，采集层零改动。子进程崩溃只影响走它的设备，主采集循环其余
   设备照常；传输层失败归类 `ErrDisconnected + Temporary` 以触发重连重拉。选择
   `net/rpc` 而非 gRPC 是为守住 ADR-0001 的单二进制/可交叉编译/零 CGO，详见 ADR-0006
-  （含如实登记的缺口：无二进制签名、无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力、
-  热更新不立即回收子进程）。端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、
-  握手拒绝与崩溃隔离。
+  （含如实登记的缺口：无二进制签名、无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力）。
+  端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、握手拒绝与崩溃隔离。热更新移除
+  ext 通道/设备时，`Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收
+  子进程（`Manager.KeepOnly`），与旧 collector 异步 `Close` 的时序解耦，避免「改点位→
+  驱动进程误重启」。
 - Outbox 落盘数据文件权限收紧（收口等保 2.0 对照表 1.6 c)「剩余信息保护」）：断网补发的
   WAL 缓冲段从 `0o644` 收紧到 `0o600`、目录从 `0o755` 收紧到 `0o700`（`internal/outbox`）。
   WAL 里是尚未投递到 MQTT/Sparkplug 的北向载荷（设备读数），目录 `0o755` 会让同机其它

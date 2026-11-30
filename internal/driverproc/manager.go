@@ -76,6 +76,33 @@ func (m *Manager) Close() error {
 	return first
 }
 
+// Key 返回 (protoID, opt) 对应的宿主键。热更新时用它计算「当前配置还需要哪些
+// 宿主」，与 KeepOnly 配合做回收。Log 不参与键。
+func (m *Manager) Key(protoID string, opt Options) string {
+	return managerKey(protoID, opt)
+}
+
+// KeepOnly 停止并移除键不在 keep 里的宿主，返回被回收的协议 ID 列表。
+//
+// 采用「按配置对账」而不是「每个 collector 引用计数」：热更新里旧 collector 的
+// Close 是异步的（scheduler.Remove 起 goroutine 关连接），引用计数会在「旧设备
+// 重建」的窗口里瞬间归零，把仍在用的子进程误杀再重拉——一次改点位就重启驱动。
+// 对账只看「最终配置还需要谁」，与 Close 的时序无关。
+func (m *Manager) KeepOnly(keep map[string]bool) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var stopped []string
+	for k, a := range m.entries {
+		if keep[k] {
+			continue
+		}
+		_ = a.host.Stop()
+		delete(m.entries, k)
+		stopped = append(stopped, a.protoID)
+	}
+	return stopped
+}
+
 // managerKey 把「协议 + 完整启动参数」哈希成一个稳定键。
 func managerKey(protoID string, opt Options) string {
 	raw, _ := json.Marshal(struct {

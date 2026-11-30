@@ -240,6 +240,45 @@ func TestManagerDriverAndMeta(t *testing.T) {
 	}
 }
 
+// TestManagerKeepOnly 验证热更新回收：不再被任何设备引用的宿主会被停止并移除
+// （子进程不常驻），仍被引用的宿主保持同一实例（不因一次配置变更重启驱动）。
+func TestManagerKeepOnly(t *testing.T) {
+	mgr := driverproc.NewManager(nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	opt := driverproc.Options{Command: []string{uicBinary(t), "-driverproc", "-protocol", "virtual"}}
+
+	ad, err := mgr.Driver("virtual", opt)
+	if err != nil {
+		t.Fatalf("Driver: %v", err)
+	}
+	key := mgr.Key("virtual", opt)
+
+	// 仍被引用：保留且不重建。
+	if stopped := mgr.KeepOnly(map[string]bool{key: true}); len(stopped) != 0 {
+		t.Fatalf("KeepOnly stopped kept entry: %v", stopped)
+	}
+	ad2, err := mgr.Driver("virtual", opt)
+	if err != nil {
+		t.Fatalf("Driver after keep: %v", err)
+	}
+	if ad2 != ad {
+		t.Fatal("kept entry must not be recreated")
+	}
+
+	// 无人引用：停止并移除；再次获取应重新拉起（新实例）。
+	stopped := mgr.KeepOnly(map[string]bool{})
+	if len(stopped) != 1 || stopped[0] != "virtual" {
+		t.Fatalf("KeepOnly stopped = %v, want [virtual]", stopped)
+	}
+	ad3, err := mgr.Driver("virtual", opt)
+	if err != nil {
+		t.Fatalf("Driver after reclaim: %v", err)
+	}
+	if ad3 == ad {
+		t.Fatal("reclaimed entry must be recreated on next Driver")
+	}
+}
+
 // TestSubprocessCrashIsolates 验证 G7 的核心验收标准：「进程外驱动故障不影响主进程」。
 //
 // 它做三件事：

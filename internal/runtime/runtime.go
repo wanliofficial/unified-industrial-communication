@@ -1242,6 +1242,10 @@ func (r *Runtime) reload(before *config.File) []string {
 	r.syncOPCUA(after, before)
 	r.mu.Unlock()
 
+	// 回收不再被任何设备引用的进程外驱动子进程（热更新移除通道/设备）。
+	// 放在锁外：KeepOnly 会 Stop 子进程（可能等待），不该持 runtime.mu。
+	r.reconcileExtDrivers(after.Channels, after.Devices)
+
 	// 通知放在锁外：它会走网络（Sparkplug 补 DDEATH、json 清 retained
 	// 状态），带 3 秒超时。持锁做网络 IO 会让一次配置变更把所有 collector
 	// 查找阻塞到 Broker 超时。
