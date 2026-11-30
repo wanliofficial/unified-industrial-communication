@@ -1966,3 +1966,58 @@ func TestSealControlPayload(t *testing.T) {
 		t.Fatal("field ciphertext must not be accepted as control payload")
 	}
 }
+
+// TestValidateClusterTLS 守护 raft 传输层 mTLS 配置（等保 1.5 a) 传输保密性）：
+// 启用后证书必须配齐且成对，缺一项就 fail-fast——绝不静默退回明文 transport。
+func TestValidateClusterTLS(t *testing.T) {
+	registerDrivers(t)
+
+	// 构造一个「启用了集群」的文件（单节点即可，TLS 校验与是否多节点无关）。
+	base := func() *File {
+		f := baseFile()
+		f.Cluster = &Cluster{Enabled: true, Listen: "127.0.0.1:7000"}
+		return f
+	}
+
+	ok := map[string]func(*File){
+		"TLS 未配置（明文，向后兼容）": func(f *File) {},
+		"TLS 显式 disabled": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: false}
+		},
+		"cert+key+ca 配齐": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: true, CertFile: "c.pem", KeyFile: "k.pem", CAFile: "ca.pem"}
+		},
+	}
+	for name, mut := range ok {
+		f := base()
+		mut(f)
+		if err := f.Validate(); err != nil {
+			t.Fatalf("%s: expected valid, got %v", name, err)
+		}
+	}
+
+	bad := map[string]func(*File){
+		"enabled 但三件套全缺（拒绝明文 transport）": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: true}
+		},
+		"cert 有 key 无（半配）": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: true, CertFile: "c.pem", CAFile: "ca.pem"}
+		},
+		"key 有 cert 无（半配）": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: true, KeyFile: "k.pem", CAFile: "ca.pem"}
+		},
+		"缺 caFile（无法双向认证）": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: true, CertFile: "c.pem", KeyFile: "k.pem"}
+		},
+		"disabled 却残留证书字段（多半忘了开 enabled）": func(f *File) {
+			f.Cluster.TLS = &ClusterTLS{Enabled: false, CertFile: "c.pem", KeyFile: "k.pem", CAFile: "ca.pem"}
+		},
+	}
+	for name, mut := range bad {
+		f := base()
+		mut(f)
+		if err := f.Validate(); err == nil {
+			t.Fatalf("%s: expected validation error", name)
+		}
+	}
+}

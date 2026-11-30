@@ -329,6 +329,27 @@ type Cluster struct {
 	// 单节点部署由 runtime 自动置 true，无需配置；多节点必须恰好一台为 true。
 	Bootstrap bool   `json:"bootstrap,omitempty"`
 	Peers     []Peer `json:"peers,omitempty"`
+	// TLS 非 nil 且 enabled=true 时，raft 节点间传输走 mTLS（传输加密 + 双向证书
+	// 认证）。nil/false 时为明文 TCP（默认，向后兼容存量集群配置）。见
+	// internal/consensus/tls.go。
+	TLS *ClusterTLS `json:"tls,omitempty"`
+}
+
+// ClusterTLS 描述 raft 节点间传输的 TLS（mTLS）参数。
+//
+// 为什么是 opt-in 而不是默认开启：存量集群配置的规范化输出不应凭空多出字段，
+// 且 TLS 需要证书分发与运维流程，默认开启会让「没准备好证书的部署」直接启动失败。
+// 与 server.tls / northbound.mqtt.tls 一致采用显式 enabled 开关；启用后证书配置
+// 不全在配置期 fail-fast（不会静默退回明文）。
+type ClusterTLS struct {
+	Enabled bool `json:"enabled"`
+	// CertFile 是本节点证书（含私钥对应的公钥）的 PEM 路径。与 KeyFile 必须成对。
+	CertFile string `json:"certFile,omitempty"`
+	// KeyFile 是本节点私钥的 PEM 路径。与 CertFile 必须成对。
+	KeyFile string `json:"keyFile,omitempty"`
+	// CAFile 是签发/信任对端证书的 PEM 路径（自签场景把各节点证书都放进来）。
+	// 同时用作客户端的 RootCAs 与服务端的 ClientCAs，实现双向认证。
+	CAFile string `json:"caFile,omitempty"`
 }
 
 // Peer 是一个集群成员：身份 + raft transport 地址。
@@ -732,6 +753,10 @@ func (f *File) validateCluster() error {
 	if strings.TrimSpace(c.DataDir) == "" {
 		c.DataDir = "raft"
 	}
+	// 先校验 TLS（单节点/多节点都要）：TLS 是节点间传输的安全属性，与是否多节点无关。
+	if err := f.validateClusterTLS(c); err != nil {
+		return err
+	}
 	if len(c.Peers) == 0 {
 		// 单节点集群：Bootstrap 由 runtime 置 true，本节点恒为 leader。
 		return nil
@@ -779,6 +804,34 @@ func (f *File) validateCluster() error {
 	}
 	if !self {
 		return fmt.Errorf("cluster.peers: nodeId %q must appear in peers (include this node)", c.NodeID)
+	}
+	return nil
+}
+
+// validateClusterTLS 校验 raft 传输层 TLS（mTLS）配置。
+//
+// 启用后证书必须配齐且成对：certFile/keyFile 是本文件，caFile 是对端信任根。
+// 缺一项就 fail-fast——绝不在「以为开了 TLS」的情况下静默退回明文 transport，
+// 那等于把控制面流量（可能含配置凭据）暴露在链路上。未启用时若残留证书字段，
+// 也提示用户（多半是忘了把 enabled 打开）。
+func (f *File) validateClusterTLS(c *Cluster) error {
+	t := c.TLS
+	if t == nil || !t.Enabled {
+		if t != nil && (t.CertFile != "" || t.KeyFile != "" || t.CAFile != "") {
+			return errors.New("cluster.tls: certFile/keyFile/caFile require cluster.tls.enabled=true (these do nothing while TLS is disabled)")
+		}
+		return nil
+	}
+	hasCert := t.CertFile != ""
+	hasKey := t.KeyFile != ""
+	if hasCert != hasKey {
+		return errors.New("cluster.tls: certFile and keyFile must be configured together")
+	}
+	if !hasCert {
+		return errors.New("cluster.tls: enabled but no certFile/keyFile (refusing to fall back to plaintext raft transport)")
+	}
+	if strings.TrimSpace(t.CAFile) == "" {
+		return errors.New("cluster.tls: caFile is required (peers' certificates must be verifiable for mutual TLS)")
 	}
 	return nil
 }

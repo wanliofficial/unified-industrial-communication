@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"time"
 )
@@ -140,4 +141,15 @@ type Options struct {
 	HeartbeatTimeout   time.Duration
 	ElectionTimeout    time.Duration
 	LeaderLeaseTimeout time.Duration
+
+	// TLS 非 nil 时，节点间 raft transport 走 TLS（mTLS）：本节点的 *tls.Config
+	// 须含自身证书（Certificates）、对端信任池（RootCAs，用于客户端验证服务端）、
+	// 以及 ClientAuth=RequireAndVerifyClientCert + ClientCAs（用于服务端要求并验证
+	// 客户端证书）。nil 时退回明文 TCP（NewTCPTransport）。
+	//
+	// 为什么暴露原始 *tls.Config 而不是路径：consensus 不碰文件 IO/证书加载（那些是
+	// runtime/config 的事），只负责「拿到 config 就包成 TLS transport」。构造 config
+	// 的单一入口在 runtime.openConsensus（含相对路径解析、MinVersion 钉 1.2、日志
+	// 不含口令）。
+	TLS *tls.Config
 }

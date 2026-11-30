@@ -180,10 +180,35 @@ func (c *raftConsensus) resolveBackend(opts Options) (*raftBackend, error) {
 		return nil, fmt.Errorf("consensus: file snapshot store: %w", err)
 	}
 	// advertise=nil 表示用 bindAddr 自身作为对外地址；maxPool=2、timeout=10s。
-	trans, err := raft.NewTCPTransport(opts.Addr, nil, 2, 10*time.Second, io.Discard)
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("consensus: tcp transport: %w", err)
+	//
+	// TLS 模式：opts.TLS 非 nil 时，用 TLS stream layer 承载节点间传输（mTLS，
+	// 协议下限 TLS 1.2，无明文回退）；否则退回明文 TCP（NewTCPTransport）。
+	// close 保存底层 transport 的关闭函数：两种 transport 的 Close 语义不同
+	// （NetworkTransport.Close vs TCPTransport.Close），但都关闭 listener。
+	var trans raft.Transport
+	var closeTrans func() error
+	if opts.TLS != nil {
+		stream, serr := newTLSStreamLayer(opts.Addr, opts.TLS)
+		if serr != nil {
+			_ = store.Close()
+			return nil, serr
+		}
+		ntc := &raft.NetworkTransportConfig{
+			Stream:  stream,
+			MaxPool: 2,
+			Timeout: 10 * time.Second,
+		}
+		nt := raft.NewNetworkTransportWithConfig(ntc)
+		trans = nt
+		closeTrans = nt.Close
+	} else {
+		t, terr := raft.NewTCPTransport(opts.Addr, nil, 2, 10*time.Second, io.Discard)
+		if terr != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("consensus: tcp transport: %w", terr)
+		}
+		trans = t
+		closeTrans = t.Close
 	}
 	return &raftBackend{
 		logs:   store,
@@ -192,7 +217,7 @@ func (c *raftConsensus) resolveBackend(opts Options) (*raftBackend, error) {
 		trans:  trans,
 		// Shutdown 时关闭 transport 与 bbolt。
 		cleanup: func() error {
-			terr := trans.Close()
+			terr := closeTrans()
 			serr := store.Close()
 			if terr != nil {
 				return terr

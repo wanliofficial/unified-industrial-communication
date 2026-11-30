@@ -3,19 +3,27 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"uic/internal/alarm"
+	"uic/internal/config"
 	"uic/internal/config/envelope"
 	"uic/internal/consensus"
 	"uic/internal/model"
 	"uic/internal/northbound/httpapi"
+	"uic/internal/tlscert"
 )
 
 // fakeConsensus 是 Runtime 的测试替身：可以任意切角色、任意制造提交失败，
@@ -939,6 +947,84 @@ func TestCommandReplicatedByInner(t *testing.T) {
 //
 // 不注入 KEK 时如实退回明文（sealed=false），与配置文件「无 KEK 即明文落盘」
 // 保持同一姿势——测试同时钉住这一点，避免把「没加密」伪装成「加密了」。
+// TestBuildClusterTLS 守护 runtime 侧把 cluster.tls 配置装配成 mTLS 传输配置：
+// 启用后必须把 cert/key/ca 都装载、协议下限钉 TLS 1.2、双向认证开启；加载失败
+// （缺文件/坏 CA）一律 fail-fast，绝不带病启动把控制面暴露成明文。
+func TestBuildClusterTLS(t *testing.T) {
+	cert, err := tlscert.Generate("127.0.0.1", time.Hour)
+	if err != nil {
+		t.Fatalf("generate cert: %v", err)
+	}
+	// 自签证书：把它的 DER 同时作为 cert 与 ca 文件（测试只校验装配，不做握手）。
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})
+	keyDER, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey.(*ecdsa.PrivateKey))
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+
+	write := func(name string, data []byte) string {
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return p
+	}
+	certPath := write("node.pem", certPEM)
+	keyPath := write("node.key", keyPEM)
+	caPath := write("ca.pem", certPEM)
+
+	rt := &Runtime{dataDir: t.TempDir()}
+
+	t.Run("disabled returns nil", func(t *testing.T) {
+		if cfg, err := rt.buildClusterTLS(&config.Cluster{}); err != nil || cfg != nil {
+			t.Fatalf("disabled: cfg=%v err=%v, want nil/nil", cfg, err)
+		}
+	})
+
+	t.Run("enabled builds mTLS config", func(t *testing.T) {
+		c := &config.Cluster{TLS: &config.ClusterTLS{
+			Enabled: true, CertFile: certPath, KeyFile: keyPath, CAFile: caPath,
+		}}
+		cfg, err := rt.buildClusterTLS(c)
+		if err != nil {
+			t.Fatalf("buildClusterTLS: %v", err)
+		}
+		if cfg.MinVersion != tls.VersionTLS12 {
+			t.Fatalf("MinVersion = 0x%x, want TLS1.2", cfg.MinVersion)
+		}
+		if cfg.ClientAuth != tls.RequireAndVerifyClientCert {
+			t.Fatalf("ClientAuth = %v, want RequireAndVerifyClientCert", cfg.ClientAuth)
+		}
+		if len(cfg.Certificates) != 1 {
+			t.Fatalf("Certificates = %d, want 1", len(cfg.Certificates))
+		}
+		if cfg.RootCAs == nil || cfg.ClientCAs == nil {
+			t.Fatal("RootCAs and ClientCAs must both be set for mutual TLS")
+		}
+	})
+
+	t.Run("missing cert file fails fast", func(t *testing.T) {
+		c := &config.Cluster{TLS: &config.ClusterTLS{
+			Enabled: true, CertFile: filepath.Join(t.TempDir(), "nope.pem"),
+			KeyFile: keyPath, CAFile: caPath,
+		}}
+		if _, err := rt.buildClusterTLS(c); err == nil {
+			t.Fatal("missing cert file must fail fast")
+		}
+	})
+
+	t.Run("bad CA file fails fast", func(t *testing.T) {
+		badCA := write("bad-ca.pem", []byte("not a pem"))
+		c := &config.Cluster{TLS: &config.ClusterTLS{
+			Enabled: true, CertFile: certPath, KeyFile: keyPath, CAFile: badCA,
+		}}
+		if _, err := rt.buildClusterTLS(c); err == nil {
+			t.Fatal("invalid CA file must fail fast")
+		}
+	})
+}
+
 func TestClusterApplyConfigSealsSecrets(t *testing.T) {
 	const secret = "super-secret-pw"
 	addMQTT := func(cfg map[string]any) {

@@ -18,6 +18,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,6 +206,15 @@ func (r *Runtime) openConsensus(f *config.File) error {
 	single := len(peers) <= 1
 	bootstrap := c.Bootstrap || single
 
+	// cluster.tls 非 nil 且 enabled 时，构造 mTLS 配置（传输加密 + 双向证书认证），
+	// 让节点间 raft 流量不再明文。证书路径相对基于 storage.dir 解析（与集群
+	// dataDir 同基准）。任何加载错误都在启动期 fail-fast——带病启动等于把
+	// 控制面暴露成明文，比拒绝启动更危险。日志只记路径，绝不打印私钥内容。
+	raftTLS, err := r.buildClusterTLS(c)
+	if err != nil {
+		return err
+	}
+
 	cs, err := consensus.New(consensus.Options{
 		NodeID:    nodeID,
 		Addr:      c.Listen,
@@ -213,6 +224,7 @@ func (r *Runtime) openConsensus(f *config.File) error {
 		Peers:     []consensus.Server{{ID: nodeID, Addr: c.Listen}},
 		LogOutput: os.Stderr,
 		LogLevel:  "warn",
+		TLS:       raftTLS,
 	}, r)
 	if err != nil {
 		return fmt.Errorf("runtime: cluster: %w", err)
@@ -221,6 +233,10 @@ func (r *Runtime) openConsensus(f *config.File) error {
 	r.nodeID = nodeID
 	r.clusterAddr = c.Listen
 	r.setRoleSince(time.Now())
+	if raftTLS != nil {
+		r.log.Info("cluster_tls_enabled", "nodeId", nodeID, "listen", c.Listen,
+			"certFile", c.TLS.CertFile, "caFile", c.TLS.CAFile)
+	}
 	if !single && !c.Bootstrap {
 		// 非种子节点要等 leader 经 AddServer 加入，这里说明清楚，免得
 		// 运维看到「一直 candidate」去查网络。
@@ -229,6 +245,53 @@ func (r *Runtime) openConsensus(f *config.File) error {
 	r.log.Info("cluster_started", "nodeId", nodeID, "listen", c.Listen,
 		"bootstrap", bootstrap, "peers", len(peers), "dataDir", dataDir)
 	return nil
+}
+
+// buildClusterTLS 根据 cluster.tls 配置构造节点间 raft 传输用的 mTLS 配置。
+//
+// 未启用（TLS 为 nil 或 enabled=false）返回 (nil, nil)：退回明文 TCP，与
+// 存量集群配置一致。启用则构造一份双向认证配置：
+//   - Certificates：本节点证书（mTLS 出示给对端）；
+//   - RootCAs：客户端验证服务端用的信任池（装 caFile）；
+//   - ClientCAs + ClientAuth=RequireAndVerifyClientCert：服务端要求并验证
+//     客户端证书——没有合法客户端证书的对端连不进集群，防止「任意能连通的主机
+//     冒充成员」；
+//   - MinVersion 钉 TLS 1.2：与服务端/客户端其余链路一致，不接受 TLS 1.0/1.1。
+//
+// 证书路径相对基于 storage.dir（与集群 raft dataDir 同基准）解析。加载失败一律
+// 返回错误、fail-fast：带病启动等于把控制面暴露成明文，比拒绝启动更危险。日志侧
+// 只调用方记录路径，本函数不打印任何私钥内容。
+func (r *Runtime) buildClusterTLS(c *config.Cluster) (*tls.Config, error) {
+	if c.TLS == nil || !c.TLS.Enabled {
+		return nil, nil
+	}
+	resolve := func(p string) string {
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(r.dataDir, p)
+	}
+	certPath, keyPath, caPath := resolve(c.TLS.CertFile), resolve(c.TLS.KeyFile), resolve(c.TLS.CAFile)
+
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("runtime: cluster.tls load cert/key: %w", err)
+	}
+	pem, err := os.ReadFile(caPath)
+	if err != nil {
+		return nil, fmt.Errorf("runtime: cluster.tls read ca: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("runtime: cluster.tls ca %q contains no valid PEM certificate", caPath)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{pair},
+		RootCAs:      pool,
+		ClientCAs:    pool,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		MinVersion:   tls.VersionTLS12,
+	}, nil
 }
 
 func cloneCluster(c *config.Cluster) *config.Cluster {

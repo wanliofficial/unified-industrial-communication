@@ -44,8 +44,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给新副本时不再出现口令明文。
   - 未注入 KEK 时如实退回明文（`sealed=false` / 旧格式快照），与配置文件
     「无 KEK 即明文落盘」保持同一姿势，不假装加密。
-  仍未 TLS 化 raft transport（`raft.NewTCPTransport`），节点间协议帧与非凭据
-  业务字段仍需现场网络隔离——这一边界已在对照表如实标注。
+- raft 节点间传输 mTLS（收口等保 2.0 对照表 1.5 a) 传输保密性）：此前 raft 用
+  `raft.NewTCPTransport` 明文承载控制面流量，日志/快照/成员表可被链路窃听。
+  新增 `cluster.tls`（`enabled`/`certFile`/`keyFile`/`caFile`），开启后
+  `internal/consensus` 用 `tlsStreamLayer`（`tls.NewListener` + `tls.Client`）承载
+  transport，协议下限钉 TLS 1.2、双向证书认证（服务端 `RequireAndVerifyClientCert`
+  + 客户端验证服务端）。配置期 `config.validateClusterTLS` fail-fast（启用却缺
+  cert/key/ca、半配证书、disabled 却残留证书字段一律拒绝），启动期
+  `runtime.buildClusterTLS` 加载失败即拒绝，**绝不静默退回明文**。`cluster.tls`
+  默认关闭（opt-in），未启用时保持原明文 TCP 行为以兼容存量集群，此边界已在
+  对照表如实标注。
+- 测试：`TestTLSStreamLayerMutualAuth`（合法 mTLS / 客户端不信服务端 CA / 服务端
+  不信客户端 CA 三路）、`TestClusterTransportTLS`（真实 TCP + mTLS 三节点选主与
+  日志复制）、`TestConsensusNewProductionBackendWithTLS`（生产 bbolt 路径端口确实说
+  TLS）、`TestValidateClusterTLS`、`TestBuildClusterTLS`。变异验证：去掉 ClientAuth /
+  去掉 RootCAs / MinVersion 降到 TLS1.0 / resolveBackend 忽略 opts.TLS 退明文 /
+  Dial 不补 ServerName / 校验漏 caFile——六处均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

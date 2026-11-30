@@ -165,17 +165,24 @@ flock 与 MQTT 软选主都无法覆盖后三者——这正是「分布式强�
   "enabled": false,
   "nodeId": "",                  // 缺省复用 instanceid
   "dataDir": "raft",             // 相对 dataDir
-  "listen": "0.0.0.0:7000",      // raft Transport
+  "listen": "10.0.0.1:7000",     // raft Transport：必须是可被对端路由的固定 host:port（不可用 0.0.0.0，raft 拒绝非可广告地址）
   "peers": [                      // >=3 才启用多副本；<=1 或空 = 单节点 always-leader
     {"id":"uic-<site>-<a>","addr":"10.0.0.1:7000"},
     {"id":"uic-<site>-<b>","addr":"10.0.0.2:7000"},
     {"id":"uic-<site>-<c>","addr":"10.0.0.3:7000"}
-  ]
+  ],
+  "tls": {                         // 可选：开启后节点间 raft 传输走 mTLS（默认关闭=明文 TCP）
+    "enabled": false,
+    "certFile": "pki/node.pem",   // 本节点证书（相对 dataDir 解析）
+    "keyFile": "pki/node.key",    // 本节点私钥，与 certFile 成对
+    "caFile": "pki/ca.pem"        // 对端信任根（RootCAs + ClientCAs，双向认证）
+  }
 }
 ```
 
 - **默认 `enabled: false`**：退化为单节点 always-leader，零外部依赖、行为与今天一致。
 - `peers` 含本节点自身 `nodeId`；`peers` 数量 < 3 时拒绝启用多副本（2 节点无多数派意义），fail-fast 配置报错。
+- **`tls.enabled` 默认 `false`（opt-in）**：未启用时保持明文 TCP 兼容存量集群；启用后证书必须配齐（certFile/keyFile 成对、caFile 必填），缺一项在配置期 `validateClusterTLS` 即拒绝，证书加载失败在启动期 `buildClusterTLS` 即拒绝——**绝不静默退回明文**。协议下限钉 TLS 1.2，双向证书认证（mTLS），见 §9。
 - 进 `Canonical()` 哈希，版本化与回滚天然支持。
 
 ---
@@ -268,8 +275,13 @@ raft 复制的是控制面状态机，其中 **`apply_config` 载荷携带 canon
   篡改/域标签不符一律 fail-closed。
 - **状态机快照**：`Snapshot()` 整份封装成 `sealedSnapshot`，`Restore()` 解开；
   旧格式裸快照仍可读（向后兼容）。
-- **诚实边界**：未注入 KEK 时如实明文（与配置文件同姿势）；raft transport
-  仍是明文 TCP，节点间协议帧与点位写值/确认记录等非凭据业务字段仍依赖现场
-  网络隔离。TLS 化 raft transport 是下一步候选，不在本决策内假装完成。
+- **传输加密（mTLS）**：`cluster.tls` 开启后，`internal/consensus/tls.go` 的
+  `tlsStreamLayer` 用 TLS 承载 raft transport（`tls.NewListener`/`tls.Client`），
+  协议下限 TLS 1.2、双向证书认证（服务端 `RequireAndVerifyClientCert` + 客户端
+  验证服务端），配置期 `validateClusterTLS` fail-fast、启动期 `buildClusterTLS`
+  加载失败即拒绝，不做明文回退。
+- **诚实边界**：未注入 KEK 时如实明文（与配置文件同姿势）；`cluster.tls` 默认
+  不开启，未启用时节点间仍是明文 TCP，节点间协议帧与点位写值/确认记录等
+  非凭据业务字段仍依赖现场网络隔离。
 
 > 一句话收尾：**当产品方向是分布式强一致时，零依赖必须让位——但让位不等于放任，用可审计的有限依赖把 raft 接进来，用单一共识层把控制面复制成一致状态机。**
