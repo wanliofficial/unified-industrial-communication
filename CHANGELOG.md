@@ -15,7 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `driver.Driver`/`Conn`，采集层零改动。子进程崩溃只影响走它的设备，主采集循环其余
   设备照常；传输层失败归类 `ErrDisconnected + Temporary` 以触发重连重拉。选择
   `net/rpc` 而非 gRPC 是为守住 ADR-0001 的单二进制/可交叉编译/零 CGO，详见 ADR-0006
-  （含如实登记的缺口：无二进制签名、无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力）。
+  （含如实登记的缺口：无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力）。
+   执行前二进制校验（收口 G7「签名」缺口）：`ExtDriver.SHA256`（版本哈希）或
+   `PubKey`+`SigFile`（ed25519 detached 验签）二选一，`verifyBinary` 在 `cmd.Start()`
+   （fork/exec）之前对将运行的可执行文件核验，失败拒绝拉起、不产生半开监督状态；
+   `Channel.Validate` 配置期拦「互斥/成对/hex 非法」，未配置即放行并告警
+   （`driverproc_binary_unverified`）。复用 `internal/upgrade` 的标准库密码学原语但独立
+   实现。单测 + e2e（`TestSpawnRejectsTamperedBinary` / `TestSpawnAcceptsMatchingDigest`）
+   覆盖摘要匹配/不匹配、验签正负、篡改拒跑，两个变异体（比对恒过、验签恒过）先编译
+   通过再变红、还原复绿。
   端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、握手拒绝与崩溃隔离。热更新移除
   ext 通道/设备时，`Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收
   子进程（`Manager.KeepOnly`），与旧 collector 异步 `Close` 的时序解耦，避免「改点位→

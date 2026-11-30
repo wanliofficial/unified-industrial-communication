@@ -90,6 +90,9 @@ func extDriverOptions(ch model.Channel) driverproc.Options {
 		Command: ch.Ext.Command,
 		Env:     ch.Ext.Env,
 		Dir:     ch.Ext.Dir,
+		SHA256:  ch.Ext.SHA256,
+		PubKey:  ch.Ext.PubKey,
+		SigFile: ch.Ext.SigFile,
 	}
 }
 

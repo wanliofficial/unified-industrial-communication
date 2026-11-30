@@ -71,7 +71,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 
 ### 4.2 宿主侧（`internal/driverproc/host.go` / `adapter.go` / `manager.go`）
 
-- `Host`：一个子进程。`spawn()` 继承父进程环境（避免丢 `PATH`）、注入 `UIC_DRIVERPROC_SOCK`、带超时重试 `rpc.Dial("unix", …)`、握手校验版本与驱动 ID。
+- `Host`：一个子进程。`spawn()` 先 `verifyBinary` 对将运行的可执行文件做摘要/验签核验（见 §4.4），通过后继承父进程环境（避免丢 `PATH`）、注入 `UIC_DRIVERPROC_SOCK`、带超时重试 `rpc.Dial("unix", …)`、握手校验版本与驱动 ID。
 - 子进程 stdout/stderr 经互斥 writer 转发到父进程 stderr。
 - 退出监督：`cmd.Wait` 的 goroutine 调用 `handleExit(cmd, err)`，按 `cmd` 身份比对清理（避免误杀新子进程），记崩溃计数并计算指数退避（基数 500ms，上限 2⁵ 倍）。
 - `ensureUp()` 在退避未到期时**不持锁睡眠**，避免挡住其它设备采集。
@@ -85,9 +85,18 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 - guest 侧同样校验 host 的版本与驱动 ID（双向版本闸）。
 - 子进程退出时 `CloseAll` 关闭残留连接。
 
+### 4.5 执行前二进制校验（`internal/driverproc/signature.go`）
+
+- **信任根落在 fork/exec 之前**：`verifyBinary` 在 `cmd.Start()` 前对 `exec.Command` 解析出的绝对路径（即真正被运行的文件）核验，校验失败直接返回、不进入监督状态。
+- **两种互斥方式**（配置期 `Channel.Validate` 保证互斥与成对）：
+  - `SHA256`：重算可执行文件摘要，与期望 hex 用 `subtle.ConstantTimeCompare` 比对——只锁定版本，防传输/落盘被篡改或替换。
+  - `PubKey` + `SigFile`：`ed25519.Verify` 验 detached 签名——同时证明来源与完整性，适用第三方驱动。
+- **未配置即放行并告警**：校验是可选加固而非强制门槛，未配置时记 `driverproc_binary_unverified` 告警，把「没校验」显式化，不静默当作通过。
+- **与 `internal/upgrade` 的关系**：复用同样的标准库密码学原语，但独立实现——upgrade 面向「安装前校验 `.pkg` 整包」，此处面向「运行前校验单个可执行文件」，共享原理、不共享包路径。
+
 ### 4.4 配置与装配（`internal/model` / `internal/config` / `internal/runtime`）
 
-- `model.Channel` 新增 `ext` 块（`command` / `env` / `dir`）；`Channel.Validate` 要求 `ext.command` 非空。
+- `model.Channel` 新增 `ext` 块（`command` / `env` / `dir` / `sha256` / `pubkey` / `sigfile`）；`Channel.Validate` 要求 `ext.command` 非空，并校验 `sha256`/`pubkey` 互斥、`pubkey`/`sigfile` 成对、二者 hex 合法。
 - `resolveDriver`（`collector.go`）：`ext` 非空 → `Manager.Driver` 拉起/复用子进程并取回真实 `Meta`；否则 → 进程内注册表。**`ext` 优先于同 ID 的内置驱动**，避免「配了隔离却悄悄退回进程内」。
 - `runtime.Stop` 在采集协程全部退出后关闭管理器，回收全部子进程。
 
@@ -98,7 +107,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 | 缺口 | 影响 | 后续 |
 |---|---|---|
 | `uic -check` 不拉起子进程，故不校验 ext 驱动的传输/TLS/地址类型能力 | `-check` 通过但运行时可能因能力不匹配失败 | 运行时 `resolveDriver` 取回 `Meta` 后已做传输校验；`-check` 可增加「可选拉起」开关 |
-| 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | 对应 G7「签名」项，未落地 |
+| 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | **已落地**：`ExtDriver.SHA256`（版本哈希）或 `PubKey`+`SigFile`（ed25519 detached 验签）二选一；`verifyBinary` 在 `cmd.Start()`（fork/exec）**之前**对将运行的可执行文件做核验，校验失败拒绝拉起，不产生半开监督状态。配置期 `Channel.Validate` 已拦「互斥/成对/hex 非法」。未配校验时放行并 `driverproc_binary_unverified` 告警（校验是可选加固，非强制）。复用 `internal/upgrade` 的标准库密码学原语但独立实现 |
 | 无资源限制（cgroup/内存/CPU）与沙箱 | 恶意/失控子进程可耗尽主机资源 | 依赖外部 systemd 约束，未内置 |
 | Windows 无 UDS | 进程外驱动当前仅 Unix 可用 | 可加 `tcp://127.0.0.1` 回退（需配合令牌鉴权） |
 | 热更新移除 ext 通道/设备时回收其子进程 | **已落地**：`Manager.KeepOnly` + `Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收，与旧 collector 异步 `Close` 的时序解耦（避免「改点位→驱动进程误重启」） | 完成 |

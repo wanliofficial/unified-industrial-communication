@@ -9,6 +9,8 @@ package driverproc_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -277,6 +279,45 @@ func TestManagerKeepOnly(t *testing.T) {
 	if ad3 == ad {
 		t.Fatal("reclaimed entry must be recreated on next Driver")
 	}
+}
+
+// TestSpawnRejectsTamperedBinary 验证执行前二进制校验：当 ext.sha256 声明的摘要与
+// 真实可执行文件不符时，host 在 fork/exec 之前就拒绝拉起（信任根落在执行前，而非
+// 子进程跑起来才暴露）。
+func TestSpawnRejectsTamperedBinary(t *testing.T) {
+	bin := uicBinary(t)
+	host := driverproc.NewHost(driverproc.Options{
+		Command: []string{bin, "-driverproc", "-protocol", "virtual"},
+		// 真实 uic 的 sha256 不会等于全零——必然不符，应被拒。
+		SHA256: hex.EncodeToString(make([]byte, sha256.Size)),
+	}, "virtual")
+	err := host.EnsureUpForTest()
+	if err == nil {
+		_ = host.StopForTest()
+		t.Fatal("expected spawn to reject binary with wrong sha256")
+	}
+	if !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("err = %v, want sha256 mismatch", err)
+	}
+}
+
+// TestSpawnAcceptsMatchingDigest 验证正向路径：声明的摘要与真实二进制一致时，校验
+// 放行、子进程正常握手（证明校验不会误伤合法部署）。
+func TestSpawnAcceptsMatchingDigest(t *testing.T) {
+	bin := uicBinary(t)
+	raw, rerr := os.ReadFile(bin)
+	if rerr != nil {
+		t.Fatalf("read binary: %v", rerr)
+	}
+	sum := sha256.Sum256(raw)
+	host := driverproc.NewHost(driverproc.Options{
+		Command: []string{bin, "-driverproc", "-protocol", "virtual"},
+		SHA256:  hex.EncodeToString(sum[:]),
+	}, "virtual")
+	if err := host.EnsureUpForTest(); err != nil {
+		t.Fatalf("matching digest should pass verification and handshake: %v", err)
+	}
+	_ = host.StopForTest()
 }
 
 // TestSubprocessCrashIsolates 验证 G7 的核心验收标准：「进程外驱动故障不影响主进程」。

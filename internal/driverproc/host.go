@@ -41,6 +41,13 @@ type Options struct {
 	Env []string
 	// Dir 是子进程工作目录（可空=继承）。
 	Dir string
+	// SHA256 是子进程可执行文件的期望 sha256 十六进制摘要。非空则执行前逐字节
+	// 核验（常量时间比对），不符拒绝拉起。与 PubKey 互斥。
+	SHA256 string
+	// PubKey 是 ed25519 公钥十六进制；非空则要求 detached 签名验签（见 SigFile）。
+	PubKey string
+	// SigFile 是 detached 签名文件路径（相对 Dir 或绝对）。与 PubKey 成对。
+	SigFile string
 	// Log 是子进程日志（stdout/stderr 转发到此）。可空。
 	Log *slog.Logger
 	// RestartBackoff 是重启退避基数；0 用默认。
@@ -144,6 +151,13 @@ func (h *Host) spawn() error {
 
 	cmd := exec.Command(h.opt.Command[0], h.opt.Command[1:]...)
 	cmd.Dir = h.opt.Dir
+	// 执行前二进制校验：在 fork/exec 之前对将要运行的可执行文件做验签/摘要核验。
+	// 这是「信任根落在执行前」的落点——即便 PATH 被污染、或二进制被替换，也要在
+	// 真正运行它之前拦下，而不是等子进程跑起来再发现版本不对。校验失败直接返回，
+	// 不产生半开的监督状态（cmd 尚未 Start）。
+	if err := verifyBinary(cmd.Path, h.opt); err != nil {
+		return err
+	}
 	// 子进程环境：必须从 os.Environ() 起手。cmd.Env 一旦非 nil，Go 就不再继承
 	// 父进程环境——只写 UIC_DRIVERPROC_SOCK 会让子进程丢掉 PATH/HOME 等，连
 	// 动态库解析都可能失败。

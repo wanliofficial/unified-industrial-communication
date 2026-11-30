@@ -110,7 +110,10 @@ func managerKey(protoID string, opt Options) string {
 		Command []string
 		Env     []string
 		Dir     string
-	}{protoID, opt.Command, opt.Env, opt.Dir})
+		SHA256  string
+		PubKey  string
+		SigFile string
+	}{protoID, opt.Command, opt.Env, opt.Dir, opt.SHA256, opt.PubKey, opt.SigFile})
 	sum := sha256.Sum256(raw)
 	return protoID + ":" + hex.EncodeToString(sum[:16])
 }

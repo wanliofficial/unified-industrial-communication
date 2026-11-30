@@ -1,6 +1,9 @@
 package model
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"strings"
@@ -128,6 +131,48 @@ func TestChannelValidate(t *testing.T) {
 	c.Timeout = 0
 	if c.EffectiveTimeout() != 3*time.Second {
 		t.Fatalf("default timeout = %v", c.EffectiveTimeout())
+	}
+}
+
+func TestChannelValidateExt(t *testing.T) {
+	good := func() Channel {
+		return Channel{
+			ID:        "ch1",
+			Protocol:  "ext:foo",
+			Transport: Transport{Kind: "tcp", Address: "127.0.0.1:1"},
+			Ext:       &ExtDriver{Command: []string{"uic", "-driverproc", "-protocol", "foo"}},
+		}
+	}
+	// 仅 Command：合法（向后兼容，不配校验也能起）。
+	if err := good().Validate(); err != nil {
+		t.Fatalf("command-only ext should pass: %v", err)
+	}
+	// 合法 SHA256。
+	c := good()
+	c.Ext.SHA256 = hex.EncodeToString(make([]byte, sha256.Size))
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid sha256 should pass: %v", err)
+	}
+	// 合法 PubKey + SigFile。
+	c = good()
+	c.Ext.PubKey = hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	c.Ext.SigFile = "uic.sig"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid pubkey+sigfile should pass: %v", err)
+	}
+	for name, mut := range map[string]func(*Channel){
+		"no command":          func(c *Channel) { c.Ext.Command = nil },
+		"both sha and key":    func(c *Channel) { c.Ext.SHA256 = "aa"; c.Ext.PubKey = "bb" },
+		"bad sha hex":         func(c *Channel) { c.Ext.SHA256 = "zz" },
+		"bad pubkey hex":      func(c *Channel) { c.Ext.PubKey = "zz"; c.Ext.SigFile = "s" },
+		"key without sigfile": func(c *Channel) { c.Ext.PubKey = "aa" },
+		"sigfile without key": func(c *Channel) { c.Ext.SigFile = "s" },
+	} {
+		cc := good()
+		mut(&cc)
+		if err := cc.Validate(); err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
 	}
 }
 

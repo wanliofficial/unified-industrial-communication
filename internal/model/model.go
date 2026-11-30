@@ -6,6 +6,7 @@
 package model
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -879,6 +880,15 @@ type ExtDriver struct {
 	Env []string `json:"env,omitempty"`
 	// Dir 是子进程工作目录。空表示继承主进程。
 	Dir string `json:"dir,omitempty"`
+	// SHA256 是子进程可执行文件的期望 sha256 十六进制摘要。非空时，主进程在
+	// 执行前必须算出可执行文件的摘要与其逐字节比对（常量时间），不符即拒绝拉起。
+	// 用于不关心发布者、只锁定版本哈希的场景。与 PubKey 互斥：二选一。
+	SHA256 string `json:"sha256,omitempty"`
+	// PubKey 是 ed25519 公钥的十六进制。非空表示要求「已签名 + 验签」：SigFile 必须
+	// 同时给出，主进程读取可执行文件与 detached 签名文件做 ed25519.Verify。二选一。
+	PubKey string `json:"pubkey,omitempty"`
+	// SigFile 是 detached 签名文件的路径（相对于 Dir，或绝对路径）。与 PubKey 成对。
+	SigFile string `json:"sigfile,omitempty"`
 }
 
 // Channel 是一条物理或逻辑链路，是并发与故障的边界。
@@ -976,6 +986,24 @@ func (c Channel) Validate() error {
 	if c.Ext != nil {
 		if len(c.Ext.Command) == 0 || c.Ext.Command[0] == "" {
 			return fmt.Errorf("channel %q: ext.command required (argv[0] must be the driver process binary)", c.ID)
+		}
+		// 二进制校验：SHA256 与 PubKey 互斥（二选一），PubKey 必须与 SigFile 成对。
+		// hex 摘要合法性在此处拦下，避免子进程拉起时才失败、留下半开的监督状态。
+		if c.Ext.SHA256 != "" && c.Ext.PubKey != "" {
+			return fmt.Errorf("channel %q: ext.sha256 and ext.pubkey are mutually exclusive (choose one)", c.ID)
+		}
+		if c.Ext.SHA256 != "" {
+			if _, err := hex.DecodeString(c.Ext.SHA256); err != nil {
+				return fmt.Errorf("channel %q: ext.sha256 must be hex: %v", c.ID, err)
+			}
+		}
+		if (c.Ext.PubKey == "") != (c.Ext.SigFile == "") {
+			return fmt.Errorf("channel %q: ext.pubkey and ext.sigfile must be given together", c.ID)
+		}
+		if c.Ext.PubKey != "" {
+			if _, err := hex.DecodeString(c.Ext.PubKey); err != nil {
+				return fmt.Errorf("channel %q: ext.pubkey must be hex: %v", c.ID, err)
+			}
 		}
 	}
 	switch c.Transport.Kind {
