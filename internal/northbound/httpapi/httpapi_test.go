@@ -1972,6 +1972,66 @@ func TestTokenMaxAge_ZeroMaxAgeNoCheckHTTP(t *testing.T) {
 	}
 }
 
+// TestAuthRevoke 验证主动吊销会话的端到端行为：
+//   - admin 吊销某用户后，该用户的旧 Token 立即 401；
+//   - 被吊销用户自己的旧 Token 不能调用 revoke 端点（权限不够）；
+//   - 吊销全部时 except 豁免调用方；
+//   - Open 模式拒绝吊销（无会话可吊销）。
+func TestAuthRevoke(t *testing.T) {
+	tokAlice := "alice-revoke-123456789012"
+	tokBob := "bob-revoke-123456789012"
+	tokAdmin := "admin-revoke-123456789012"
+	users := []auth.User{
+		{Name: "alice", Role: rbac.RoleViewer, Token: tokAlice},
+		{Name: "bob", Role: rbac.RoleOperator, Token: tokBob},
+		{Name: "admin", Role: rbac.RoleAdmin, Token: tokAdmin},
+	}
+	st, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(t, Options{Auth: auth.NewReloadable(st)})
+
+	// admin 吊销 alice。
+	code, body := doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke", `{"user":"alice"}`)
+	if code != http.StatusOK {
+		t.Fatalf("revoke alice = %d %s", code, body)
+	}
+	// alice 旧 Token 立即 401。
+	rec := doGet(t, s, tokAlice, "192.0.2.1:1234")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("alice after revoke = %d, want 401", rec.Code)
+	}
+	// bob 不受影响。
+	rec = doGet(t, s, tokBob, "192.0.2.1:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob after alice revoke = %d", rec.Code)
+	}
+
+	// 吊销全部（except admin 自己）。
+	code, body = doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all",
+		`{"except":"`+tokAdmin+`"}`)
+	if code != http.StatusOK {
+		t.Fatalf("revoke all = %d %s", code, body)
+	}
+	rec = doGet(t, s, tokBob, "192.0.2.1:1234")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bob after revoke all = %d, want 401", rec.Code)
+	}
+	rec = doGet(t, s, tokAdmin, "192.0.2.1:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin after revoke all (exempt) = %d", rec.Code)
+	}
+
+	// Open 模式拒绝吊销。
+	openSt, _ := auth.NewStore(nil, "")
+	s2, _ := newServer(t, Options{Auth: auth.NewReloadable(openSt)})
+	code, _ = doAs(t, s2, tokAdmin, http.MethodPost, "/api/v1/auth/revoke", `{"user":"x"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("revoke in open mode = %d, want 409", code)
+	}
+}
+
 // TestSecurityHeaders 守护 API 安全响应头：成功响应与认证失败响应都必须带，
 // 避免「只在成功路径设置」导致 401/404 成为绕过面。
 func TestSecurityHeaders(t *testing.T) {

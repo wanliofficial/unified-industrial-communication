@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -69,16 +70,27 @@ type entry struct {
 // 替代方案是让 HTTP 层每次请求回调 runtime 取表，但那会把「HTTP 层怎么拿
 // 身份」变成一个运行时依赖，测试里必须造一个 runtime。这里把「可替换」做成
 // 凭据表自身的属性：调用方只看到 Authenticate/Open/Users，替换对它是透明的。
-type Reloadable struct{ v atomic.Pointer[Store] }
+type Reloadable struct {
+	v atomic.Pointer[Store]
+
+	// revMu 保护 revoked。revoked 是「已主动吊销的 Token 哈希」集合：key=Token
+	// 的 sha256，value=吊销时刻。它刻意**不随 Store 热更新而清空**——一次配置
+	// 应用/回滚会整体替换 Store（新 Token 哈希），但「某会话已被踢下线」这件事
+	// 必须跨热更新持续有效，否则热更新一条无关配置就能悄悄把已吊销的会话放回来。
+	revMu   sync.Mutex
+	revoked map[[32]byte]time.Time
+}
 
 // NewReloadable 包装一份凭据表。
 func NewReloadable(st *Store) *Reloadable {
-	r := &Reloadable{}
+	r := &Reloadable{revoked: map[[32]byte]time.Time{}}
 	r.v.Store(st)
 	return r
 }
 
 // Set 原子替换凭据表。已在进行中的请求继续用旧表完成，新请求立刻用新表。
+//
+// 注意：Set **不**清空 revoked——吊销是跨热更新持续的（见 Reloadable 字段注释）。
 func (r *Reloadable) Set(st *Store) { r.v.Store(st) }
 
 // Store 返回当前凭据表。
@@ -102,6 +114,69 @@ func (r *Reloadable) Len() int { return r.Store().Len() }
 
 // Users 见 Store.Users。
 func (r *Reloadable) Users() []Principal { return r.Store().Users() }
+
+// Revoked 报告给定 Token 哈希是否已被主动吊销。
+//
+// 吊销按「Token 哈希」记，而非用户名：热更新把用户的 Token 换成新的（新哈希）
+// 后，旧哈希的吊销记录自然不再命中——相当于「换 Token 即恢复」，这是预期语义
+// （吊销当前会话，而不是封禁用户名永世）。Open 模式下不校验（认证本身被关闭）。
+func (r *Reloadable) Revoked(sum [32]byte) bool {
+	if r == nil || r.Store() == nil || r.Store().Open() {
+		return false
+	}
+	r.revMu.Lock()
+	defer r.revMu.Unlock()
+	_, ok := r.revoked[sum]
+	return ok
+}
+
+// RevokeUser 吊销指定用户的全部会话，返回被吊销的 Token 条数。
+// 用户不存在时返回 0（不报错：重复吊销是幂等的，且避免泄露「该用户是否存在」）。
+// 已吊销的 Token 重复调用返回 0（幂等）。
+func (r *Reloadable) RevokeUser(user string) int {
+	if r == nil {
+		return 0
+	}
+	sums := r.Store().HashesOf(user)
+	if len(sums) == 0 {
+		return 0
+	}
+	r.revMu.Lock()
+	defer r.revMu.Unlock()
+	now := time.Now()
+	n := 0
+	for _, s := range sums {
+		if _, exists := r.revoked[s]; !exists {
+			r.revoked[s] = now
+			n++
+		}
+	}
+	return n
+}
+
+// RevokeAll 吊销全部会话，except 除外（用于「吊销所有会话但保留调用方自己」，
+// 避免管理员在处置事件时把自己踢下线）。返回被吊销的 Token 条数（幂等：已吊销
+// 的 Token 不计入返回值）。
+func (r *Reloadable) RevokeAll(except [32]byte) int {
+	if r == nil {
+		return 0
+	}
+	sums := r.Store().HashesOfAll()
+	r.revMu.Lock()
+	defer r.revMu.Unlock()
+	now := time.Now()
+	n := 0
+	for _, s := range sums {
+		if s == except {
+			continue
+		}
+		if _, exists := r.revoked[s]; !exists {
+			r.revoked[s] = now
+			n++
+		}
+	}
+	return n
+}
 
 // Store 是凭据表。构造后不可变，因此并发安全。
 type Store struct {
@@ -204,6 +279,34 @@ func (s *Store) Len() int {
 		return 0
 	}
 	return len(s.entries)
+}
+
+// HashesOf 返回用户名对应的全部 Token 哈希（可能 0 或多条——配置里同名用户
+// 配了多个 Token）。供「按用户吊销会话」把用户名翻译成要禁用的 Token 哈希。
+// 只读、不暴露哈希以外的任何信息。
+func (s *Store) HashesOf(user string) [][32]byte {
+	if s == nil {
+		return nil
+	}
+	var out [][32]byte
+	for i := range s.entries {
+		if s.entries[i].principal.User == user {
+			out = append(out, s.entries[i].sum)
+		}
+	}
+	return out
+}
+
+// HashesOfAll 返回全部 Token 哈希。供「吊销全部会话」一次性禁用所有凭据。
+func (s *Store) HashesOfAll() [][32]byte {
+	if s == nil {
+		return nil
+	}
+	out := make([][32]byte, len(s.entries))
+	for i := range s.entries {
+		out[i] = s.entries[i].sum
+	}
+	return out
 }
 
 // Users 返回全部身份（不含 Token），供 /api/v1/auth/me 与 UI 使用。

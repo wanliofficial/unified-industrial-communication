@@ -144,6 +144,37 @@ func TestRBACEndpoints(t *testing.T) {
 	}
 }
 
+// TestRBACRevokeEndpoints 验证吊销会话端点的权限边界，不干扰 TestRBACEndpoints
+// 的共享服务器状态（吊销会实际修改 Reloadable.revoked，因此必须独立起服务器）。
+func TestRBACRevokeEndpoints(t *testing.T) {
+	s, tok, _ := newRBACServer(t)
+
+	type tc struct {
+		name   string
+		token  string
+		method string
+		path   string
+		body   string
+		want   int
+	}
+	cases := []tc{
+		{"viewer cannot revoke user", tok["viewer"], http.MethodPost, "/api/v1/auth/revoke", `{"user":"ops"}`, http.StatusForbidden},
+		{"viewer cannot revoke all", tok["viewer"], http.MethodPost, "/api/v1/auth/revoke-all", "{}", http.StatusForbidden},
+		{"operator cannot revoke user", tok["operator"], http.MethodPost, "/api/v1/auth/revoke", `{"user":"root"}`, http.StatusForbidden},
+		{"operator cannot revoke all", tok["operator"], http.MethodPost, "/api/v1/auth/revoke-all", "{}", http.StatusForbidden},
+		{"admin revokes user", tok["admin"], http.MethodPost, "/api/v1/auth/revoke", `{"user":"ops"}`, http.StatusOK},
+		{"admin revokes all except self", tok["admin"], http.MethodPost, "/api/v1/auth/revoke-all", `{"except":"` + tok["admin"] + `"}`, http.StatusOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code, body := doAs(t, s, c.token, c.method, c.path, c.body)
+			if code != c.want {
+				t.Fatalf("%s %s = %d, want %d (%s)", c.method, c.path, code, c.want, body)
+			}
+		})
+	}
+}
+
 // TestDangerCommandNeedsSecondCheck 验证高危命令在 handler 内被二次拦截：
 // 路由级权限只有 PermCommand，operator 有它，但 outbox.drop 不给。
 func TestDangerCommandNeedsSecondCheck(t *testing.T) {

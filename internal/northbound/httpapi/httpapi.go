@@ -63,6 +63,12 @@ type Credentials interface {
 	Users() []auth.Principal
 	// Store 返回底层凭据表，R-4 用它查 Token 创建时间。Reloadable 已有此方法。
 	Store() *auth.Store
+	// Revoked 报告 Token 哈希是否已被主动吊销（POST /auth/revoke 写入）。
+	Revoked(sum [32]byte) bool
+	// RevokeUser 吊销指定用户的全部会话，返回吊销条数。
+	RevokeUser(user string) int
+	// RevokeAll 吊销全部会话（except 除外），返回吊销条数。
+	RevokeAll(except [32]byte) int
 }
 
 // Auditor 是 HTTP 层的审计出口。runtime 实现它；测试可以用假实现。
@@ -695,6 +701,13 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 		}
 		s.opt.Policy.RecordSuccess(s.clientIP(r), sum)
 	}
+	// R-2.4 b) 主动吊销会话：Token 哈希已在吊销表里时直接拒绝，不等超时。
+	if s.opt.Auth != nil {
+		sum := sha256.Sum256([]byte(token))
+		if s.opt.Auth.Revoked(sum) {
+			return Actor{}, false
+		}
+	}
 	return Actor{User: p.User, Role: p.Role}, true
 }
 
@@ -803,6 +816,78 @@ func (s *Server) authUsers(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
+// authRevoke 吊销指定用户的全部会话（POST body: {"user":"..."}）。
+//
+// 需要 PermConfigWrite：吊销会话是改变系统认证状态的动作，与「应用配置」
+// 同级权限。审计留痕（含操作者与被吊销用户）。
+//
+// Open 模式下直接返回 409 拒绝：认证被关闭时不存在「会话」可吊销。
+func (s *Server) authRevoke(w http.ResponseWriter, r *http.Request) error {
+	if s.opt.Auth == nil || s.opt.Auth.Open() {
+		return Errf(http.StatusConflict, "auth.open_mode", "authentication is open; no sessions to revoke")
+	}
+	var req struct {
+		User string `json:"user"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return Errf(http.StatusBadRequest, "auth.bad_request", "invalid JSON body: %v", err)
+	}
+	if req.User == "" {
+		return Errf(http.StatusBadRequest, "auth.bad_request", "user is required")
+	}
+	actor, _ := ActorFrom(r.Context())
+	n := s.opt.Auth.RevokeUser(req.User)
+	if s.opt.Audit != nil {
+		s.opt.Audit.AuditHTTP(AuditEvent{
+			User:      actorName(actor),
+			Role:      string(actor.Role),
+			Action:    "auth.revoke",
+			Target:    string(rbac.PermConfigWrite),
+			Result:    "ok",
+			Code:      "auth.revoke",
+			Message:   fmt.Sprintf("revoked %d sessions for user %q", n, req.User),
+			Remote:    r.RemoteAddr,
+			RequestID: requestID(r),
+		})
+	}
+	writeOK(w, map[string]any{"revoked": n, "user": req.User})
+	return nil
+}
+
+// authRevokeAll 吊销全部会话，except 字段除外（防止管理员把自己踢下线）。
+//
+// 需要 PermConfigWrite。审计留痕。
+func (s *Server) authRevokeAll(w http.ResponseWriter, r *http.Request) error {
+	if s.opt.Auth == nil || s.opt.Auth.Open() {
+		return Errf(http.StatusConflict, "auth.open_mode", "authentication is open; no sessions to revoke")
+	}
+	actor, _ := ActorFrom(r.Context())
+	var req struct {
+		Except string `json:"except"` // 要豁免的 Token 原文（明文），留空=全部吊销
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	var except [32]byte
+	if req.Except != "" {
+		except = sha256.Sum256([]byte(req.Except))
+	}
+	n := s.opt.Auth.RevokeAll(except)
+	if s.opt.Audit != nil {
+		s.opt.Audit.AuditHTTP(AuditEvent{
+			User:      actorName(actor),
+			Role:      string(actor.Role),
+			Action:    "auth.revoke_all",
+			Target:    string(rbac.PermConfigWrite),
+			Result:    "ok",
+			Code:      "auth.revoke_all",
+			Message:   fmt.Sprintf("revoked %d sessions (except one)", n),
+			Remote:    r.RemoteAddr,
+			RequestID: requestID(r),
+		})
+	}
+	writeOK(w, map[string]any{"revoked": n})
+	return nil
+}
+
 // New 构造 HTTP 层并注册全部路由。
 func New(opt Options, be Backend, log *slog.Logger) *Server {
 	if log == nil {
@@ -883,6 +968,8 @@ func (s *Server) routes() {
 	route("GET /api/v1/audit/verify", rbac.PermAuditRead, s.auditVerify)
 	route("GET /api/v1/audit/stats", rbac.PermAuditRead, s.auditStats)
 	route("GET /api/v1/auth/users", rbac.PermAuditRead, s.authUsers)
+	route("POST /api/v1/auth/revoke", rbac.PermConfigWrite, s.authRevoke)
+	route("POST /api/v1/auth/revoke-all", rbac.PermConfigWrite, s.authRevokeAll)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

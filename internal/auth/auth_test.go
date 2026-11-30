@@ -353,3 +353,149 @@ func TestNilReloadableDoesNotPanic(t *testing.T) {
 		t.Fatal("nil reloadable rejected a token")
 	}
 }
+
+// TestHashesOf 验证按用户查哈希、多用户分离、空用户返回空切片。
+func TestHashesOf(t *testing.T) {
+	// NewStore 拒绝同名重复，所以用不同名字构造两个单 Token 用户。
+	st, err := NewStore([]User{
+		{Name: "alice", Role: rbac.RoleAdmin, Token: tok(24, 'a')},
+		{Name: "bob", Role: rbac.RoleViewer, Token: tok(24, 'b')},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceHashes := st.HashesOf("alice")
+	if len(aliceHashes) != 1 {
+		t.Fatalf("HashesOf(alice) = %d, want 1", len(aliceHashes))
+	}
+	bobHashes := st.HashesOf("bob")
+	if len(bobHashes) != 1 {
+		t.Fatalf("HashesOf(bob) = %d, want 1", len(bobHashes))
+	}
+	if len(st.HashesOf("carol")) != 0 {
+		t.Fatal("HashesOf(unknown) non-empty")
+	}
+	if len(st.HashesOf("")) != 0 {
+		t.Fatal("HashesOf(empty) non-empty")
+	}
+
+	// 同名多 Token：直接构造 Store（NewStore 拒绝重复用户名）。
+	multi := &Store{entries: []entry{
+		{principal: Principal{User: "u1", Role: rbac.RoleAdmin}, sum: sha256.Sum256([]byte("t1"))},
+		{principal: Principal{User: "u1", Role: rbac.RoleAdmin}, sum: sha256.Sum256([]byte("t2"))},
+		{principal: Principal{User: "u2", Role: rbac.RoleViewer}, sum: sha256.Sum256([]byte("t3"))},
+	}}
+	if len(multi.HashesOf("u1")) != 2 {
+		t.Fatalf("multi-token HashesOf(u1) = %d, want 2", len(multi.HashesOf("u1")))
+	}
+	if len(multi.HashesOf("u2")) != 1 {
+		t.Fatalf("multi-token HashesOf(u2) = %d, want 1", len(multi.HashesOf("u2")))
+	}
+	if len(multi.HashesOf("")) != 0 || len(multi.HashesOf("x")) != 0 {
+		t.Fatal("multi-token unknown non-empty")
+	}
+}
+
+// TestRevokeUser 验证吊销指定用户会话后，该用户的全部 Token 哈希出现在 revoked 表；
+// 其他用户不受影响；同一用户重复吊销幂等。
+func TestRevokeUser(t *testing.T) {
+	st, err := NewStore([]User{
+		{Name: "alice", Role: rbac.RoleAdmin, Token: tok(24, 'a')},
+		{Name: "bob", Role: rbac.RoleViewer, Token: tok(24, 'b')},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReloadable(st)
+
+	aliceSum := sha256.Sum256([]byte(tok(24, 'a')))
+	bobSum := sha256.Sum256([]byte(tok(24, 'b')))
+
+	// 吊销前：均未吊销。
+	if r.Revoked(aliceSum) || r.Revoked(bobSum) {
+		t.Fatal("no token should be revoked before RevokeUser")
+	}
+
+	n := r.RevokeUser("alice")
+	if n != 1 {
+		t.Fatalf("RevokeUser(alice) = %d, want 1", n)
+	}
+
+	// alice 被吊销。
+	if !r.Revoked(aliceSum) {
+		t.Fatal("alice should be revoked")
+	}
+	// bob 不受影响。
+	if r.Revoked(bobSum) {
+		t.Fatal("bob should not be revoked")
+	}
+	// 重复吊销幂等。
+	if r.RevokeUser("alice") != 0 {
+		t.Fatal("redundant revoke should return 0")
+	}
+}
+
+// TestRevokeAll 验证吊销全部会话：except 豁免调用方；Open 模式不吊销。
+func TestRevokeAll(t *testing.T) {
+	tokA := tok(24, 'a')
+	tokB := tok(24, 'b')
+	st, err := NewStore([]User{
+		{Name: "admin1", Role: rbac.RoleAdmin, Token: tokA},
+		{Name: "admin2", Role: rbac.RoleAdmin, Token: tokB},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReloadable(st)
+
+	exceptSum := sha256.Sum256([]byte(tokA))
+	n := r.RevokeAll(exceptSum)
+	if n != 1 {
+		t.Fatalf("RevokeAll(except=admin1) = %d, want 1", n)
+	}
+	// exceptTok 仍有效。
+	if r.Revoked(exceptSum) {
+		t.Fatal("exempted token should not be revoked")
+	}
+	// 其他被吊销。
+	if !r.Revoked(sha256.Sum256([]byte(tokB))) {
+		t.Fatal("non-exempt token should be revoked")
+	}
+
+	// Open 模式不吊销（认证关闭时无会话概念）。
+	openSt, _ := NewStore(nil, "")
+	r.Set(openSt)
+	if r.RevokeAll([32]byte{}) != 0 {
+		t.Fatal("RevokeAll in open mode should be no-op")
+	}
+}
+
+// TestRevokePersistsAcrossHotSwap 验证吊销记录不因配置热更新而丢失——
+// Set 整体替换凭据表时，revoked 映射必须保留。
+func TestRevokePersistsAcrossHotSwap(t *testing.T) {
+	st1, err := NewStore([]User{
+		{Name: "alice", Role: rbac.RoleAdmin, Token: tok(24, 'a')},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReloadable(st1)
+	r.RevokeUser("alice")
+
+	st2, err := NewStore([]User{
+		{Name: "alice", Role: rbac.RoleAdmin, Token: tok(24, 'x')}, // 新 Token
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Set(st2)
+
+	// 旧 Token 仍然吊销（哈希在 revoked 表里）。
+	if _, ok := r.Authenticate(tok(24, 'a')); ok {
+		t.Fatal("revoked token survived hot swap")
+	}
+	// 新 Token 有效。
+	if _, ok := r.Authenticate(tok(24, 'x')); !ok {
+		t.Fatal("new token should authenticate after hot swap")
+	}
+}
