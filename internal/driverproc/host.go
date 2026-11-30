@@ -1,0 +1,458 @@
+package driverproc
+
+// host.go 是主进程侧：把「一个协议 = 一个独立子进程」的模型包装成标准库的
+// driver.Driver / driver.Conn，让 runtime 采集层零改动（它只认 driver.Get 返回的
+// Driver，不关心这个 Driver 背后是同进程实现还是子进程）。
+//
+// 生命周期（对应「主进程托管子进程 + 监督重启」的决策）：
+//   1. 配置声明某通道的协议 = "ext:<name>"，且 extDrives 注册了 name → host 拉起子进程。
+//   2. 握手：host 发 Hello，guest 回 Hello；ProtocolVersion 不等即拒绝（fail-closed）。
+//   3. 子进程崩溃/退出：host 探测到进程结束 → 标记该子进程所有 Conn 失效 → 下一次
+//      Open/Read 走「重启」路径重新拉起。崩溃只影响走这个子进程的设备，主采集循环
+//      其余设备照常（验收标准「进程外驱动故障不影响主进程」）。
+//   4. 重启退避：连续崩溃用指数退避，避免「拉起→秒崩→再拉起」的崩溃循环烧 CPU。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/rpc"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"uic/internal/driver"
+)
+
+// Options 配置一个进程外驱动宿主。
+type Options struct {
+	// Command 是拉起子进程的可执行命令（argv[0] + args）。通常由配置里的
+	// exec 块给出：binary 路径 + 参数（如 "-driverproc"）。
+	Command []string
+	// ProtocolID 是子进程实现的驱动 ID（握手时校验）。
+	ProtocolID string
+	// Env 是额外传给子进程的环境变量（可空）。
+	Env []string
+	// Dir 是子进程工作目录（可空=继承）。
+	Dir string
+	// Log 是子进程日志（stdout/stderr 转发到此）。可空。
+	Log *slog.Logger
+	// RestartBackoff 是重启退避基数；0 用默认。
+	RestartBackoff time.Duration
+	// HandshakeTimeout 是握手超时；0 用默认。
+	HandshakeTimeout time.Duration
+}
+
+// DefaultRestartBackoff 是重启退避基数。
+const DefaultRestartBackoff = 500 * time.Millisecond
+
+// DefaultHandshakeTimeout 是握手超时。
+const DefaultHandshakeTimeout = 5 * time.Second
+
+// Host 是一个进程外驱动的宿主：管理子进程生命周期 + 提供 net/rpc 客户端。
+//
+// 一个 Host 对应一个子进程，可托管多条 host 侧连接（一个子进程服务同协议的多个
+// 设备是合理的：子进程内部按设备复用协议栈）。Host 本身并发安全。
+type Host struct {
+	opt     Options
+	protoID string
+	log     *slog.Logger
+	// id 是本进程内 Host 的唯一序号。socket 路径必须带上它：否则「同协议不同
+	// 命令」的两个 Host（例如灰度期间新旧两版驱动）会争用同一个 UDS 文件。
+	id uint64
+
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	conn     *rpc.Client
+	sockPath string
+	started  bool
+	// 重启退避状态
+	crashes   int
+	lastCrash time.Time
+	backoff   time.Duration
+	// 子进程退出时关闭所有 host 侧连接（它们的 ConnID 已随子进程消失）
+	onCrash func()
+}
+
+// NewHost 构造一个进程外驱动宿主。
+func NewHost(opt Options, protocolID string) *Host {
+	log := opt.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	if opt.RestartBackoff <= 0 {
+		opt.RestartBackoff = DefaultRestartBackoff
+	}
+	if opt.HandshakeTimeout <= 0 {
+		opt.HandshakeTimeout = DefaultHandshakeTimeout
+	}
+	return &Host{opt: opt, protoID: protocolID, log: log, id: hostSeq.Add(1)}
+}
+
+// hostSeq 给同一进程内的 Host 分配唯一序号（socket 名用）。
+var hostSeq atomic.Uint64
+
+// ensureUp 确保子进程在跑且 RPC 就绪；不在则拉起 + 握手。
+//
+// 并发安全：多个采集器可能在同一时刻首次 Open（各自一条设备 goroutine），用 mu
+// 串行化「判断 + 拉起」。连续崩溃按指数退避延迟重拉，避免「拉起→秒崩→再拉起」
+// 把 CPU 烧光；退避期间不持锁睡眠，避免挡住别的设备的正常采集。
+func (h *Host) ensureUp() error {
+	for {
+		h.mu.Lock()
+		if h.started && h.cmd != nil && h.cmd.Process != nil {
+			h.mu.Unlock()
+			return nil
+		}
+		wait := time.Duration(0)
+		if !h.lastCrash.IsZero() {
+			wait = time.Until(h.lastCrash.Add(h.backoff))
+		}
+		if wait <= 0 {
+			err := h.spawn()
+			if err != nil {
+				// 拉起失败同样计入退避：二进制路径写错时不要让采集器以全速重试。
+				h.crashes++
+				h.backoff = h.opt.RestartBackoff * time.Duration(1<<min(h.crashes, 5))
+				h.lastCrash = time.Now()
+			}
+			h.mu.Unlock()
+			return err
+		}
+		h.mu.Unlock()
+		time.Sleep(wait)
+	}
+}
+
+// spawn 拉起子进程并完成握手。调用方须持锁。
+func (h *Host) spawn() error {
+	if len(h.opt.Command) == 0 {
+		return errors.New("driverproc: empty command")
+	}
+	sockPath, err := h.socketPath()
+	if err != nil {
+		return err
+	}
+	// 清理上一次可能残留的 socket 文件（子进程崩溃未清理）。
+	_ = os.Remove(sockPath)
+
+	cmd := exec.Command(h.opt.Command[0], h.opt.Command[1:]...)
+	cmd.Dir = h.opt.Dir
+	// 子进程环境：必须从 os.Environ() 起手。cmd.Env 一旦非 nil，Go 就不再继承
+	// 父进程环境——只写 UIC_DRIVERPROC_SOCK 会让子进程丢掉 PATH/HOME 等，连
+	// 动态库解析都可能失败。
+	env := append(os.Environ(), h.opt.Env...)
+	env = append(env, "UIC_DRIVERPROC_SOCK="+sockPath)
+	cmd.Env = env
+	// stdout/stderr 合流转发到父进程 stderr：子进程日志与主进程日志在同一处，
+	// 排障不用翻两份文件。用互斥写避免两路并发写交错成花屏。
+	lw := &lockedWriter{w: os.Stderr}
+	cmd.Stdout = lw
+	cmd.Stderr = lw
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("driverproc: start subprocess: %w", err)
+	}
+	h.log.Info("driverproc_spawned", "proto", h.protoID, "pid", cmd.Process.Pid, "sock", sockPath)
+
+	// 后台回收子进程，退出即触发崩溃处理（标记失效 + 退避）。
+	go func() {
+		err := cmd.Wait()
+		h.handleExit(cmd, err)
+	}()
+
+	// 子进程创建 UDS 需要一点时间，立刻 Dial 常见 "no such file"。带超时重试：
+	// 既覆盖慢启动，也保证子进程根本没起来时不会永久阻塞。
+	client, err := h.dialRetry(sockPath)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("driverproc: dial subprocess rpc: %w", err)
+	}
+	// 握手：版本 + 驱动身份双向校验，不匹配即 fail-closed。
+	if err := h.handshake(client); err != nil {
+		_ = client.Close()
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("driverproc: handshake: %w", err)
+	}
+	h.cmd = cmd
+	h.conn = client
+	h.sockPath = sockPath
+	h.started = true
+	h.crashes = 0
+	h.backoff = 0
+	return nil
+}
+
+// dialRetry 在 HandshakeTimeout 内反复尝试连接 UDS，覆盖子进程的启动延迟。
+func (h *Host) dialRetry(sockPath string) (*rpc.Client, error) {
+	deadline := time.Now().Add(h.opt.HandshakeTimeout)
+	var lastErr error
+	for {
+		client, err := rpc.Dial("unix", sockPath)
+		if err == nil {
+			return client, nil
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			return nil, lastErr
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// handshake 校验版本与驱动 ID。
+func (h *Host) handshake(client *rpc.Client) error {
+	var hello Hello
+	hello.ProtocolVersion = ProtocolVersion
+	hello.DriverID = h.protoID
+	var reply Hello
+	// 用带超时的 Call，避免子进程起不来时 host 永久阻塞。
+	done := make(chan error, 1)
+	go func() { done <- client.Call("Service.Handshake", hello, &reply) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-time.After(h.opt.HandshakeTimeout):
+		return errors.New("handshake timeout")
+	}
+	if reply.ProtocolVersion != ProtocolVersion {
+		return fmt.Errorf("protocol version mismatch: host %q, guest %q",
+			ProtocolVersion, reply.ProtocolVersion)
+	}
+	// 驱动身份也必须一致：否则「配了 ext:a、子进程跑的是 b」会静默采集错协议，
+	// 表现成「地址全错但链路正常」，是最难查的一类事故。
+	if reply.DriverID != h.protoID {
+		return fmt.Errorf("driver id mismatch: host expects %q, guest reports %q",
+			h.protoID, reply.DriverID)
+	}
+	return nil
+}
+
+// handleExit 处理子进程退出：清状态 + 记录崩溃退避 + 关闭 RPC。
+//
+// 传入 cmd 而不是读 h.cmd：若该进程退出时宿主已经拉起了一个新子进程，用旧指针
+// 去清 h.cmd 会把新进程「误杀」在状态里。按 cmd 身份比对，只清理自己那一个。
+func (h *Host) handleExit(cmd *exec.Cmd, waitErr error) {
+	h.mu.Lock()
+	if !h.started || h.cmd != cmd {
+		h.mu.Unlock()
+		return
+	}
+	h.started = false
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	if h.conn != nil {
+		_ = h.conn.Close()
+		h.conn = nil
+	}
+	h.cmd = nil
+	sock := h.sockPath
+	h.sockPath = ""
+	// 崩溃计数 + 指数退避（上限 2^5 = 32 倍基数）。
+	h.crashes++
+	h.backoff = h.opt.RestartBackoff * time.Duration(1<<min(h.crashes, 5))
+	h.lastCrash = time.Now()
+	onCrash := h.onCrash
+	h.mu.Unlock()
+
+	if sock != "" {
+		_ = os.Remove(sock)
+	}
+	h.log.Warn("driverproc_subprocess_exited", "proto", h.protoID, "pid", pid,
+		"crashes", h.crashes, "err", errText(waitErr))
+	if onCrash != nil {
+		onCrash()
+	}
+}
+
+// call 在子进程在跑的前提下发起一次 RPC，ctx 取消/超时即返回，shutdown 错误触发
+// 重启标记。
+//
+// 为什么自己用 client.Go 而不是 client.Call：net/rpc 的 Call 不接 context，子进程
+// 卡死时一次调用会永久阻塞采集 goroutine。这里把 ctx 的取消/超时接进来——采集层
+// 给每次读写的 deadline 因此能穿透进程边界。取消后遗留的应答由 net/rpc 按 seq 丢弃，
+// 不会污染下一次调用。
+func (h *Host) call(ctx context.Context, method string, args any, reply any) error {
+	h.mu.Lock()
+	if !h.started || h.conn == nil {
+		h.mu.Unlock()
+		return errNotUp
+	}
+	client := h.conn
+	h.mu.Unlock()
+
+	call := client.Go(method, args, reply, make(chan *rpc.Call, 1))
+	select {
+	case <-call.Done:
+		if call.Error != nil && isShutdownErr(call.Error) {
+			h.requestRestart()
+		}
+		return call.Error
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// requestRestart 标记子进程需重启（异步，避免持锁时阻塞在 spawn）。
+func (h *Host) requestRestart() {
+	h.mu.Lock()
+	h.started = false
+	if h.conn != nil {
+		_ = h.conn.Close()
+		h.conn = nil
+	}
+	h.mu.Unlock()
+}
+
+// socketPath 返回该 host 专属的 UDS 路径。
+func (h *Host) socketPath() (string, error) {
+	dir := os.TempDir()
+	name := fmt.Sprintf("uic-driver-%s-%d-%d.sock", sanitize(h.protoID), os.Getpid(), h.id)
+	return filepath.Join(dir, name), nil
+}
+
+// Meta 从子进程取回驱动的元数据（能力声明、传输、地址类型等）。
+//
+// 走 JSON 而不是 gob：driver.Meta 的 ConfigField.Default 是 any，gob 编码接口值
+// 要求双方预先 Register 每一个具体类型，任何一个驱动用了未注册的类型都会在运行期
+// 才炸。JSON 对 any 天然宽容，且 Meta 是低频只读数据，多一次序列化无感。
+//
+// 语义上这是「以子进程为准」：进程外驱动的能力由它自己声明，主进程据此做传输/
+// 地址类型校验，而不是让运维在配置里手抄一份可能与实现漂移的能力表。
+func (h *Host) Meta() (driver.Meta, error) {
+	if err := h.ensureUp(); err != nil {
+		return driver.Meta{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), h.opt.HandshakeTimeout)
+	defer cancel()
+	var res MetaResult
+	if err := h.call(ctx, "Service.Meta", MetaArgs{}, &res); err != nil {
+		return driver.Meta{}, linkError(err)
+	}
+	var m driver.Meta
+	if err := json.Unmarshal([]byte(res.JSON), &m); err != nil {
+		return driver.Meta{}, fmt.Errorf("driverproc: decode meta from %q: %w", h.protoID, err)
+	}
+	return m, nil
+}
+
+// errNotUp 表示子进程当前不在跑。
+var errNotUp = errors.New("driverproc: subprocess not running")
+
+// isShutdownErr 判断 RPC 错误是否意味着子进程已消失（连接关闭/EOF）。
+func isShutdownErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	s := err.Error()
+	return contains(s, "connection is shut down") ||
+		contains(s, "EOF") ||
+		contains(s, "broken pipe")
+}
+
+func contains(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func sanitize(s string) string {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			out = append(out, c)
+		} else {
+			out = append(out, '_')
+		}
+	}
+	return string(out)
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// Stop 停止宿主：关闭 RPC 连接、杀掉子进程、清理 socket。幂等。
+//
+// 先把 started 置 false 再杀进程：handleExit 的 goroutine 仍会回收 cmd.Wait，但看到
+// started==false 就只回收、不再记一次「崩溃」——主动停止不该被算进退避计数。
+func (h *Host) Stop() error {
+	h.mu.Lock()
+	h.started = false
+	conn := h.conn
+	cmd := h.cmd
+	sock := h.sockPath
+	h.conn, h.cmd, h.sockPath = nil, nil, ""
+	h.mu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if sock != "" {
+		_ = os.Remove(sock)
+	}
+	return nil
+}
+
+// EnsureUpForTest 暴露 ensureUp 给同包测试之外的端到端用例（driverproc_test）。
+func (h *Host) EnsureUpForTest() error { return h.ensureUp() }
+
+// StopForTest 暴露 Stop，供端到端用例在 Cleanup 里确保子进程被回收。
+func (h *Host) StopForTest() error { return h.Stop() }
+
+// KillForTest 直接杀掉子进程，模拟「驱动进程崩溃」。仅供测试使用——生产路径的
+// 崩溃来自子进程自身退出，由 cmd.Wait 的 goroutine 自愈。
+func (h *Host) KillForTest() {
+	h.mu.Lock()
+	cmd := h.cmd
+	h.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
+// lockedWriter 把并发写串行化（子进程 stdout/stderr 各由一条 goroutine 拷贝）。
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}

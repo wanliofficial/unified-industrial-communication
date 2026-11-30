@@ -163,6 +163,13 @@ func main() {
 	if len(args) > 0 && (args[0][0] != '-') {
 		cmd, args = args[0], args[1:]
 	}
+	// -driverproc 是「进程外驱动子进程」的独立入口，不是 run 的 flag。main 的
+	// 通用规则是「首参不以 - 开头才是子命令」，所以带前导横线的它必须在这里
+	// 显式拦下，否则会落进 run 的 flag 解析并报 "flag provided but not defined"。
+	if len(args) > 0 && args[0] == "-driverproc" {
+		driverprocCmd(args[1:])
+		return
+	}
 	switch cmd {
 	case "version", "-v", "--version":
 		printVersion()

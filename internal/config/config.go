@@ -561,27 +561,34 @@ func (f *File) Validate() error {
 			return fmt.Errorf("channel %q: duplicate id", ch.ID)
 		}
 		drv, ok := driver.Get(ch.Protocol)
-		if !ok {
-			return fmt.Errorf("channel %q: protocol %q not registered", ch.ID, ch.Protocol)
-		}
-		// TLS 是能力问题不是转发表问题：驱动没声明 TLSTransports 就配
-		// transport.tls=true，说明这份配置「以为加密了」，必须在装配期
-		// 拒绝，而不是让它在运行期静默走明文。
-		if ch.Transport.TLS {
-			meta := drv.Meta()
-			if !hasString(meta.TLSTransports, ch.Transport.Kind) {
-				return fmt.Errorf("channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)",
-					ch.ID, ch.Protocol, ch.Transport.Kind, meta.TLSTransports)
+		if ch.Ext != nil {
+			// 进程外驱动：协议由子进程实现，注册表里查不到是正常的。能力（TLS/
+			// 传输/地址类型）需要拉起子进程才知道，而配置校验（含 `uic -check`）
+			// 不启动子进程——留到运行时的 resolveDriver 取回真实 Meta 后再校验。
+			// 缺口如实登记：配置期不覆盖 ext 驱动的能力校验。
+		} else {
+			if !ok {
+				return fmt.Errorf("channel %q: protocol %q not registered", ch.ID, ch.Protocol)
 			}
-			// 证书材料在这里就加载一次：路径写错/证书与私钥不配对在
-			// `uic -check` 与启动时即可暴露，而不是等第一次重连握手失败。
-			if _, err := tlscert.ClientConfig(tlscert.ClientOptions{
-				CAFile:     ch.Transport.TLSCA,
-				CertFile:   ch.Transport.TLSCert,
-				KeyFile:    ch.Transport.TLSKey,
-				ServerName: ch.Transport.TLSServerName,
-			}); err != nil {
-				return fmt.Errorf("channel %q: transport.tls: %w", ch.ID, err)
+			// TLS 是能力问题不是转发表问题：驱动没声明 TLSTransports 就配
+			// transport.tls=true，说明这份配置「以为加密了」，必须在装配期
+			// 拒绝，而不是让它在运行期静默走明文。
+			if ch.Transport.TLS {
+				meta := drv.Meta()
+				if !hasString(meta.TLSTransports, ch.Transport.Kind) {
+					return fmt.Errorf("channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)",
+						ch.ID, ch.Protocol, ch.Transport.Kind, meta.TLSTransports)
+				}
+				// 证书材料在这里就加载一次：路径写错/证书与私钥不配对在
+				// `uic -check` 与启动时即可暴露，而不是等第一次重连握手失败。
+				if _, err := tlscert.ClientConfig(tlscert.ClientOptions{
+					CAFile:     ch.Transport.TLSCA,
+					CertFile:   ch.Transport.TLSCert,
+					KeyFile:    ch.Transport.TLSKey,
+					ServerName: ch.Transport.TLSServerName,
+				}); err != nil {
+					return fmt.Errorf("channel %q: transport.tls: %w", ch.ID, err)
+				}
 			}
 		}
 		if ch.Transport.Kind == "serial" {
@@ -609,12 +616,17 @@ func (f *File) Validate() error {
 		if !ok {
 			return fmt.Errorf("device %q: channel %q not found", d.ID, d.ChannelID)
 		}
-		drv, _ := driver.Get(ch.Protocol)
-		meta := drv.Meta()
-		for _, p := range d.Points {
-			if !meta.Accepts(p.Address.Kind) {
-				return fmt.Errorf("device %q point %q: protocol %q does not accept %q addressing",
-					d.ID, p.ID, ch.Protocol, p.Address.Kind)
+		// 进程外驱动的地址类型由子进程的 Meta 决定，配置期不拉起子进程，故跳过；
+		// 运行时 checkTransportSupport 之外，驱动自身会在 Open/Read 时拒绝不支持的地址。
+		if ch.Ext == nil {
+			if drv, ok := driver.Get(ch.Protocol); ok {
+				meta := drv.Meta()
+				for _, p := range d.Points {
+					if !meta.Accepts(p.Address.Kind) {
+						return fmt.Errorf("device %q point %q: protocol %q does not accept %q addressing",
+							d.ID, p.ID, ch.Protocol, p.Address.Kind)
+					}
+				}
 			}
 		}
 	}

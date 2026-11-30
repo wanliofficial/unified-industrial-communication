@@ -866,6 +866,21 @@ type Transport struct {
 	TLSServerName string `json:"tlsServerName,omitempty"`
 }
 
+// ExtDriver 声明某通道的协议驱动跑在独立子进程里（进程外驱动，G7）。
+//
+// 存在的意义是隔离与异构：第三方驱动（乃至用其它语言实现的驱动）不必链接进主
+// 二进制，崩溃只影响它自己。主进程按 Command 拉起子进程，经 UDS 上的标准库
+// net/rpc 调用（见 internal/driverproc 与 ADR-0006）。
+type ExtDriver struct {
+	// Command 是拉起子进程的 argv（argv[0] 为可执行文件，其余为参数）。必填。
+	// 约定用 `uic -driverproc -protocol <id>`；也可指向任意实现本 RPC 契约的进程。
+	Command []string `json:"command"`
+	// Env 是追加给子进程的环境变量（"K=V" 形式）。可空；始终继承主进程环境。
+	Env []string `json:"env,omitempty"`
+	// Dir 是子进程工作目录。空表示继承主进程。
+	Dir string `json:"dir,omitempty"`
+}
+
 // Channel 是一条物理或逻辑链路，是并发与故障的边界。
 type Channel struct {
 	ID          string    `json:"id"`
@@ -873,6 +888,11 @@ type Channel struct {
 	Transport   Transport `json:"transport"`
 	Concurrency int       `json:"concurrency,omitempty"`
 	Timeout     Duration  `json:"timeout,omitempty"`
+
+	// Ext 非空表示该通道的驱动跑在独立子进程里（进程外驱动）。此时 Protocol 是
+	// 子进程实现的驱动 ID，主进程注册表里**不必**存在同 ID 的驱动——Ext 优先于
+	// 进程内注册表。空表示走进程内驱动（默认）。
+	Ext *ExtDriver `json:"ext,omitempty"`
 
 	// Rack/Slot 是 S7 的 CPU 寻址参数，其他协议忽略。
 	// Slot 用 0 表示「未配置」，按 2 处理：槽 0 是电源模块，不可能是
@@ -952,6 +972,11 @@ func (c Channel) Validate() error {
 	}
 	if c.Protocol == "" {
 		return fmt.Errorf("channel %q: protocol required", c.ID)
+	}
+	if c.Ext != nil {
+		if len(c.Ext.Command) == 0 || c.Ext.Command[0] == "" {
+			return fmt.Errorf("channel %q: ext.command required (argv[0] must be the driver process binary)", c.ID)
+		}
 	}
 	switch c.Transport.Kind {
 	case "tcp", "udp":

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"uic/internal/driver"
+	"uic/internal/driverproc"
 	"uic/internal/model"
 	"uic/internal/northbound/httpapi"
 	"uic/internal/obs"
@@ -37,9 +38,9 @@ type collector struct {
 }
 
 func newCollector(rt *Runtime, dev model.Device, ch model.Channel) (*collector, error) {
-	drv, ok := driver.Get(ch.Protocol)
-	if !ok {
-		return nil, httpapi.Errf(422, "config.invalid_protocol", "protocol %q not registered", ch.Protocol)
+	drv, err := resolveDriver(rt, dev, ch)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkTransportSupport(drv.Meta(), ch); err != nil {
 		return nil, err
@@ -55,12 +56,53 @@ func newCollector(rt *Runtime, dev model.Device, ch model.Channel) (*collector, 
 	}, nil
 }
 
+// resolveDriver 决定一条通道用哪个驱动：Ext 非空 → 进程外驱动（子进程），
+// 否则 → 进程内注册表。
+//
+// 优先级明确为「Ext 胜出」：运维显式给通道配了 ext，就是要求这个协议跑在子进程
+// 里；即便主进程恰好也注册了同 ID 的内置驱动，也不该悄悄改回进程内执行——那会
+// 让「我明明配了隔离」变成一句空话。
+func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driver, error) {
+	if ch.Ext != nil {
+		if rt.ext == nil {
+			return nil, httpapi.Errf(500, "runtime.ext_unavailable", "channel %q: driver process manager not initialized", ch.ID)
+		}
+		opt := driverproc.Options{
+			Command: ch.Ext.Command,
+			Env:     ch.Ext.Env,
+			Dir:     ch.Ext.Dir,
+			Log:     rt.log.With("device", dev.ID, "channel", ch.ID, "protocol", ch.Protocol, "ext", true),
+		}
+		ad, err := rt.ext.Driver(ch.Protocol, opt)
+		if err != nil {
+			return nil, httpapi.Errf(422, "config.ext_driver",
+				"channel %q: start driver process %q: %v", ch.ID, ch.Protocol, err)
+		}
+		return ad, nil
+	}
+	d, ok := driver.Get(ch.Protocol)
+	if !ok {
+		return nil, httpapi.Errf(422, "config.invalid_protocol", "protocol %q not registered", ch.Protocol)
+	}
+	return d, nil
+}
+
 // CheckDriverBindings 校验每条通道声明的协议与传输方式是否匹配。
 //
 // 供 `uic -check` 与 runtime 装配共用，避免两处规则漂移：CI 里 `-check` 通过
 // 而运行时启动失败，是最令人困惑的一类不一致。
 func CheckDriverBindings(channels []model.Channel) error {
 	for _, ch := range channels {
+		// 进程外驱动：协议由子进程实现，注册表里查不到。`uic -check` 不应拉起
+		// 子进程，因此这里只做结构性校验；传输/地址类型的能力校验留到运行时
+		// （resolveDriver 取回真实 Meta 后再 checkTransportSupport）。
+		// 这是一个如实登记的缺口：-check 不覆盖 ext 驱动的传输/TLS 能力。
+		if ch.Ext != nil {
+			if len(ch.Ext.Command) == 0 || ch.Ext.Command[0] == "" {
+				return httpapi.Errf(422, "config.ext_command", "channel %q: ext.command required", ch.ID)
+			}
+			continue
+		}
 		drv, ok := driver.Get(ch.Protocol)
 		if !ok {
 			return httpapi.Errf(422, "config.invalid_protocol",

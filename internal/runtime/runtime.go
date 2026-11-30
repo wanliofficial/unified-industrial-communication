@@ -65,6 +65,7 @@ import (
 	snmpdrv "uic/internal/driver/snmp"
 	toledodrv "uic/internal/driver/toledo"
 	"uic/internal/driver/virtual"
+	"uic/internal/driverproc"
 	"uic/internal/heartbeat"
 	"uic/internal/history"
 	"uic/internal/instanceid"
@@ -157,6 +158,9 @@ type Runtime struct {
 	journal     *os.File
 	journalSink *journalSink
 	mqttSink    northboundSink
+	// ext 是进程外驱动宿主的管理器（G7）。没有声明 ext 通道时它只是一个空表，
+	// 不拉起任何子进程。
+	ext         *driverproc.Manager
 	alarms      *alarm.Engine
 	hist        *history.Store
 	histWriter  *historyWriter
@@ -349,6 +353,7 @@ func New(opt Options) (*Runtime, error) {
 		wake:       make(chan struct{}, 1),
 		startedAt:  time.Now(),
 	}
+	r.ext = driverproc.NewManager(logger.With("subsystem", "driverproc"))
 	r.declareMetrics()
 
 	// 时钟监测必须在 openSinks 之前构造：sink 的启动路径里可能已经读过一次
@@ -685,6 +690,13 @@ func (r *Runtime) Stop(timeout time.Duration) error {
 	r.closeSlaves()
 
 	var first error
+	// 采集协程已全部退出，此时才能安全停掉进程外驱动子进程：它们可能仍持有
+	// 串口/TCP 连接，提前杀会让在途读写以错误收尾。
+	if r.ext != nil {
+		if err := r.ext.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
 	if r.box != nil {
 		if err := r.box.Flush(); err != nil {
 			first = err

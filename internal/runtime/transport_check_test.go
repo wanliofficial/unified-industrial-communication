@@ -91,4 +91,20 @@ func TestCheckDriverBindings(t *testing.T) {
 	if err := CheckDriverBindings(unknown); err == nil {
 		t.Fatal("unknown protocol must be rejected")
 	}
+
+	// 进程外驱动：协议由子进程实现，注册表里查不到属正常；但命令行必须给出。
+	extOK := []model.Channel{{
+		ID: "e", Protocol: "ext-driver", Transport: model.Transport{Kind: "memory"},
+		Ext: &model.ExtDriver{Command: []string{"/usr/bin/uic", "-driverproc", "-protocol", "ext-driver"}},
+	}}
+	if err := CheckDriverBindings(extOK); err != nil {
+		t.Fatalf("ext channel with command rejected: %v", err)
+	}
+	extBad := []model.Channel{{
+		ID: "e2", Protocol: "ext-driver", Transport: model.Transport{Kind: "memory"},
+		Ext: &model.ExtDriver{},
+	}}
+	if err := CheckDriverBindings(extBad); err == nil {
+		t.Fatal("ext channel without command must be rejected")
+	}
 }

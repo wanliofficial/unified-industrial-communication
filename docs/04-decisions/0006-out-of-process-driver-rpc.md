@@ -1,0 +1,120 @@
+# ADR-0006｜进程外驱动：用标准库 net/rpc over UDS 承载，而非真正的 gRPC
+
+- **状态**：已决定（Accepted）
+- **决策日期**：G7 扩展契约收尾阶段
+- **决策者**：架构组
+- **影响范围**：`internal/driverproc`（新包：RPC 契约 / 宿主 / 客户端 / 适配器 / 管理器）、`cmd/uic`（新增 `-driverproc` 子进程入口）、`internal/model`（`Channel.Ext`）、`internal/config`（ext 通道校验）、`internal/runtime`（装配期解析进程外驱动、停止时回收子进程）、`go.mod`（**不新增任何依赖**）
+- **相关文档**：ADR-0001（语言选型：单二进制、可交叉编译、零 CGO）、ADR-0004（工具链与依赖安全：零第三方依赖，已被 ADR-0005 部分修订为「有限可枚举依赖」）、`docs/02-synthesis/03-gap-analysis.md` G7、`docs/03-product/04-driver-sdk-spec.md`
+
+---
+
+## 1. 决策摘要
+
+五句话：
+
+1. **进程外驱动的传输用 Go 标准库 `net/rpc`（gob 编码）跑在 Unix 域套接字上**，不引入 `google.golang.org/grpc` + protobuf。语义目标是 G7 的四件事——**契约可版本化、能力可声明、进程隔离、异构语言可实现**——net/rpc 全部满足，只是传输编码与 gRPC 不同。
+2. **主进程托管子进程**：配置里某通道声明 `ext`（启动命令），主进程按需拉起子进程、握手、监督退出、按指数退避重启；驱动崩溃只影响走该子进程的设备，主采集循环其余设备照常（G7 验收标准「进程外驱动故障不影响主进程」）。
+3. **进程边界藏在 `driver.Driver` / `driver.Conn` 抽象后面**：`driverproc.Adapter` 实现标准驱动契约，采集层（`internal/runtime/collector.go`）零改动——它只认 `driver.Get` 或适配器，不关心背后是同进程还是子进程。
+4. **契约双向版本闸**：握手交换 `ProtocolVersion` + 驱动 ID，任一侧不匹配即 fail-closed（拒绝连接），而不是「静默半通」。`ProtocolVersion` 与 `driver.SDKVersion` 是两个独立维度。
+5. **错误分类完整穿越进程边界**：`driver.OpError` 的 `{Kind, Temporary}` 投影成可 gob 编码的 `WireError`，逐点位错误也投影；传输层失败统一归类 `ErrDisconnected + Temporary`，保证采集层走「断链重连」而不是「内部错误熔断」。
+
+一句话理由：
+
+> 真正的 gRPC 会同时破坏 ADR-0001 的三条硬约束（零 CGO、单二进制可交叉编译、按构造无依赖），而它带来的价值——强类型 IDL、多语言代码生成、流式——在「驱动由我们与少量合作方提供、契约本身很小」的当前阶段并非瓶颈。net/rpc 用标准库达到了 G7 的实质目标，且不新增任何依赖、不需要 protobuf 工具链。
+
+---
+
+## 2. 背景与约束
+
+### 2.1 G7 要解决什么
+
+`docs/02-synthesis/03-gap-analysis.md` G7 指出：插件/驱动注册表在 20 个参考方案中被提及，但具备「契约版本 + 能力声明 + 隔离 + 签名」完整链条的极少。目标产品的回答是「第一版静态注册（编译进主程序），第二版进程外驱动（隔离 + 异构）」。本 ADR 落地第二版的**隔离与异构**部分。
+
+### 2.2 被触碰的硬约束
+
+| 约束 | 来源 | 本决策如何处置 |
+|---|---|---|
+| 零 CGO | ADR-0001 C7 | `net/rpc` 纯 Go，`CGO_ENABLED=0` 可构建 |
+| 单二进制 ≤ 40 MB、三平台交叉编译 | ADR-0001 C1/C2 | 不引入新依赖，产物体积不变；`net/rpc` 跨平台（Windows 上 UDS 不可用，见 §5 缺口） |
+| 依赖有限且可审计 | ADR-0004 / ADR-0005 | **本决策不新增依赖**（`go.mod` 不变） |
+| 驱动契约稳定 | `docs/03-product/04-driver-sdk-spec.md` | 适配器复用既有 `driver.Driver/Conn`，不改变 SDK 契约 |
+
+### 2.3 为什么不 `plugin`
+
+Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖**编译，且仅支持 Linux/macOS（ADR-0001 §5.2）。它既不能异构语言，也不能容忍版本漂移——与 G7 的目标相反。进程外 RPC 是唯一同时满足「隔离」与「异构」的路线。
+
+---
+
+## 3. 候选方案
+
+### 3.1 真·gRPC（`google.golang.org/grpc` + protobuf，**否决**）
+
+- 优点：强类型 IDL、成熟的多语言代码生成、流式与拦截器生态。
+- 否决理由：引入重量级依赖树与 protobuf 代码生成工具链；破坏「按构造零依赖」「单二进制可交叉编译」；为一个契约很小的驱动接口付出整个 gRPC 运行时的维护与体积成本。ADR-0001 §5.2 字面写的「进程外 gRPC」是**传输意图**，本 ADR 保留其实质目标、替换其实现手段。
+
+### 3.2 标准库 `net/rpc` over UDS（**采纳**）
+
+- 优点：零依赖、纯 Go、gob 自带结构体编解码、`net/rpc` 的 `client.Go` 可接 `context` 超时。
+- 代价：gob 不是跨语言标准（异构语言需自行实现 gob 或另加桥接）；无流式；无内置鉴权。
+- 结论：当前阶段驱动契约是「少量方法 + 结构体参数」，完全够用；跨语言桥接是可选的后续工作（见 §5）。
+
+---
+
+## 4. 落地设计（代码复核）
+
+### 4.1 RPC 契约（`internal/driverproc/wire.go`）
+
+- `ProtocolVersion = "1"`；`Hello{ProtocolVersion, SDKVersion, DriverID}` 双向校验。
+- 方法：`Service.Handshake` / `Service.Meta` / `Service.Open` / `Service.Read` / `Service.Write` / `Service.Probe` / `Service.Close`。
+- 错误投影：`WireError{Kind, Msg, Temporary}`；`driver.OpError` ↔ `WireError` 双向转换；`RawSample.Err` / `WriteResult.Err` 逐点位投影，分类语义不丢。
+- 元数据经 **JSON** 传输（`MetaResult.JSON`），而非 gob：`driver.Meta` 的 `ConfigField.Default` 是 `any`，gob 编码接口值要求两侧逐类型 `Register`，任何一个驱动用了未注册类型都会在运行期才炸；JSON 对 `any` 天然宽容。
+
+### 4.2 宿主侧（`internal/driverproc/host.go` / `adapter.go` / `manager.go`）
+
+- `Host`：一个子进程。`spawn()` 继承父进程环境（避免丢 `PATH`）、注入 `UIC_DRIVERPROC_SOCK`、带超时重试 `rpc.Dial("unix", …)`、握手校验版本与驱动 ID。
+- 子进程 stdout/stderr 经互斥 writer 转发到父进程 stderr。
+- 退出监督：`cmd.Wait` 的 goroutine 调用 `handleExit(cmd, err)`，按 `cmd` 身份比对清理（避免误杀新子进程），记崩溃计数并计算指数退避（基数 500ms，上限 2⁵ 倍）。
+- `ensureUp()` 在退避未到期时**不持锁睡眠**，避免挡住其它设备采集。
+- `call(ctx, …)` 用 `client.Go` 接 `context`，子进程卡死时不会永久阻塞采集 goroutine；shutdown 类错误触发重启标记。
+- `Adapter` 实现 `driver.Driver`，`conn` 实现 `driver.Conn`；传输层失败统一映射为 `ErrDisconnected + Temporary`（`linkError`），让采集层重连并触发 `ensureUp` 重拉子进程。
+- `Manager`：按「协议 + 完整启动参数」哈希复用宿主；同协议同命令的多条通道共享一个子进程，同协议不同命令（灰度新旧版）不混用。
+
+### 4.3 子进程侧（`internal/driverproc/guest.go` + `cmd/uic/driverproc.go`）
+
+- `uic -driverproc -protocol <id>`：读 `UIC_DRIVERPROC_SOCK`、注册内置驱动、把 `driver.Get(id).Open` 注入 `Service`、在 UDS 上 `rpc.NewServer().RegisterName("Service", svc)` 后服务。
+- guest 侧同样校验 host 的版本与驱动 ID（双向版本闸）。
+- 子进程退出时 `CloseAll` 关闭残留连接。
+
+### 4.4 配置与装配（`internal/model` / `internal/config` / `internal/runtime`）
+
+- `model.Channel` 新增 `ext` 块（`command` / `env` / `dir`）；`Channel.Validate` 要求 `ext.command` 非空。
+- `resolveDriver`（`collector.go`）：`ext` 非空 → `Manager.Driver` 拉起/复用子进程并取回真实 `Meta`；否则 → 进程内注册表。**`ext` 优先于同 ID 的内置驱动**，避免「配了隔离却悄悄退回进程内」。
+- `runtime.Stop` 在采集协程全部退出后关闭管理器，回收全部子进程。
+
+---
+
+## 5. 已知缺口（如实登记，不虚标）
+
+| 缺口 | 影响 | 后续 |
+|---|---|---|
+| `uic -check` 不拉起子进程，故不校验 ext 驱动的传输/TLS/地址类型能力 | `-check` 通过但运行时可能因能力不匹配失败 | 运行时 `resolveDriver` 取回 `Meta` 后已做传输校验；`-check` 可增加「可选拉起」开关 |
+| 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | 对应 G7「签名」项，未落地 |
+| 无资源限制（cgroup/内存/CPU）与沙箱 | 恶意/失控子进程可耗尽主机资源 | 依赖外部 systemd 约束，未内置 |
+| Windows 无 UDS | 进程外驱动当前仅 Unix 可用 | 可加 `tcp://127.0.0.1` 回退（需配合令牌鉴权） |
+| 热更新移除 ext 通道时不立即回收其子进程 | 子进程驻留到 runtime 停止 | 管理器可按引用计数回收 |
+| `Log/Metrics/Lookup` 不跨进程 | 子进程内驱动拿不到主进程的埋点/点位查询 | 计算点驱动属同进程特例，明确不支持进程外 |
+| gob 非跨语言标准 | 异构语言需自行实现 gob 或另加桥接 | 若异构成为硬需求，可在不破坏契约的前提下加 JSON/自定义编解码 |
+
+---
+
+## 6. 验证
+
+- `internal/driverproc/driverproc_e2e_test.go`：真实编译并拉起 `uic -driverproc -protocol virtual` 子进程，覆盖 Open/Probe/Read/Write/Close 全链路、双向握手版本/身份拒绝、缺环境变量/缺协议拒绝、管理器元数据与复用、**崩溃隔离与自愈**（杀子进程后旧连接以 `disconnected` 失败、宿主重拉后恢复）。
+- `internal/config`：ext 通道合法/缺命令拒绝。
+- `internal/runtime`：`CheckDriverBindings` 对 ext 通道的结构性校验。
+
+---
+
+## 7. 结论
+
+进程外驱动的价值在于**隔离与异构**，而不在于「用 gRPC」。本决策以标准库 `net/rpc over UDS` 达成 G7 的实质目标，同时守住 ADR-0001 的单二进制、可交叉编译、零 CGO，以及 ADR-0004/0005 的依赖纪律。gRPC 的强类型 IDL 与流式能力在当前契约规模下不是瓶颈；若未来异构语言成为硬需求，可在**不改变驱动契约**的前提下替换传输实现。

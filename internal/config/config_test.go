@@ -65,6 +65,31 @@ func TestValidateAcceptsMinimalConfig(t *testing.T) {
 	}
 }
 
+// TestValidateExtChannelExt 守护进程外驱动的配置面：ext 通道允许协议不在主进程
+// 注册表里（由子进程实现），但命令行缺失必须在配置期拒绝，而不是装配期才炸。
+func TestValidateExtChannel(t *testing.T) {
+	registerDrivers(t)
+	f := baseFile()
+	f.Channels = []model.Channel{{
+		ID: "ch-ext", Protocol: "ext-driver",
+		Transport: model.Transport{Kind: "memory"},
+		Ext: &model.ExtDriver{
+			Command: []string{"/usr/local/bin/uic", "-driverproc", "-protocol", "ext-driver"},
+		},
+	}}
+	f.Devices[0].ChannelID = "ch-ext"
+	if err := f.Validate(); err != nil {
+		t.Fatalf("ext channel should validate: %v", err)
+	}
+
+	// 缺命令：配置期必须拒绝。
+	f2 := baseFile()
+	f2.Channels[0].Ext = &model.ExtDriver{}
+	if err := f2.Validate(); err == nil {
+		t.Fatal("ext without command must be rejected")
+	}
+}
+
 func TestNormalizeIsIdempotent(t *testing.T) {
 	registerDrivers(t)
 	f := baseFile()

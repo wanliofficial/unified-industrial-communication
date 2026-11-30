@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- 进程外驱动（G7「扩展契约：语义化版本与能力声明」）：驱动可跑在独立子进程里，经 Unix
+  域套接字上的标准库 `net/rpc` 与主进程通信（`internal/driverproc`）。`Channel.Ext`
+  声明启动命令，主进程托管子进程（握手双向版本/驱动 ID 校验、经 JSON 回传能力元数据、
+  指数退避监督重启、`context` 穿透到 RPC），`driverproc.Adapter` 实现标准
+  `driver.Driver`/`Conn`，采集层零改动。子进程崩溃只影响走它的设备，主采集循环其余
+  设备照常；传输层失败归类 `ErrDisconnected + Temporary` 以触发重连重拉。选择
+  `net/rpc` 而非 gRPC 是为守住 ADR-0001 的单二进制/可交叉编译/零 CGO，详见 ADR-0006
+  （含如实登记的缺口：无二进制签名、无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力、
+  热更新不立即回收子进程）。端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、
+  握手拒绝与崩溃隔离。
 - Outbox 落盘数据文件权限收紧（收口等保 2.0 对照表 1.6 c)「剩余信息保护」）：断网补发的
   WAL 缓冲段从 `0o644` 收紧到 `0o600`、目录从 `0o755` 收紧到 `0o700`（`internal/outbox`）。
   WAL 里是尚未投递到 MQTT/Sparkplug 的北向载荷（设备读数），目录 `0o755` 会让同机其它
