@@ -641,3 +641,99 @@ func lastSeq(recs []Record) uint64 {
 	}
 	return recs[len(recs)-1].Seq
 }
+
+// TestAuditDirMode 钉住审计目录权限为 0o700：段文件是 0o600，但目录若宽松到
+// 0o755 会让同机其它用户列出全部审计文件名与元数据。用不存在的子目录让 Open
+// 真正创建它（MkdirAll 的权限位才会生效）。
+func TestAuditDirMode(t *testing.T) {
+	base := t.TempDir()
+	// 探测文件系统是否保留权限位；不保留（如某些容器 FS）则跳过，避免假失败。
+	probe := filepath.Join(base, "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(probe); err == nil && info.Mode().Perm() != 0o700 {
+		t.Skipf("filesystem does not preserve permission bits (probe mode %o)", info.Mode().Perm())
+	}
+
+	dir := filepath.Join(base, "audit") // 不存在 → Open 以 0o700 创建
+	s := openStore(t, Options{Dir: dir})
+	defer s.Close()
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("audit dir mode = %o, want 700", mode)
+	}
+}
+
+// TestVerifyLocalBoundary 钉住本地哈希链的能力边界，是等保对照表 1.4 b)
+// 登记为「◐」而非「✓」的代码证据：
+//
+//   - Verify 只能发现「已存在记录之间」的篡改或跳号（见
+//     TestVerifyDetectsTampering / TestVerifyDetectsDeletedRecord）；
+//   - 删尾、删头、整份删除都返回 OK——链是无密钥 SHA-256 且没有外部锚点，
+//     本机无从得知「原本应有多少条」；掌握审计目录写权限的攻击者还可重算整条
+//     无密钥链让 Verify 通过。
+//
+// 真正的「防删除/防伪造」兜底是站外集中审计（Forwarder 的 Seq 游标 +
+// uic_audit_forward_gap + 收集端 append-only 且与主机隔离），见对照表 1.4 e)。
+//
+// 若将来给本地审计加了外部锚点（如收集端回传已确认 Seq 再校验），本测试会
+// 变红——届时请把对照表该行从 ◐ 升回 ✓ 并改写本测试，不要凭空放宽断言。
+func TestVerifyLocalBoundary(t *testing.T) {
+	// probe 用一组新记录验证「保留/删除若干行后 Verify 是否仍 OK」。
+	// names 说明被删的是哪部分，wantOK 记录「本地链确实发现不了」这一已知边界。
+	cases := []struct {
+		name   string
+		keep   func([]string) []string
+		wantOK bool
+	}{
+		{"删尾（最后一条）", func(l []string) []string { return l[:3] }, true},
+		{"删头（最前一条）", func(l []string) []string { return l[1:] }, true},
+		{"整份删除", func(l []string) []string { return nil }, true},
+		// 删中间仍然会被序号跳空抓住——证明这套链不是完全不设防。
+		{"删中间（保留首尾）", func(l []string) []string { return append(l[:1:1], l[2:]...) }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 每个用例独立目录，避免相互污染。
+			d := t.TempDir()
+			s := openStore(t, Options{Dir: d})
+			appendN(t, s, 4, "alice")
+			_ = s.Close()
+
+			// 找出该目录下的段文件并改写。
+			ents, _ := os.ReadDir(d)
+			var path string
+			for _, e := range ents {
+				if strings.HasSuffix(e.Name(), ".ndjson") {
+					path = filepath.Join(d, e.Name())
+				}
+			}
+			if path == "" {
+				t.Fatal("no audit segment found")
+			}
+			raw, _ := os.ReadFile(path)
+			lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+			kept := tc.keep(lines)
+			_ = os.WriteFile(path, []byte(strings.Join(kept, "\n")+"\n"), 0o600)
+
+			s2, err := Open(Options{Dir: d, SegmentBytes: 64 << 10, MaxBytes: 1 << 20, MaxAge: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s2.Close()
+			res, err := s2.Verify()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.OK != tc.wantOK {
+				t.Fatalf("Verify.OK = %v, want %v (reason=%q) —— 若本地链新增了外部锚点检测，请同步更新对照表 1.4 b) 与注释",
+					res.OK, tc.wantOK, res.Reason)
+			}
+		})
+	}
+}

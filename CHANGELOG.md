@@ -60,6 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   TLS）、`TestValidateClusterTLS`、`TestBuildClusterTLS`。变异验证：去掉 ClientAuth /
   去掉 RootCAs / MinVersion 降到 TLS1.0 / resolveBackend 忽略 opts.TLS 退明文 /
   Dial 不补 ServerName / 校验漏 caFile——六处均先编译通过再变红、还原复绿。
+- 审计目录权限收紧 + 哈希链诚实修正（收口等保 2.0 对照表 1.4 b)「审计记录保护」）：
+  - 审计目录从 `0o755` 收紧到 `0o700`（段文件本就 `0o600`）：目录若宽松会让同机
+    其它用户列出全部审计文件名与元数据，对「审计记录保护」是不必要的暴露。
+    `TestAuditDirMode` 钉住该权限位（FS 不保留权限位时 skip）。
+  - 据代码复核修正对照表 1.4 b) 的虚标：此前误标 ✓，实测本地哈希链 `Verify` 对
+    **删尾 / 删头 / 整份删除均返回 OK**（`chainHash` 是无密钥 SHA-256 且 `Verify` 只校验
+    「已存在记录之间」的序号连续与前向哈希，本机无从得知「原本应有多少条」，掌握目录
+    写权限的攻击者还可重算整条无密钥链）。`TestVerifyLocalBoundary` 钉住这一能力边界，
+    把对照表该行从 ✓ 降为 ◐；「防删除/防伪造」的真正兜底是站外集中审计（`Forwarder`
+    的 Seq 游标 + `uic_audit_forward_gap`，收集端须 append-only 且与主机隔离）。若将来
+    给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ## [0.1.0] - 2026-11-29
 

@@ -233,7 +233,11 @@ func Open(o Options) (*Store, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
+	// 0o700：审计段文件本身是 0o600，但目录若 0o755 会让同机其它用户能列出
+	// 全部审计文件名与元数据（谁在何时做了多少操作），对「审计记录保护」而言
+	// 是不必要的暴露。目录只由本进程使用，收紧到 0o700 不影响功能（跨机收集走
+	// storage.audit.forward 的 HTTPS 通道，不是共享目录）。
+	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("audit: create dir: %w", err)
 	}
 	s := &Store{

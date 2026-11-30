@@ -13,7 +13,7 @@
 | 编号 | 缺口 | 优先级 | 本项目中状态 |
 |---|---|---|---|
 | G1 | 可运维性（指标/健康/诊断） | P0 | 已落地（`internal/obs`；健康在 `internal/runtime` 的 `Runtime.Health()` + `internal/northbound/httpapi` 的 `healthz`/`readyz`） |
-| G2 | 边缘自治三件套（Outbox/配置回滚/远程命令/看门狗） | P0 | Outbox、配置回滚、看门狗（数据 stale 降级，`runtime.watchdog`/`markStale`；进程级采集中枢卡死检测，`internal/watchdog` + `/api/v1/health` 的 `scheduler` 块 + `internal/heartbeat` 心跳文件）已落地；远程命令未落地 |
+| G2 | 边缘自治三件套（Outbox/配置回滚/远程命令/看门狗） | P0 | Outbox、配置回滚、看门狗（数据 stale 降级，`runtime.watchdog`/`markStale`；进程级采集中枢卡死检测，`internal/watchdog` + `/api/v1/health` 的 `scheduler` 块 + `internal/heartbeat` 心跳文件）已落地。**远程命令白名单已落地**（此前误标未落地，已据代码复核修正）：`POST /api/v1/commands`（`internal/northbound/httpapi` `command` → `internal/runtime/backends.go` `command`）覆盖 FR-OPS-08 的 `driver.restart`/`device.selftest`/`outbox.flush`/`outbox.drop`/`config.rollback`/`log.level`/`alarm.ack`/`diag.bundle`，未知动作 `request.unknown_action` 拒绝；高危动作在路由级 `PermCommand` 之上再判 `rbac.CommandPermission`（`PermCommandDanger`）；`outbox.drop`/`config.rollback` 需 `confirm`；成功命令进审计并经 raft 复制（`KindCommand`）。守护：`internal/runtime/ops_test.go` `TestCommandWhitelist`（各动作参数校验与错误码、未知动作拒绝）、`internal/northbound/httpapi/rbac_test.go` `TestDangerCommandNeedsSecondCheck`（operator 执行高危命令 HTTP 层 403、admin 放行）、`internal/rbac` `TestCommandPermission`/`TestDangerCommandsRequireAdmin`。设计上「设备增改/点位替换」走带版本的配置 apply（原子、可回滚），而非命令，属有意选择 |
 | G3 | 无真机测试能力 | P0 | 已落地（`internal/sim`、各协议 `*read` 自检） |
 | G4 | 四类寻址统一模型 | P0 | 已落地（`internal/model`、`pointtable`） |
 | G5 | 配置生命周期（版本/回滚/diff/灰度） | P0 | 已落地：版本/回滚（`config.Manager`）、diff（`Manager.Diff` + `GET /api/v1/config/diff`）、灰度发布（`config.StagePlan`/`MergeForBatch` + runtime 编排 + `POST /api/v1/config/staged` 分批下发/`advance`/`abort`，含观察窗口与失败率超阈值自动回滚） |
