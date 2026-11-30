@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   未知工件名返回 `diagnostics.unknown_artifact`（404）并列出全部合法名。
   `DiagnosticsBundle` 重构为复用同一组 per-artifact 方法（`diagnosticsManifest` / … /
   `diagnosticsAlarms`），bundle 回归仍含全部基础条目。
+- 主动吊销会话（收口等保 2.0 对照表 2.4 b)「及时关闭不需要的会话」）：此前只有被动
+  闲置超时（默认 30 分钟），新增即时吊销能力。`auth.Reloadable` 引入 `revoked` 映射
+  （sha256→吊销时刻，热更新不丢失），新增 `RevokeUser(user)` 吊销指定用户全部会话、
+  `RevokeAll(except)` 吊销全部 except 豁免调用方；HTTP 层新增 `POST /api/v1/auth/revoke`
+  （body: `{"user":"..."}`，`PermConfigWrite`）与 `POST /api/v1/auth/revoke-all`
+  （body: `{"except":"<token>"}`），Open 模式拒绝，`authenticate` 在 TokenFresh/
+  SessionAlive 后新增 `Revoked` 检查，吊销立即生效。审计留痕（操作者 + 被吊销用户 /
+  吊销条数）。
 
 ## [0.1.0] - 2026-11-29
 
