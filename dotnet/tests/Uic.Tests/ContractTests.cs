@@ -85,6 +85,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/points_expose_array_count_and_values", PointsExposeArrayCount));
         tests.Add(new TestCase("contract/console_device_creation_flow", ConsoleDeviceCreationFlow));
         tests.Add(new TestCase("contract/audit_records_write_and_config", AuditRecordsWriteAndConfig));
+        tests.Add(new TestCase("contract/rollback_audit_carries_requested_duration_restarted", RollbackAuditCarriesRequestedDurationRestarted));
         tests.Add(new TestCase("contract/audit_export_is_ndjson", AuditExportIsNdjson));
         tests.Add(new TestCase("contract/audit_denies_are_recorded", AuditDeniesAreRecorded));
         tests.Add(new TestCase("contract/auth_login_forces_password_change", AuthLoginForcesPasswordChange));
@@ -2593,6 +2594,92 @@ internal static class ContractTests
                 "the audit names the version that was committed");
             t.Ok(configApply.GetProperty("detail").TryGetProperty("changes", out _),
                 "the applied diff is recorded");
+        });
+    }
+
+    /// <summary>
+    /// 一键回滚（FR-CFG-10）作为一次独立操作必须在审计里留下 <c>config.rollback</c> 记录，
+    /// 且带上 <c>requested</c>（回滚到的版本 id）、<c>durationMs</c>（耗时）、
+    /// <c>restartedDevices</c>（被这次回滚重启的设备）三个 detail 字段。
+    ///
+    /// 为什么单独立一条：需求要求「历史只增不改，回滚产生的是可追溯的新提交」——既然是一次
+    /// 独立操作，它就得能回答「谁把配置切回了哪个版本、花了多久、顺带重启了哪些设备」。
+    /// 既有 <c>config/rollback_adds_a_version</c> 只钉了 ConfigStore 层的版本语义（内容寻址、
+    /// 不重复落盘），<c>audit/*</c> 组只覆盖查询/seq 单调/轮转，<c>config.rollback</c> 此前仅作为
+    /// action 字符串出现在 <c>audit/survives_restart</c> 里——三个 detail 字段零断言。若有人把
+    /// detail 写成常量、或漏掉 restartedDevices，回滚就「看起来留了痕」却说不清切回了什么。
+    /// 断言走真实 HTTP：审计是在端点里通过 <see cref="Uic.Obs.AuditLog"/> 写的，只测底层
+    /// 会漏掉「端点组装 detail 时拼错字段名」这类问题。
+    /// </summary>
+    private static Task RollbackAuditCarriesRequestedDurationRestarted(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 记下回滚前的版本（v1）：它是这次要回滚回去的目标，也是 detail.requested 的期望值。
+            using var beforeEnvelope = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/config"), t.Ct));
+            var originalVersion = beforeEnvelope.RootElement.GetProperty("version").GetString();
+            t.Ok(!string.IsNullOrEmpty(originalVersion), "the runtime reports the live version");
+
+            // 改一处设备名再提交，让当前版本变成 v2——否则「回滚到 v1」无从与现状区分。
+            var config = beforeEnvelope.RootElement.GetProperty("config").Clone();
+            var edited = JsonNode.Parse(config.GetRawText())!.AsObject();
+            edited["devices"]![0]!["name"] = "回滚审计用例改名";
+
+            using var applied = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Post("/api/v1/config/apply", edited.ToJsonString()), t.Ct));
+            var modifiedVersion = applied.RootElement.GetProperty("version").GetString();
+            t.Ok(originalVersion != modifiedVersion,
+                "the edit lands on a distinct version, so rolling back is observable");
+
+            // 回滚到 v1：REST 端点要求 confirm:true（见 /commands 那条的 confirm_required），
+            // 走专用端点直接带 RollbackRequestDto。
+            var rollbackBody = $$"""
+                { "version": "{{originalVersion}}", "confirm": true }
+                """;
+            var rollback = await host.Client.SendAsync(
+                Post("/api/v1/config/rollback", rollbackBody), t.Ct);
+            t.Equal(HttpStatusCode.OK, rollback.StatusCode, "the rollback is accepted");
+            using var rollbackResponse = await ReadJsonAsync(t, rollback);
+            t.Equal(originalVersion, rollbackResponse.RootElement.GetProperty("version").GetString(),
+                "the rollback lands back on the content-addressed id of the old version");
+
+            // 过滤 action=config.rollback 直取这条审计，断言它带齐三个 detail 字段。
+            using var auditEnvelope = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/audit?action=config.rollback&limit=100"), t.Ct));
+
+            var entries = auditEnvelope.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            var rollbackAudit = entries.LastOrDefault(e =>
+                e.GetProperty("action").GetString() == "config.rollback");
+            t.Ok(rollbackAudit.ValueKind == JsonValueKind.Object,
+                "the rollback left a config.rollback audit entry");
+
+            t.Equal("ok", rollbackAudit.GetProperty("result").GetString(),
+                "a successful rollback is recorded as ok");
+
+            var detail = rollbackAudit.GetProperty("detail");
+
+            // requested：回滚到的版本 id。这是「回滚是切回旧版本而不是再改一份」的凭证，
+            // 也是审计区别于日志的核心——它记下了「切回了哪个版本」。
+            t.Equal(originalVersion, detail.GetProperty("requested").GetString(),
+                "the audit names the version the rollback requested");
+
+            // durationMs：毫秒耗时。只断言非负——精确值依赖机器，判负会把慢机器判红。
+            var durationMs = detail.GetProperty("durationMs");
+            t.Ok(durationMs.ValueKind == JsonValueKind.Number, "the recorded duration is a number");
+            t.Ok(durationMs.GetInt64() >= 0,
+                $"the recorded duration is non-negative, got {durationMs.GetInt64()}");
+
+            // restartedDevices：被这次回滚重启的设备 id 列表（JSON 数组）。改名不改设备结构，
+            // 重启集合可能为空，但字段必须存在且是数组——否则「这次回滚动了哪些设备」无从查。
+            t.Ok(detail.GetProperty("restartedDevices").ValueKind == JsonValueKind.Array,
+                "the audit lists the devices the rollback restarted");
+            var restarted = detail.GetProperty("restartedDevices").EnumerateArray()
+                .Select(e => e.GetString()).ToArray();
+            t.Ok(restarted.All(id => id == "v1"),
+                $"only the edited device can be restarted, got [{string.Join(",", restarted)}]");
         });
     }
 
