@@ -33,7 +33,7 @@ Wave 0–2 的协议与核心治理域基本标记为"已落地"。未落地功�
 
 - **前端/组态**：Web 控制台 6 页（代码库无 `web`/`frontend`/`ui` 目录）
 - **协议**：OPC DA 桥接（独立 Windows 桥接进程，`:152`）
-- **架构**：进程外 gRPC 驱动、驱动市场（签名/版本/兼容性）、多实例协调（`:183`）。多实例协调中的**实例标识消歧**已落地（`internal/instanceid` 持久化稳定 `instanceId` 到 `<dataDir>/instance.id`；MQTT `clientId` / Sparkplug `nodeId` 默认值派生为 `uic-<site>-<短码>`，消除同站点多实例互相顶掉 Broker 会话的静默失效；暴露到 `GET /api/v1/version` 与诊断包 `manifest.json`）；跨实例 leader 选举/集中协调仍未落地
+- **架构**：进程外 gRPC 驱动、驱动市场（签名/版本/兼容性）、多实例协调（`:183`）。多实例协调中的**实例标识消歧**已落地（`internal/instanceid` 持久化稳定 `instanceId` 到 `<dataDir>/instance.id`；MQTT `clientId` / Sparkplug `nodeId` 默认值派生为 `uic-<site>-<短码>`，消除同站点多实例互相顶掉 Broker 会话的静默失效；暴露到 `GET /api/v1/version` 与诊断包 `manifest.json`）。**跨实例 leader 选举已落地**（此前文档误标为未落地，已据代码复核修正）：`internal/consensus` 的 raft 全状态机复制 + `internal/runtime/cluster.go` 接线（`openConsensus` 起集群、`isLeader`/`requireLeader` 做 leader 闸、`propose`/`ApplyCommand` 把写提交到日志；`GET /api/v1/cluster` 暴露健康/leader）。**集中协调已部分落地**：`ApplyCommand` 把配置应用/回滚、写点幂等（`KindWritePoints`）、命令记录（`KindCommand`）、报警确认（`KindAckAlarms`）经 raft 复制到全部副本（`internal/runtime/cluster.go`）。**仍未落地（跨仓/部署域）**：中心→站点的配置下发、批量升级、站点分组——这是「集中管理」的站点侧之外的**中心侧**，属跨仓范围（`:184`）
 - **集中管理**：中心聚合器——只读镜像、配置下发、批量升级、站点分组（`:184`）
 - **灰度发布**：分批下发、观察窗口、失败率超阈值自动回滚已落地（`POST /api/v1/config/staged` + `/advance` + `/abort`，看门狗兜底自动回滚）；「暂停但不回滚」的形态刻意不做（坏配置继续跑不如直接回滚）（`:185`）
 - **数据契约**：v2 双发过渡已落地（`contractVersion=2` 双 lane 热切，见上表 G9）；Sparkplug B 的 DataSet/模板未做（`:186`，README 也声明 DataSet/模板不做）
