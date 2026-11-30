@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"uic/internal/alarm"
+	"uic/internal/config/envelope"
 	"uic/internal/consensus"
 	"uic/internal/model"
 	"uic/internal/northbound/httpapi"
@@ -927,4 +929,118 @@ func TestCommandReplicatedByInner(t *testing.T) {
 	if localOnlyCommand("driver.restart") {
 		t.Fatal("driver.restart must NOT be local-only")
 	}
+}
+
+// TestClusterApplyConfigSealsSecrets 守护集群控制面的凭据保密性：
+//
+// 配置里的链路口令在集群模式下会作为 raft 命令提交，而 raft 日志与快照会
+// 落在每个节点的磁盘上、并经节点间网络复制。注入 KEK 后，提交给共识的载荷
+// 与状态机快照都必须是密文（不含口令明文），且本机仍能解开并正常 apply。
+//
+// 不注入 KEK 时如实退回明文（sealed=false），与配置文件「无 KEK 即明文落盘」
+// 保持同一姿势——测试同时钉住这一点，避免把「没加密」伪装成「加密了」。
+func TestClusterApplyConfigSealsSecrets(t *testing.T) {
+	const secret = "super-secret-pw"
+	addMQTT := func(cfg map[string]any) {
+		channels, _ := cfg["channels"].([]any)
+		cfg["channels"] = append(channels, map[string]any{
+			"id": "ch-mqtt", "protocol": "mqtt",
+			"transport":   map[string]any{"kind": "tcp", "address": "broker.invalid:1883"},
+			"password":    secret,
+			"concurrency": 1, "timeout": "1s",
+		})
+	}
+
+	t.Run("with KEK", func(t *testing.T) {
+		kek := envelope.DeriveKEK("cluster-control-kek-123456")
+		h, fc := newClusterHarness(t, true, addMQTT)
+		h.rt.ConfigManager().SetKEK(kek)
+
+		canonical, err := h.rt.ConfigManager().Current().Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, body := h.do(http.MethodPost, "/api/v1/config/apply", string(canonical))
+		if code != http.StatusOK {
+			t.Fatalf("apply = %d (%s)", code, body)
+		}
+
+		// 提交给共识的载荷必须是密文，且响应仍能正常解开。
+		var applied *consensus.Command
+		for i := range fc.installed() {
+			if fc.installed()[i].Kind == consensus.KindApplyConfig {
+				c := fc.installed()[i]
+				applied = &c
+				break
+			}
+		}
+		if applied == nil {
+			t.Fatal("no apply_config command was proposed")
+		}
+		var p commandPayload
+		if err := json.Unmarshal(applied.Payload, &p); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		if p.SealedConfig == "" {
+			t.Fatal("apply_config payload was not sealed despite KEK")
+		}
+		if bytes.Contains([]byte(p.SealedConfig), []byte(secret)) {
+			t.Fatal("raft payload leaks the channel password in plaintext")
+		}
+		opened, err := h.rt.ConfigManager().OpenControlPayload([]byte(p.SealedConfig), true)
+		if err != nil {
+			t.Fatalf("open payload: %v", err)
+		}
+		if !bytes.Contains(opened, []byte(secret)) {
+			t.Fatal("opened payload lost the channel password")
+		}
+
+		// 快照同样不能带明文口令；本机 Restore 能解开并保持一致。
+		snap, err := h.rt.Snapshot()
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		if bytes.Contains(snap, []byte(secret)) {
+			t.Fatal("raft snapshot leaks the channel password in plaintext")
+		}
+		var outer sealedSnapshot
+		if err := json.Unmarshal(snap, &outer); err != nil || !outer.Sealed {
+			t.Fatalf("snapshot is not sealed: sealed=%v err=%v", outer.Sealed, err)
+		}
+		if err := h.rt.Restore(snap); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+	})
+
+	t.Run("without KEK", func(t *testing.T) {
+		h, fc := newClusterHarness(t, true, addMQTT)
+		canonical, err := h.rt.ConfigManager().Current().Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body := h.do(http.MethodPost, "/api/v1/config/apply", string(canonical)); code != http.StatusOK {
+			t.Fatalf("apply = %d (%s)", code, body)
+		}
+		var applied *consensus.Command
+		for i := range fc.installed() {
+			if fc.installed()[i].Kind == consensus.KindApplyConfig {
+				c := fc.installed()[i]
+				applied = &c
+				break
+			}
+		}
+		if applied == nil {
+			t.Fatal("no apply_config command was proposed")
+		}
+		var p commandPayload
+		if err := json.Unmarshal(applied.Payload, &p); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		if p.SealedConfig != "" {
+			t.Fatal("payload must not claim sealed without KEK")
+		}
+		if !bytes.Contains(p.Config, []byte(secret)) {
+			t.Fatal("without KEK the payload should be the plaintext config (documented fallback)")
+		}
+	})
 }

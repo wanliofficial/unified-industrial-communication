@@ -1875,3 +1875,94 @@ func TestConfigEnvelopeEncryption(t *testing.T) {
 		t.Fatalf("无 KEK 时 Current().Password = %q, 期望保持密文（向后兼容）", got)
 	}
 }
+
+// TestSealControlPayload 守护集群控制面载荷（raft 日志/快照）的封装语义：
+// 有 KEK 时密文不含明文、能原样解开；无 KEK 时如实返回明文 + sealed=false
+// （不假装加密）；KEK 不匹配、载荷被篡改、域标签不符都 fail-closed。
+func TestSealControlPayload(t *testing.T) {
+	registerDrivers(t)
+	kek := envelope.DeriveKEK("control-plane-kek-123456")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	rawCfg, err := baseFile().Canonical()
+	if err != nil {
+		t.Fatalf("canonical: %v", err)
+	}
+	if err := os.WriteFile(path, rawCfg, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	m, err := Open(path, dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	plain := []byte(`{"channels":[{"password":"super-secret-pw"}]}`)
+
+	// 无 KEK：明文 + sealed=false。
+	out, sealed, err := m.SealControlPayload(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealed {
+		t.Fatal("no KEK must report sealed=false")
+	}
+	if !bytes.Equal(out, plain) {
+		t.Fatal("no KEK must pass plaintext through unchanged")
+	}
+	back, err := m.OpenControlPayload(out, false)
+	if err != nil || !bytes.Equal(back, plain) {
+		t.Fatalf("plaintext round-trip = %q %v", back, err)
+	}
+
+	// 有 KEK：密文不含明文，能解开。
+	m.SetKEK(kek)
+	out, sealed, err = m.SealControlPayload(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sealed {
+		t.Fatal("with KEK must report sealed=true")
+	}
+	if bytes.Contains(out, []byte("super-secret-pw")) {
+		t.Fatalf("sealed payload leaks plaintext: %s", out)
+	}
+	back, err = m.OpenControlPayload(out, true)
+	if err != nil || !bytes.Equal(back, plain) {
+		t.Fatalf("sealed round-trip = %q %v", back, err)
+	}
+
+	// 无 KEK 的节点收到密文载荷：fail-closed，绝不当明文用。
+	m2, err := Open(path, t.TempDir())
+	if err != nil {
+		t.Fatalf("open2: %v", err)
+	}
+	if _, err := m2.OpenControlPayload(out, true); err == nil {
+		t.Fatal("sealed payload without KEK must fail")
+	}
+
+	// 错误 KEK：fail-closed。
+	m3, err := Open(path, t.TempDir())
+	if err != nil {
+		t.Fatalf("open3: %v", err)
+	}
+	m3.SetKEK(envelope.DeriveKEK("wrong-kek"))
+	if _, err := m3.OpenControlPayload(out, true); err == nil {
+		t.Fatal("wrong KEK must fail")
+	}
+
+	// 篡改密文：认证标签失败。
+	tampered := append([]byte(nil), out...)
+	tampered[len(tampered)-2] ^= 0x01
+	if _, err := m.OpenControlPayload(tampered, true); err == nil {
+		t.Fatal("tampered payload must fail")
+	}
+
+	// 域分离：把字段级密文（没有控制面标签）当载荷提交，必须被拒。
+	fieldCt, err := envelope.Encrypt(kek, "just-a-field-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.OpenControlPayload([]byte(fieldCt), true); err == nil {
+		t.Fatal("field ciphertext must not be accepted as control payload")
+	}
+}

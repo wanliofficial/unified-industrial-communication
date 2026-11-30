@@ -33,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `driver.LooksSecret` 时把**整串**替换为 `***`。不把 `***` 内嵌进串内，是为了让
   `resolvePlaceholders` 走「同路径整体 == ***」的既有回填路径，`GET → 改一个字段 →
   apply` 的运维路径不会把设备口令写坏；无凭据的 options 原样保留，不过度脱敏。
+- 集群控制面凭据保密性（收口等保 2.0 对照表 1.5 a)/b) 的 raft 旁路）：
+  集群模式下 `ApplyConfig` 会把 canonical 配置（含链路口令明文）作为 raft 命令
+  提交，而 raft 日志与状态机快照会落在每个节点的磁盘上、并经节点间网络复制，
+  绕过了配置文件已有的信封加密。现在注入 KEK 后：
+  - 配置载荷经 `config.Manager.SealControlPayload` 封装为 `sealedConfig` 再提交，
+    接收端 `OpenControlPayload` 用同一 KEK 解开；无 KEK/KEK 不匹配/篡改/域标签
+    不符一律 fail-closed，绝不把密文当明文 apply。
+  - 状态机快照整份封装（`sealedSnapshot`），raft FileSnapshotStore 落盘与复制
+    给新副本时不再出现口令明文。
+  - 未注入 KEK 时如实退回明文（`sealed=false` / 旧格式快照），与配置文件
+    「无 KEK 即明文落盘」保持同一姿势，不假装加密。
+  仍未 TLS 化 raft transport（`raft.NewTCPTransport`），节点间协议帧与非凭据
+  业务字段仍需现场网络隔离——这一边界已在对照表如实标注。
 
 ## [0.1.0] - 2026-11-29
 

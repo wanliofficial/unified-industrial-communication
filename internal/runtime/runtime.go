@@ -1013,9 +1013,20 @@ func (r *Runtime) ApplyConfig(ctx context.Context, raw json.RawMessage, source s
 			return config.ApplyResult{}, apiErr
 		}
 	} else {
-		out, perr := r.propose(ctx, consensus.KindApplyConfig, commandPayload{
-			Source: source, Config: canonical, At: time.Now().UTC(),
-		})
+		// 配置里可能含链路口令明文；raft 日志与快照会落盘、且经节点间网络
+		// 复制。有 KEK 时先封装再提交，让凭据不进入 raft 的明文存储面。
+		payload, sealed, serr := r.cfg.SealControlPayload(canonical)
+		if serr != nil {
+			return config.ApplyResult{}, httpapi.Errf(http.StatusInternalServerError, "internal.error",
+				"cannot seal config for cluster: %v", serr)
+		}
+		cmd := commandPayload{Source: source, At: time.Now().UTC()}
+		if sealed {
+			cmd.SealedConfig = string(payload)
+		} else {
+			cmd.Config = payload
+		}
+		out, perr := r.propose(ctx, consensus.KindApplyConfig, cmd)
 		if perr != nil {
 			apiErr := r.clusterWriteError(perr)
 			r.auditConfigChange(ctx, "config.apply", "rejected", source, "error", errorCode(apiErr), errorMessage(apiErr))

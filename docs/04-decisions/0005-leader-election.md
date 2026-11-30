@@ -249,4 +249,27 @@ flock 与 MQTT 软选主都无法覆盖后三者——这正是「分布式强�
 4. **单实例默认关闭、单节点 always-leader**，绝大多数部署零影响；`peers>=3` 才启用多副本，`peers<3` fail-fast。
 5. **提交式写 + fail-closed + 非 leader 409 带重定向地址**，是 raft 路线下保证「写强一致、绝不静默吞请求」的四条语义边界。
 
+
+---
+
+## 9. 控制面载荷的凭据保密性（后续加固）
+
+raft 复制的是控制面状态机，其中 **`apply_config` 载荷携带 canonical 配置**，
+可能含链路口令明文；而 raft 日志（bbolt）与状态机快照（FileSnapshotStore）
+会落在每个节点的磁盘上，并经节点间 TCP 复制。这构成一条绕过配置文件信封
+加密的旁路：即使 `config.encryptChannelSecrets` 已经把配置文件里的口令加密，
+凭据仍会以明文进入 raft 存储。
+
+加固（与配置信封加密共用同一 KEK）：
+
+- **日志载荷**：`runtime.ApplyConfig` 在有 KEK 时用
+  `config.Manager.SealControlPayload` 把配置封装成 `sealedConfig`；各副本
+  `ApplyCommand` 用 `OpenControlPayload` 解开后 apply。无 KEK/KEK 不匹配/
+  篡改/域标签不符一律 fail-closed。
+- **状态机快照**：`Snapshot()` 整份封装成 `sealedSnapshot`，`Restore()` 解开；
+  旧格式裸快照仍可读（向后兼容）。
+- **诚实边界**：未注入 KEK 时如实明文（与配置文件同姿势）；raft transport
+  仍是明文 TCP，节点间协议帧与点位写值/确认记录等非凭据业务字段仍依赖现场
+  网络隔离。TLS 化 raft transport 是下一步候选，不在本决策内假装完成。
+
 > 一句话收尾：**当产品方向是分布式强一致时，零依赖必须让位——但让位不等于放任，用可审计的有限依赖把 raft 接进来，用单一共识层把控制面复制成一致状态机。**

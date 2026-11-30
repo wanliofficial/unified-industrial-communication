@@ -47,7 +47,14 @@ type commandPayload struct {
 	// Source 是配置变更来源（api/rollback/staged-*）。
 	Source string `json:"source,omitempty"`
 	// Config 是共享配置的 canonical 字节（已排除节点本地 cluster 块）。
+	//
+	// 未注入 KEK 时用它传明文，与配置文件「无 KEK 即明文落盘」一致；注入
+	// KEK 时改用 SealedConfig 传密文。两个字段分开是为了兼容旧日志：旧节点
+	// 写入的 config 是 JSON 对象，若直接改成 []byte 会解不出来。
 	Config json.RawMessage `json:"config,omitempty"`
+	// SealedConfig 是配置 canonical 字节经 KEK 封装后的密文（enc:v1: 字符串）。
+	// 非空表示 Config 不参与本次 apply；接收端必须能解开，否则 fail-closed。
+	SealedConfig string `json:"sealedConfig,omitempty"`
 	// Version 是回滚目标版本号。
 	Version string `json:"version,omitempty"`
 
@@ -367,10 +374,18 @@ func (r *Runtime) ApplyCommand(cmd consensus.Command) (any, error) {
 	}
 	switch cmd.Kind {
 	case consensus.KindApplyConfig:
-		if len(p.Config) == 0 {
+		cfgBytes := []byte(p.Config)
+		if p.SealedConfig != "" {
+			opened, err := r.cfg.OpenControlPayload([]byte(p.SealedConfig), true)
+			if err != nil {
+				return nil, fmt.Errorf("runtime: open apply_config payload: %w", err)
+			}
+			cfgBytes = opened
+		}
+		if len(cfgBytes) == 0 {
 			return nil, errors.New("runtime: apply_config without config payload")
 		}
-		return r.applyConfigCanonical(p.context(), p.Config, p.Source)
+		return r.applyConfigCanonical(p.context(), cfgBytes, p.Source)
 	case consensus.KindRollbackConfig:
 		if p.Version == "" {
 			return nil, errors.New("runtime: rollback_config without version")
@@ -514,6 +529,15 @@ type clusterSnapshot struct {
 	Commands []commandRecord         `json:"commands,omitempty"`
 }
 
+// sealedSnapshot 是「整份状态机快照已加密」的外层封装。
+//
+// 快照里有配置（可能含链路口令）与确认/命令记录；raft 会把快照落盘并可能
+// 传给新加入的副本。有 KEK 时整份加密，Sealed=false 的形状保持旧快照兼容。
+type sealedSnapshot struct {
+	Sealed  bool   `json:"sealed"`
+	Payload string `json:"payload"`
+}
+
 // Snapshot 实现 consensus.Applier：物化一份一致点上的完整状态机状态。
 //
 // 捕获在 cluMu 内完成（apply 路径也持这把锁），因此配置、幂等表与记录来自
@@ -540,7 +564,20 @@ func (r *Runtime) Snapshot() ([]byte, error) {
 		}
 	}
 	r.mu.Unlock()
-	return json.Marshal(snap)
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	// 快照同样会落盘并经网络复制：有 KEK 时整份封装，避免配置凭据与
+	// 业务记录以明文进入 raft 快照文件。
+	sealed, ok, err := r.cfg.SealControlPayload(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return raw, nil
+	}
+	return json.Marshal(sealedSnapshot{Sealed: true, Payload: string(sealed)})
 }
 
 // Restore 实现 consensus.Applier：从快照恢复状态机。
@@ -551,6 +588,17 @@ func (r *Runtime) Snapshot() ([]byte, error) {
 func (r *Runtime) Restore(data []byte) error {
 	r.cluMu.Lock()
 	defer r.cluMu.Unlock()
+
+	// 新节点可能收到两种快照：带 sealed 外层的新格式，或旧版本的裸
+	// clusterSnapshot。先探测外层，再决定要不要解密。
+	var outer sealedSnapshot
+	if err := json.Unmarshal(data, &outer); err == nil && outer.Sealed {
+		opened, err := r.cfg.OpenControlPayload([]byte(outer.Payload), true)
+		if err != nil {
+			return fmt.Errorf("runtime: open snapshot: %w", err)
+		}
+		data = opened
+	}
 
 	var snap clusterSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {

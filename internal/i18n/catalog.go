@@ -40,6 +40,7 @@ var zhCatalog = map[string]string{
 	"body point %q does not match path %q":               "请求体中的点位 %q 与路径中的 %q 不一致",
 	"by must be <= 64 bytes":                             "by 不得超过 64 字节",
 	"cannot parse config: %v":                            "无法解析配置: %v",
+	"cannot seal config for cluster: %v":                 "无法为集群封装配置: %v",
 	"cannot encode config: %v":                           "无法编码配置: %v",
 	"cannot commit to the cluster consensus (%v); the operation may have been applied locally": "无法提交到集群共识（%v）；该操作可能已在本地执行",
 	"cluster consensus is shutting down; retry after restart":                                  "集群共识正在关闭；请重启后重试",

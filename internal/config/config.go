@@ -1477,6 +1477,61 @@ func (m *Manager) SetKEK(kek []byte) {
 	}
 }
 
+// controlPayloadTag 是控制面载荷加密的域分离标签。
+//
+// 为什么需要：同一条 KEK 既加密配置字段（enc:v1:），又加密 raft 日志/快照。
+// 加一个固定标签，避免「把某个字段密文当载荷塞进来」时被当作合法明文继续解。
+// 解密后标签必须原样存在，否则按解密失败处理（fail-closed）。
+const controlPayloadTag = "uic:control:v1\n"
+
+// SealControlPayload 用配置 KEK 加密一份控制面载荷（raft 日志条目、状态机
+// 快照）。
+//
+// 存在的理由：集群模式下 ApplyConfig 会把 canonical 配置（含链路口令明文）
+// 作为 raft 命令提交，而 raft 日志与快照会落在每个节点的磁盘上、并经明文
+// TCP 在节点间复制。不加密等于把配置文件里的凭据绕过信封加密，又写进了
+// 另一份（bbolt 日志 / raft 快照）明文文件。
+//
+// 未注入 KEK 时返回 (plain, false, nil)——与配置文件「无 KEK 即明文落盘」
+// 保持同一姿势，不假装加密。调用方必须把 sealed 一并传给接收端。
+func (m *Manager) SealControlPayload(plain []byte) (out []byte, sealed bool, err error) {
+	m.mu.Lock()
+	kek := m.kek
+	m.mu.Unlock()
+	if kek == nil {
+		return plain, false, nil
+	}
+	s, err := envelope.Encrypt(kek, controlPayloadTag+string(plain))
+	if err != nil {
+		return nil, false, fmt.Errorf("config: seal control payload: %w", err)
+	}
+	return []byte(s), true, nil
+}
+
+// OpenControlPayload 解密 SealControlPayload 的输出。
+//
+// sealed=false 表示发送方没有配置 KEK（载荷本就是明文），原样返回；sealed=true
+// 但本机没有 KEK 或 KEK 不匹配时返回错误——绝不能把解不开的载荷当明文用。
+func (m *Manager) OpenControlPayload(payload []byte, sealed bool) ([]byte, error) {
+	if !sealed {
+		return payload, nil
+	}
+	m.mu.Lock()
+	kek := m.kek
+	m.mu.Unlock()
+	if kek == nil {
+		return nil, fmt.Errorf("%w: control payload is sealed but no KEK is configured on this node", envelope.ErrDecrypt)
+	}
+	s, err := envelope.Decrypt(kek, string(payload))
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(s, controlPayloadTag) {
+		return nil, fmt.Errorf("%w: control payload domain tag mismatch", envelope.ErrDecrypt)
+	}
+	return []byte(strings.TrimPrefix(s, controlPayloadTag)), nil
+}
+
 // encryptChannelSecrets 在 Apply 写盘前调用：遍历配置里的通道凭据（MQTT/
 // OPC UA 的 Password），用 KEK 加密成 enc:v1: 前缀的密文。未注入 KEK 时
 // 跳过（明文落盘，向后兼容）。空串与非密文都加密（非密文包括明文存量配置，
