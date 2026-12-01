@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -343,6 +344,83 @@ func TestRollbackUnknownVersionFails(t *testing.T) {
 }
 
 // 快照内容被篡改时必须拒绝加载，而不是悄悄用上被改过的配置。
+// 版本号来自外部（HTTP 路径 /api/v1/config/versions/{id}、配置下发 body），会被拼进
+// 快照文件路径。`snapshotPath` 的 "v-" 段会被 `filepath.Join` 的 Clean 与随后的 `..`
+// 抵消，从而逃出 snapDir。validVersionID 在读任何文件之前就拒绝畸形版本号，杜绝
+// 路径穿越（任意文件读取）。即便随后的哈希绑定本就能挡住内容泄漏，也应当先这道闸。
+func TestVersionConfigRejectsTraversal(t *testing.T) {
+	m, dir := openManager(t)
+	if !strings.HasPrefix(m.Version(), "sha256:") {
+		t.Fatalf("unexpected version format: %q", m.Version())
+	}
+
+	// 在 dataDir 下放一个**不是**合法配置的 json。快照目录是 <dataDir>/snapshots，
+	// 下面这条版本号 `sha256:x/../../sfx.json` 经 snapshotPath 的 "v-"+id 拼装后是
+	// snapshots/v-x/../../sfx.json，filepath.Join 会把它 Clean 成 <dataDir>/sfx.json。
+	// 也就是说：若没有读前格式校验，loadVersion 会真的读到这个文件并因哈希不符报出
+	// 与 ErrVersionNotFound **不同**的错误；有了校验则连文件都不碰。这条用例因此能
+	// 区分「先校验」与「先读再靠哈希兜底」两种实现。
+	outside := filepath.Join(dir, "sfx.json")
+	if err := os.WriteFile(outside, []byte(`{"not":"a real config"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		id   string
+	}{
+		{"real traversal to existing file", "sha256:x/../../sfx"},
+		{"relative traversal", "../../../sfx.json"},
+		{"etc passwd as json", "../../../etc/passwd"},
+		{"absolute path", "/etc/passwd"},
+		{"short hex", "sha256:nope"},
+		{"short hash", "sha256:0000"},
+		{"non hex chars", "sha256:" + strings.Repeat("z", 64)},
+		{"too long", "sha256:" + strings.Repeat("a", 65)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := m.VersionConfig(c.id)
+			if !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("expected ErrVersionNotFound, got %v", err)
+			}
+		})
+	}
+
+	// 合法版本仍可加载——没有把正常路径也误伤。
+	if _, err := m.VersionConfig(m.Version()); err != nil {
+		t.Fatalf("legit version should load: %v", err)
+	}
+}
+
+// validVersionID 是读文件前的第一道闸，三个条件缺一不可：前缀、精确长度、
+// 逐字符十六进制。下面每条无效样例都恰好只违反一个条件，用来钉住对应检查——
+// 少了任何一个检查都会让该样例被误放行。
+func TestValidVersionID(t *testing.T) {
+	valid := "sha256:" + strings.Repeat("ab12", 16)
+	if !validVersionID(valid) {
+		t.Fatalf("valid id %q rejected", valid)
+	}
+	bad := []struct {
+		name string
+		id   string
+	}{
+		{"empty", ""},
+		{"missing prefix", strings.Repeat("a", 71)},            // 精确长度、全 hex、无前缀
+		{"wrong prefix", "md5:" + strings.Repeat("a", 64)},     // 前缀不对、长度对
+		{"short hex", "sha256:abcd"},                           // 前缀对、内容全 hex 但太短
+		{"long hex", "sha256:" + strings.Repeat("a", 65)},      // 前缀对、全 hex 但太长
+		{"non hex chars", "sha256:" + strings.Repeat("z", 64)}, // 前缀/长度对、含非 hex
+		{"uppercase hex", "sha256:" + strings.Repeat("A", 64)}, // 大写照 VersionOf 非规范
+		{"path separator", "sha256:" + strings.Repeat("a", 32) + "/" + strings.Repeat("a", 31)},
+	}
+	for _, c := range bad {
+		if validVersionID(c.id) {
+			t.Errorf("%s: %q wrongly accepted", c.name, c.id)
+		}
+	}
+}
+
 func TestVersionConfigDetectsTampering(t *testing.T) {
 	m, dir := openManager(t)
 	ver := m.Version()

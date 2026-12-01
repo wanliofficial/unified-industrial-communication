@@ -2016,6 +2016,15 @@ func (m *Manager) loadVersion(version string) (*File, error) {
 	if version == "" {
 		return nil, ErrVersionNotFound
 	}
+	// 版本号是外部输入（HTTP 路径 /api/v1/config/versions/{id}、配置下发 body），
+	// 且最终拼进快照文件路径（snapshotPath 的 "v-"+id+".json"）。`filepath.Join`
+	// 会 Clean 掉 `v-` 段与随后的 `..`，故 `../../../x` 一类可逃出 snapDir 去读
+	// 任意 `*.json`。虽然随后的 `VersionOf(raw) != version` 哈希绑定能挡住内容
+	// 泄漏（内容哈希不可能等于一个路径串），但那是"读完之后"的防线——这里先按
+	// 严格格式拒绝（sha256: + 64 位小写十六进制），连文件都不碰。
+	if !validVersionID(version) {
+		return nil, fmt.Errorf("%w: %s", ErrVersionNotFound, version)
+	}
 	p := m.snapshotPath(version)
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -2047,6 +2056,23 @@ func (m *Manager) loadVersion(version string) (*File, error) {
 
 func (m *Manager) snapshotPath(version string) string {
 	return filepath.Join(m.snapDir, "v-"+strings.TrimPrefix(version, "sha256:")+".json")
+}
+
+// validVersionID 要求版本号严格形如 "sha256:" + 64 位小写十六进制，
+// 与 VersionOf 的输出格式一致。它是 loadVersion 处理外部输入的第一道闸：
+// 含 `/`、`\`、`..` 或任意非十六进制的版本号一律拒绝，杜绝路径穿越。
+func validVersionID(v string) bool {
+	const prefix = "sha256:"
+	if !strings.HasPrefix(v, prefix) || len(v) != len(prefix)+64 {
+		return false
+	}
+	for i := len(prefix); i < len(v); i++ {
+		c := v[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) writeSnapshot(version string, raw []byte) error {

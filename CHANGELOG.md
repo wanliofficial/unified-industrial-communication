@@ -301,6 +301,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **配置版本号读前格式校验，杜绝路径穿越**：`GET /api/v1/config/versions/{id}`
+  以及配置下发/回滚 body 里的版本号是外部输入，最终拼进快照文件路径
+  （`snapshotPath` 的 `"v-"+id+".json"`）。`filepath.Join` 会 Clean 掉 `v-` 段与
+  随后的 `..`，故 `sha256:x/../../sfx` 一类版本号可逃出 `snapDir` 去读任意
+  `*.json`。此前只靠读入后的 `VersionOf(raw) != version` 哈希绑定兜底——内容哈希
+  不可能等于一个路径串，能挡住内容泄漏，但那是「读完才发现不对」。现在
+  `loadVersion` 在读任何文件之前先用 `validVersionID` 按严格格式拒绝
+  （`sha256:` + 64 位小写十六进制），连文件都不碰。测试
+  `TestVersionConfigRejectsTraversal`（构造真实可穿越到已存在文件的版本号：无校验
+  时会读到它并报哈希不符、有校验时报 `ErrVersionNotFound`）与 `TestValidVersionID`
+  （每条无效样例恰好只违反前缀/长度/十六进制中的一个条件）；4 个变异体（去掉校验、
+  只查前缀、只查长度、丢掉十六进制检查）均先编译通过再变红、还原复绿。
 - **驱动 panic 收敛在设备内，不再拖垮整个进程**：采集跑在每设备一个的独立协程里，
   驱动解析的是来自网络的不可信字节，一个畸形帧（越界切片、空指针、类型断言）完全
   可能在驱动里 panic。此前 panic 会从采集协程冒到进程顶层，**同时带走所有设备与
@@ -318,7 +330,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestSubmitWritePanicIsContained`（含写 panic 后 slot/gate 未泄漏的正对照）；7 个
   变异体（吞掉 collect panic、panic 记成不计熔断的错误类、`safeClose` 吞掉、Remove/
   Close 接线回退成裸 `Close`、`safeWrite` 吞掉、写路径回退成裸 `fn`）均先编译通过再变红。
-
 - **从站/OPC UA 网络服务端的连接级 panic 收敛**：Modbus TCP 从站（`internal/slave/modbus`）
   与北向 OPC UA 服务端（`internal/opcuaserver`）都在每条连接一个的协程里解析**外部
   客户端发来的不可信字节**，此前没有 `recover`——一个畸形 PDU/OPC UA 消息触发越界
