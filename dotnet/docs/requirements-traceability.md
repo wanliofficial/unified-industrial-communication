@@ -12,8 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**474 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住采集侧三时标此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补采集侧三时标：FR-RUN-07 一直**如实标注**
+当前测试基线：**475 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住「一份样本扇出到每个北向目标」此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补北向扇出：FR-NOR-07 的标题是「北向多目标并行」、PRD 写「同时 MQTT + UA + REST」，
+但此前唯一点名的 `outbox/partitions_are_independent` 只证「一个分区失败不拖住另一个」——它手工往两个分区各塞一条
+**不同**记录，从没让同一个样本经过扇出。于是 `SampleFanout.Publish` 里的 `foreach (target in targets)` 整个退化成
+「只投第一个目标」或「目标集合被去重成 1」时，所有用例照样全绿，而现场表现为「配了 MQTT 之后历史库不再进数」——
+一个目标悄悄饿死、没有任何报错。新开 `outbox/one_sample_fans_out_to_every_target`：让一份变化样本经过真实
+`SampleFanout`（目标故意重复一次 `mqtt`）→ 断言 ① 重复目标合并成一个分区；② 样本落进每个目标各自的独立分区
+（`Pending`=2、`Partitions`=2）；③ 冲刷后两个 sink 收到**逐字相同**的序列化载荷；④ `SetTargets` 把目标集合缩小后，
+新样本只进剩余目标、被移除的目标不再收到，已排队的记录不回滚。非空验证：把 `foreach (var target in targets)` 改成
+`foreach (var target in targets.Take(1))`（模拟只投第一个目标）→ FAIL `expected <2>, got <1>`；恢复后 155 ms PASS。
+文档同步：`testing.md` outbox 组 14→15 并追加该条；FR-NOR-07 改写为「同时供所有已配置目标」，并如实写明
+MQTT/journal 走 Outbox 分区（串行入队、逐分区串行冲刷）而 OPC UA 与 REST/SSE 直接订阅 `PointCache`，不夸大「并行」。
+
+上一轮（474 条、新增 1 条、钉住采集侧三时标此前零断言）补采集侧三时标：FR-RUN-07 一直**如实标注**
 `Sample.DeviceTime`/`CollectedAt`/`MonoAt` 由生产采集路径（`DeviceActor` → `Pipeline.Process`）逐字段
 真实填对「无自动化断言」，但这也意味着谁把 `MonoAt` 漏填、把 `DeviceTime` 用采集时刻覆盖、或把
 `CollectedAt` 填成常量，都没人发现（`pipeline/*` 全是手工构造样本只验加工逻辑，驱动层用例只验
@@ -614,7 +626,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-NOR-04 | MQTT 上报（Topic 模板、QoS、保留） | 已实现 | `mqtt/sink_renders_topic_and_injects_schema_version`、`mqtt/publish_qos1_waits_for_puback`、`mqtt/reconnect_republishes_birth_and_state`；设备下线时清 retained `$state` 且重连不再补发：`mqtt/forgets_removed_device_state`；`scripts/mqtt-interop.sh` 用真实 broker 验一遍 |
 | FR-NOR-05 | OPC UA 服务端 | 已实现 | 端到端只有一条：`opcua/anonymous_session_read_write_subscribe`——起真实 `GatewayRuntime` + OPC UA 北向端点，用标准 OPC UA 客户端连上匿名会话、浏览/读/写/订阅。它带 `--opcua` 标记，普通全量会 `skip`（绑端口做真实握手，CI 上慢），`--opcua` 下全绿。**安全姿态单独钉住**：`opcua/server_options_are_anonymous_and_none_only` 断言 `FromConfig` 拒绝非 None 策略、拒绝 `allowAnonymousRead=false`、拒绝非 `opc.tcp` 与缺端口的端点，并核对 PKI 目录/命名空间缺省；`opcua/server_endpoint_advertises_only_none_and_anonymous` 断言协议栈配置只声明一条 `SecurityPolicy.None` 与一个匿名令牌（往端点集合里加 Basic256Sha256 会立刻红）。其余 16 条 `opcua/*` 支撑的是服务端选项、编解码与南向客户端（14 条纯函数 + 2 条客户端↔内置服务端回环）（Variant/NodeId/StatusCode/端点策略），**不是**服务端端到端行为，不计入这条的端到端证据 |
 | FR-NOR-06 | Outbox 持久补发（至少一次） | 已实现 | `outbox/advances_only_on_success`、`outbox/replays_after_restart`、`outbox/tolerates_a_torn_last_line`、`outbox/a_failed_delivery_does_not_redeliver_earlier_records`（逐条 sink 发到一半失败时，已送达的记录不被整批重发）；`outbox/compaction_does_not_reuse_ids` 钉住「压缩清空数据文件后发号器不得回退」；`mqtt/command_*` 验证重连后的位点 |
-| FR-NOR-07 | 北向多目标并行 | 已实现 | `Outbox` 按 sink 分区，一个分区失败不拖住其他分区：`outbox/partitions_are_independent` |
+| FR-NOR-07 | 北向多目标并行 | 已实现 | 三类北向**并存**，但走不同路径，口径必须写清：「同时」指**一次变化同时供所有已配置目标**，不是多线程并行投递。MQTT 与 journal（历史）走 `Outbox`：`SampleFanout.Publish` 把同一份序列化载荷 `foreach` 进每个目标**各自的**分区（入队串行、分区之间位点独立、失败互不拖住）；OPC UA 服务端与 REST/SSE 直接订阅 `PointCache`，不占 outbox 分区。**扇出本身有断言**：`outbox/one_sample_fans_out_to_every_target`（一份变化样本经真实 `SampleFanout`，目标故意重复一次 `mqtt` → 断言重复目标合并、样本落进每个目标各自的独立分区（`Pending`=2、`Partitions`=2）、冲刷后两个 sink 收到**逐字相同**的载荷；再 `SetTargets` 移除 journal → 新样本只进剩余目标、被移除的目标不再收到、已排队记录不回滚；把 `foreach (var target in targets)` 改成 `targets.Take(1)` → FAIL `expected <2>, got <1>`）。**失败隔离**：`outbox/partitions_are_independent`（一个 sink 抛异常不推进自己的位点、也不阻止另一个 sink 送达，失败如实上报而不是静默）。**如实说明**：`Outbox.FlushAsync` 是逐分区**串行**冲刷（`_flushLock` + `foreach`），慢 sink 会拖慢同一轮里其后分区的投递——换来的是「一个分区永久失败也不会让其他分区被无休止重试拖住」；没有实现多线程并行投递，文档不夸大成「真并行」 |
 | FR-NOR-08 | 历史查询（时间范围/降采样/分页） | 已实现 | `GET /api/v1/history` 从 journal NDJSON 两段式扫描：先按字节取「时间 + 设备 + 点位 + 序号」做过滤、去重与选桶，扫描结束后按文件偏移回读胜出行才做完整 JSON 解析。`from`/`to` 时间范围、`interval` 每点位每桶保留最后一条、`limit`+`cursor` 分页；按 `(device, point, collectedAt, seq)` 去重并跳过坏行 —— 键里必须带采集时间：序号是 `PointCache` 的内存计数器（`cache/publish_sequence_is_monotonic` 钉住逐点递增、`cache/remove_device_clears_state` 钉住设备重建后从 1 重来），journal 却跨重启追加，只按序号去重会把重启后的真实样本当重放吞掉（`history/keeps_samples_after_seq_restarts`）。证据 `history/filters_by_time_and_identity`、`history/downsamples_each_point_per_bucket`、`history/downsamples_across_read_buffer_boundary`、`history/dedupes_redelivered_lines`、`history/keeps_samples_after_seq_restarts`、`history/skips_malformed_lines`、`history/handles_lines_across_read_buffer`、`history/falls_back_on_escaped_names`、`history/skips_impossible_calendar_dates`、`contract/history_query_reads_journal`。**性能达标**：本机 100 万行 / 152 MB 单文件，全范围 + `5m` 降采样约 1.0–1.3 s（PRD 目标 < 2 s），单设备 + `1m` 约 0.4 s，最近 30 分钟约 0.3 s；不降采样返回 100 万行约 5–8 s（受输出规模限制）。仍是全文扫描，没有时间索引；再上一个量级应换时序库，接口形状不变 |
 | FR-NOR-09 | Sparkplug B | 刻意没做（C） | Wave 2；可作为新的 MQTT sink 接入 |
 | FR-NOR-10 | 数据契约版本（`schemaVersion`） | 已实现 | 版本在四个位置各自表达，**不逐条复制**：①配置文档顶层 `schemaVersion`（只接受 `1`；`config.import` 见到更小版本自动升级、更大版本直接拒绝：`contract/config_import_migrates_legacy_shape`）；②HTTP 用路径 `/api/v1` 标契约版本，`GET /api/v1/version` 同时给出 `schemaVersion` 与 `apiVersion`（`contract/health_and_version_are_public` 两项都断言）；③MQTT 值载荷注入 `schemaVersion:1`（`mqtt/sink_renders_topic_and_injects_schema_version`），`$state`/`$birth`/`$death` 的遗嘱与下行命令结果自带（`mqtt/command_executes_and_publishes_result`）；④前向兼容：旧网关读到带未知字段的配置不会拒绝启动（`json/unknown_fields_are_tolerated`）。REST/SSE 的 `SampleDto` **不**逐条带 `schemaVersion`：同一份载荷挂在 `/api/v1` 下，版本由路径与 `/version` 表达，逐条复制只会把同一个数字写进每一行；OPC UA 也不额外加字段，版本由 NodeId 命名空间与 UA 类型系统承载；journal 行就是 `SampleDto` 原样（内部兜底 sink，不是北向契约）。破坏性变更的双发过渡期是发布流程约束，不是代码开关 |

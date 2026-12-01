@@ -1,4 +1,8 @@
+using Uic.Domain;
+using Uic.Engine;
+using Uic.Obs;
 using Uic.Outbox;
+using Uic.Runtime;
 using OutboxQueue = Uic.Outbox.Outbox;
 
 namespace Uic.Tests;
@@ -17,6 +21,7 @@ internal static class OutboxTests
         tests.Add(new TestCase("outbox/replays_after_restart", ReplaysAfterRestart));
         tests.Add(new TestCase("outbox/batches_respect_batch_size", BatchesRespectBatchSize));
         tests.Add(new TestCase("outbox/partitions_are_independent", PartitionsAreIndependent));
+        tests.Add(new TestCase("outbox/one_sample_fans_out_to_every_target", OneSampleFansOutToEveryTarget));
         tests.Add(new TestCase("outbox/drops_oldest_when_full", DropsOldestWhenFull));
         tests.Add(new TestCase("outbox/drops_oldest_when_byte_cap_reached", DropsOldestWhenByteCapReached));
         tests.Add(new TestCase("outbox/dropped_last_hour_falls_out_of_the_window", DroppedLastHourFallsOutOfTheWindow));
@@ -169,6 +174,75 @@ internal static class OutboxTests
             await queue.FlushAsync(t.Ct);
 
             t.Equal(0L, queue.Stats().Pending, "the lagging partition catches up");
+        });
+    }
+
+    /// <summary>
+    /// FR-NOR-07：一个发生变化的采集样本必须**同时**进入每个已配置的北向目标，
+    /// 而不是只投第一个、或按目标去重。
+    ///
+    /// 为什么单独立一条：矩阵把这条写成「北向多目标并行 | 同时 MQTT + UA + REST」，
+    /// 但此前唯一点名的 <see cref="PartitionsAreIndependent"/> 只证「一个分区失败不拖住
+    /// 另一个」——它手工往两个分区各塞一条不同的记录，从没让同一个样本经过扇出。
+    /// 于是 <see cref="SampleFanout.Publish"/> 里的 <c>foreach (target in targets)</c> 整个退化
+    /// 成「只投第一个目标」或「targets 去重成 1」时，所有用例照样全绿，而现场表现为
+    /// 「配了 MQTT 之后历史库不再进数」——一个目标悄悄饿死，没有任何报错。
+    ///
+    /// 断言：① 重复配置的目标被合并成一个分区（否则同一份数据会被投两次）；② 一份样本
+    /// 落进每个目标各自的独立分区（<c>Pending</c> 与 <c>Partitions</c> 都随目标数增长）；
+    /// ③ 冲刷后每个 sink 都收到**完全相同**的序列化载荷；④ 热更新把目标集合缩小后，
+    /// 新样本只进剩余目标，已被移除的目标不再收到、也不回滚已排队的记录。
+    /// </summary>
+    private static Task OneSampleFansOutToEveryTarget(TestContext t)
+    {
+        return RunAsync(t, async () =>
+        {
+            await using var queue = new OutboxQueue(t.TempDir, FastOptions());
+            var mqtt = new RecordingSink("mqtt");
+            var journal = new RecordingSink("journal");
+            queue.RegisterSink(mqtt);
+            queue.RegisterSink(journal);
+
+            var cache = new PointCache();
+            var metrics = new MetricsRegistry();
+            // 故意重复一次 "mqtt"：目标集合必须去重，否则同一条样本会被投两遍。
+            using var fanout = new SampleFanout(
+                cache, queue, metrics, new[] { "mqtt", "journal", "mqtt" });
+            fanout.Start();
+
+            t.Equal(2, fanout.Targets.Count, "duplicate targets collapse into one");
+
+            cache.Publish(new Sample(
+                "dev-1", "p1", DataValue.Number(DataType.UInt16, 42), Quality.Good,
+                null, null, DateTimeOffset.UtcNow, 1), deadband: null);
+
+            t.Equal(2L, queue.Stats().Pending,
+                "one changed sample is enqueued into every configured target");
+            t.Equal(2, queue.Stats().Partitions,
+                "each target owns its own partition, so one slow target cannot block the other");
+
+            await queue.FlushAsync(t.Ct);
+
+            t.Equal(0L, queue.Stats().Pending, "both partitions drain");
+            t.Equal(1, mqtt.Delivered().Length, "the MQTT target received the sample");
+            t.Equal(1, journal.Delivered().Length, "the journal target received the sample");
+            t.Equal(mqtt.Delivered()[0], journal.Delivered()[0],
+                "every target sees the identical serialized payload");
+
+            // 热更新：目标集合缩小后，新样本只进剩下的目标；已排队的记录不回滚。
+            fanout.SetTargets(new[] { "mqtt" });
+
+            cache.Publish(new Sample(
+                "dev-1", "p1", DataValue.Number(DataType.UInt16, 43), Quality.Good,
+                null, null, DateTimeOffset.UtcNow, 2), deadband: null);
+
+            t.Equal(1L, queue.Stats().Pending,
+                "after a target is removed only the remaining target receives new samples");
+
+            await queue.FlushAsync(t.Ct);
+
+            t.Equal(2, mqtt.Delivered().Length, "the remaining target keeps receiving");
+            t.Equal(1, journal.Delivered().Length, "the removed target receives nothing new");
         });
     }
 
