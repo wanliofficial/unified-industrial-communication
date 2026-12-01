@@ -153,28 +153,7 @@ public sealed class UicOpcUaServer : IAsyncDisposable
             ApplicationUri = $"urn:uic:gateway:{options.Site}",
             ApplicationType = ApplicationType.Server,
             ProductUri = "urn:uic:gateway",
-            ServerConfiguration = new ServerConfiguration
-            {
-                BaseAddresses = { options.Endpoint },
-                SecurityPolicies = new ServerSecurityPolicyCollection
-                {
-                    new()
-                    {
-                        SecurityMode = MessageSecurityMode.None,
-                        SecurityPolicyUri = SecurityPolicies.None,
-                    },
-                },
-                UserTokenPolicies = new UserTokenPolicyCollection
-                {
-                    new(UserTokenType.Anonymous),
-                },
-                DiagnosticsEnabled = false,
-                MaxSessionCount = 100,
-                MaxSubscriptionCount = 200,
-                MinPublishingInterval = 100,
-                MaxPublishingInterval = 3_600_000,
-                PublishingResolution = 50,
-            },
+            ServerConfiguration = BuildServerConfiguration(options),
             TransportQuotas = new TransportQuotas
             {
                 OperationTimeout = 15_000,
@@ -223,6 +202,49 @@ public sealed class UicOpcUaServer : IAsyncDisposable
             TraceConfiguration = new TraceConfiguration(),
 #pragma warning restore CS0618
         };
+    }
+
+    /// <summary>
+    /// 服务端能力声明。抽出来只为让「测试里声明一个小 <c>MaxNodesPerRead</c>」有地方落脚：
+    /// 生产默认不声明上限，客户端按 500 一批走；回环用例要验证「声明小上限时真的拆批」。
+    /// </summary>
+    private static ServerConfiguration BuildServerConfiguration(OpcUaServerOptions options)
+    {
+        var configuration = new ServerConfiguration
+        {
+            BaseAddresses = { options.Endpoint },
+            SecurityPolicies = new ServerSecurityPolicyCollection
+            {
+                new()
+                {
+                    SecurityMode = MessageSecurityMode.None,
+                    SecurityPolicyUri = SecurityPolicies.None,
+                },
+            },
+            UserTokenPolicies = new UserTokenPolicyCollection
+            {
+                new(UserTokenType.Anonymous),
+            },
+            DiagnosticsEnabled = false,
+            MaxSessionCount = 100,
+            MaxSubscriptionCount = 200,
+            MinPublishingInterval = 100,
+            MaxPublishingInterval = 3_600_000,
+            PublishingResolution = 50,
+        };
+
+        if (options.MaxNodesPerReadForTests > 0)
+        {
+            // 只被回环用例使用。真实部署不声明上限——一次读多少点应由部署方与对端协商，
+            // 不该由网关替它决定。注意协议栈只「公布」这个值、并不强制请求方遵守，
+            // 所以测试必须直接数客户端实际发出的 Read 调用，不能拿「读成功」当证据。
+            configuration.OperationLimits = new OperationLimits
+            {
+                MaxNodesPerRead = options.MaxNodesPerReadForTests,
+            };
+        }
+
+        return configuration;
     }
 
     public async ValueTask DisposeAsync()

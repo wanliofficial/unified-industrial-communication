@@ -120,6 +120,15 @@ internal sealed class OpcUaConn : ISubscriptionConn
     private Subscription? _subscription;
     private int _disposed;
 
+    /// <summary>
+    /// 本连接实际发出的每次 Read 服务调用所带的节点数。只给用例读（internal）。
+    ///
+    /// 为什么要暴露它：协议栈的服务端只「公布」<c>MaxNodesPerRead</c>、并不拒绝超限请求，
+    /// 所以「读成功」无法区分「按上限拆成多次」与「一次全打包」。要钉住分片语义，
+    /// 只能在真正的调用点记账，而不是事后推断批大小。
+    /// </summary>
+    internal List<int> ReadBatchSizes { get; } = new();
+
     public OpcUaConn(OpenContext ctx)
     {
         _ctx = ctx;
@@ -197,6 +206,8 @@ internal sealed class OpcUaConn : ISubscriptionConn
                 var nodes = new ReadValueIdCollection(slice.Count);
                 foreach (var (_, node) in slice)
                     nodes.Add(new ReadValueId { NodeId = node, AttributeId = Attributes.Value });
+
+                ReadBatchSizes.Add(nodes.Count);
 
                 var response = await session
                     .ReadAsync(null, 0, TimestampsToReturn.Both, nodes, ct)

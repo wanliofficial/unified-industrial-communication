@@ -34,6 +34,16 @@ public sealed class OpcUaServerOptions
     public required string Site { get; init; }
 
     /// <summary>
+    /// 仅供测试：让服务端声明一个比默认批量小的 <c>MaxNodesPerRead</c>。
+    ///
+    /// 为什么需要它：生产服务端不声明上限（不该替部署方决定一次读多少点），
+    /// 但客户端「按服务端声明的上限分片」这条能力只有对端真的声明小上限时才走得到。
+    /// 而且这套协议栈只**公布**上限、并不强制请求方遵守——所以「读成功」不能证明
+    /// 客户端拆了批，用例必须直接数它实际发出的 Read 调用。0 表示不声明（生产默认）。
+    /// </summary>
+    internal uint MaxNodesPerReadForTests { get; set; }
+
+    /// <summary>
     /// 从配置构造并做「能力边界」校验。不支持的组合必须在这里失败，
     /// 不能等到客户端连上来才发现握手不了。
     /// </summary>

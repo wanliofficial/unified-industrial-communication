@@ -1,8 +1,12 @@
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.Logging.Abstractions;
 using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.OpcUa;
+using Uic.Engine;
 using Uic.Obs;
+using Uic.OpcUa;
 
 namespace Uic.Tests;
 
@@ -21,13 +25,15 @@ internal static class OpcUaClientLoopbackTests
         tests.Add(new TestCase("opcua/client_read_write_subscribe", ReadWriteSubscribe, Flag: "opcua"));
         tests.Add(new TestCase("opcua/client_secure_policy_fails_without_match",
             SecurePolicyFailsWithoutMatch, Flag: "opcua"));
+        tests.Add(new TestCase("opcua/client_splits_reads_by_server_operation_limit",
+            SplitsReadsByServerOperationLimit, Flag: "opcua"));
     }
 
     private static async Task ReadWriteSubscribe(TestContext t)
     {
         await using var server = await OpcUaServerFixture.StartAsync(t).ConfigureAwait(false);
 
-        await using var conn = Connect(t, server, "None");
+        await using var conn = Connect(t, server.Port, "None");
 
         // 探活必须真的读一次服务端状态：只握手不读，会把「能连不能读」判成健康。
         await conn.ProbeAsync(t.Ct).ConfigureAwait(false);
@@ -134,7 +140,7 @@ internal static class OpcUaClientLoopbackTests
             ["securityPolicy"] = "Basic256Sha256",
         };
 
-        await using var conn = Connect(t, server, "None", labels);
+        await using var conn = Connect(t, server.Port, "None", labels);
 
         var failure = await t.ThrowsAsync<DriverException>(
             () => conn.ProbeAsync(t.Ct), "a missing security endpoint fails the connection").ConfigureAwait(false);
@@ -144,6 +150,109 @@ internal static class OpcUaClientLoopbackTests
         t.Contains(failure.Message, "Basic256Sha256/SignAndEncrypt",
             "the error names what was asked for");
         t.Contains(failure.Message, "None/None", "the error lists what the server actually offers");
+    }
+
+    /// <summary>
+    /// 服务端声明 <c>MaxNodesPerRead=2</c>，一轮读 5 个点位必须真的拆成 2/2/1 三次 Read。
+    ///
+    /// 为什么必须数调用：FR-COL-05 承诺「按 MaxNodesPerRead 分片」，而这套协议栈的服务端
+    /// 只**公布**这个上限、并不拒绝超限请求（实测把客户端批量强制成 500，5 个点位一次打包
+    /// 仍然读成功）。所以「读到值」根本不能证明分片——只有直接记账每次 Read 携带的节点数
+    /// 才能区分「拆了」与「打包」。纯函数用例 <c>batch_size_never_zero_and_follows_operation_limit</c>
+    /// 只证明「批量算得对」，证明不了 <c>ReadAsync</c> 真的按它循环。生产服务端不声明上限
+    /// （见 <c>BuildServerConfiguration</c>），这里用测试专用注入点把上限设小，让真实客户端
+    /// 走到分片路径。服务端**不强制**上限这一点正是风险所在：真遇到严格的第三方服务端，
+    /// 一次超限请求会被整批拒绝，现场表现为「所有点位一起读失败」。
+    /// </summary>
+    private static async Task SplitsReadsByServerOperationLimit(TestContext t)
+    {
+        const string site = "opcua-batch-site";
+        var port = FreePort();
+
+        var config = new ConfigDocument
+        {
+            SchemaVersion = 1,
+            Site = site,
+            Channels = new List<Channel>
+            {
+                new() { Id = "virtual-bus", Protocol = "virtual", Transport = "none" },
+            },
+            Devices = new List<Device>
+            {
+                new()
+                {
+                    Id = "d1",
+                    Name = "批量读设备",
+                    ChannelId = "virtual-bus",
+                    Interval = TimeSpan.FromMilliseconds(200),
+                    Points = Enumerable.Range(0, 5).Select(i => new Point
+                    {
+                        Id = $"p{i}",
+                        Address = Address.Register("holding", i),
+                        DataType = DataType.UInt16,
+                    }).ToList(),
+                },
+            },
+            Northbound = new NorthboundOptions
+            {
+                OpcUa = new OpcUaOptions
+                {
+                    Enabled = true,
+                    Endpoint = $"opc.tcp://127.0.0.1:{port}",
+                    AllowAnonymousRead = true,
+                    AllowAnonymousWrite = true,
+                    SecurityPolicy = "None",
+                },
+            },
+        };
+
+        // 地址空间启动时从缓存取初值；先放好值，读回来才有 Good 质量。
+        var cache = new PointCache();
+        for (var i = 0; i < 5; i++)
+        {
+            cache.Set(new Sample("d1", $"p{i}", DataValue.Number(DataType.UInt16, i + 10),
+                Quality.Good, null, null, DateTimeOffset.UtcNow, (ulong)(i + 1)));
+        }
+
+        var options = OpcUaServerOptions.FromConfig(config.Northbound.OpcUa, t.TempDir, site);
+        // 一次最多 2 个节点；5 个点位 → 2/2/1。
+        options.MaxNodesPerReadForTests = 2;
+
+        var scheduler = new Scheduler(new DriverRegistry(), cache, NullLoggerFactory.Instance);
+        await using var server = await UicOpcUaServer.StartAsync(
+            options, cache, scheduler, config, NullLoggerFactory.Instance, t.Ct).ConfigureAwait(false);
+
+        await using var conn = Connect(t, port, "None");
+
+        var points = Enumerable.Range(0, 5)
+            .Select(i => Point($"p{i}", $"ns=2;s={site}.d1.p{i}", DataType.UInt16))
+            .ToArray();
+
+        var samples = await conn.ReadAsync(new[] { new ReadSpan("all", points) }, t.Ct)
+            .ConfigureAwait(false);
+
+        t.Equal(5, samples.Count, "every point comes back across the split calls");
+        t.Equal("p0,p1,p2,p3,p4", string.Join(",", samples.Select(s => s.PointId)),
+            "results keep the requested order across slices");
+        t.Equal("10,11,12,13,14",
+            string.Join(",", samples.Select(s => s.Value!.AsNumber().ToString("0"))),
+            "each slice reads the node it was asked for");
+        for (var i = 0; i < samples.Count; i++)
+            t.Equal(Quality.Good, samples[i].Quality, $"point p{i} keeps its quality across slices");
+
+        var batches = ((OpcUaConn)conn).ReadBatchSizes;
+        t.Equal("2,2,1", string.Join(",", batches),
+            "5 points with a declared MaxNodesPerRead of 2 become three Read calls, not one oversized call");
+    }
+
+    /// <summary>绑一次 0 号端口取系统分配值，随即将端口让给服务端。</summary>
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     /// <summary>轮询读到期望值；超时后返回最后一次结果，让断言报出真实的偏差。</summary>
@@ -171,7 +280,7 @@ internal static class OpcUaClientLoopbackTests
 
     private static ISubscriptionConn Connect(
         TestContext t,
-        OpcUaServerFixture server,
+        int port,
         string policy,
         Dictionary<string, string>? labels = null)
     {
@@ -195,7 +304,7 @@ internal static class OpcUaClientLoopbackTests
             Protocol = OpcUaClientDriver.Protocol,
             Transport = "tcp",
             Host = "127.0.0.1",
-            Port = server.Port,
+            Port = port,
         };
 
         var device = new Device
