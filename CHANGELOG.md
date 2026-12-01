@@ -28,8 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
    时拉起 ext 子进程取回真实 Meta，由 `runtime.CheckExtDriverBindings`/`checkExtMeta`
    校验传输+TLS 能力，失败拒绝、结束回收子进程。`TestCheckExtMeta`（合成 Meta 覆盖
    传输不匹配/TLS 未声明）+ `TestCheckExtPassesWithSupportedTransport`/
-   `TestCheckExtRejectsUnsupportedTransport`（真实 `uic -driverproc` 子进程）守护，
-   3 个变异体（跳过 TLS 校验、`-check-ext` 置空、吞掉传输错误）先编译通过再变红、还原复绿。
+   `TestCheckExtRejectsUnsupportedTransport`（真实 `uic -driverproc` 子进程）守护。
+   崩溃循环的资源上界已收口（收口「无资源限制」缺口）：`Host` 重启退避从基数逐次翻倍、到
+   `MaxRestartBackoff`（默认 5 分钟）封顶，崩溃循环最多约 12 次/小时（`backoffFor` +
+   `TestBackoffForGrowsAndCaps`/`TestBackoffForMonotonic`，2 变异体：永不封顶、退避不增长，
+   均先编译通过再变红、还原复绿）；真正的内存/CPU 配额与沙箱仍依赖外部 systemd/cgroup（属
+   部署域）。
    TCP 回退传输（收口「Windows 无 UDS」缺口）：Windows 没有 UDS，进程外驱动原本起不来，
    与 G8 三平台交付冲突。`Options.Network` 为空时按平台自动（Windows→tcp、其余→unix），
    tcp 模式子进程只监听 127.0.0.1:0、经会合文件告知实际地址、host 回环 dial；回环 TCP 无

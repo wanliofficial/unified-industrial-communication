@@ -57,12 +57,19 @@ type Options struct {
 	Log *slog.Logger
 	// RestartBackoff 是重启退避基数；0 用默认。
 	RestartBackoff time.Duration
+	// MaxRestartBackoff 是重启退避的上限；0 用默认（5 分钟）。崩到上限后，崩溃循环
+	// 的子进程最多约每 5 分钟被尝试重拉一次，而不是以固定的短间隔无限重拉，避免
+	// 「拉起→秒崩→再拉起」持续烧 CPU/刷日志（资源滥用防护）。
+	MaxRestartBackoff time.Duration
 	// HandshakeTimeout 是握手超时；0 用默认。
 	HandshakeTimeout time.Duration
 }
 
 // DefaultRestartBackoff 是重启退避基数。
 const DefaultRestartBackoff = 500 * time.Millisecond
+
+// DefaultMaxRestartBackoff 是重启退避上限：崩溃循环最多约 12 次/小时。
+const DefaultMaxRestartBackoff = 5 * time.Minute
 
 // DefaultHandshakeTimeout 是握手超时。
 const DefaultHandshakeTimeout = 5 * time.Second
@@ -104,6 +111,13 @@ func NewHost(opt Options, protocolID string) *Host {
 	if opt.RestartBackoff <= 0 {
 		opt.RestartBackoff = DefaultRestartBackoff
 	}
+	if opt.MaxRestartBackoff <= 0 {
+		opt.MaxRestartBackoff = DefaultMaxRestartBackoff
+	}
+	// 上限不得低于基数，否则退避会立刻被压到上限（也防运维把两者配反）。
+	if opt.MaxRestartBackoff < opt.RestartBackoff {
+		opt.MaxRestartBackoff = opt.RestartBackoff
+	}
 	if opt.HandshakeTimeout <= 0 {
 		opt.HandshakeTimeout = DefaultHandshakeTimeout
 	}
@@ -135,7 +149,7 @@ func (h *Host) ensureUp() error {
 			if err != nil {
 				// 拉起失败同样计入退避：二进制路径写错时不要让采集器以全速重试。
 				h.crashes++
-				h.backoff = h.opt.RestartBackoff * time.Duration(1<<min(h.crashes, 5))
+				h.backoff = backoffFor(h.crashes, h.opt.RestartBackoff, h.opt.MaxRestartBackoff)
 				h.lastCrash = time.Now()
 			}
 			h.mu.Unlock()
@@ -321,9 +335,9 @@ func (h *Host) handleExit(cmd *exec.Cmd, waitErr error) {
 	h.cmd = nil
 	sock := h.sockPath
 	h.sockPath = ""
-	// 崩溃计数 + 指数退避（上限 2^5 = 32 倍基数）。
+	// 崩溃计数 + 指数退避（逐次翻倍，直到 MaxRestartBackoff 上限）。
 	h.crashes++
-	h.backoff = h.opt.RestartBackoff * time.Duration(1<<min(h.crashes, 5))
+	h.backoff = backoffFor(h.crashes, h.opt.RestartBackoff, h.opt.MaxRestartBackoff)
 	h.lastCrash = time.Now()
 	onCrash := h.onCrash
 	h.mu.Unlock()
@@ -464,11 +478,36 @@ func sanitize(s string) string {
 	return string(out)
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
+// backoffFor 计算第 crashes 次连续崩溃后的重启退避：从 base 起逐次翻倍，直到 max
+// 上限。用循环乘法而不是位移，避免大 crashes 时位移溢出成负数；一旦到达上限立即
+// 返回，崩溃次数再多也只按 max 的间隔重试（崩溃循环的资源上界）。
+func backoffFor(crashes int, base, max time.Duration) time.Duration {
+	if base <= 0 {
+		base = DefaultRestartBackoff
 	}
-	return b
+	if max <= 0 {
+		max = DefaultMaxRestartBackoff
+	}
+	if max < base {
+		max = base
+	}
+	if crashes <= 0 {
+		return base
+	}
+	d := base
+	for i := 0; i < crashes; i++ {
+		if d >= max {
+			return max
+		}
+		if d > max/2 {
+			return max
+		}
+		d *= 2
+	}
+	if d > max {
+		return max
+	}
+	return d
 }
 
 // Stop 停止宿主：关闭 RPC 连接、杀掉子进程、清理 socket。幂等。

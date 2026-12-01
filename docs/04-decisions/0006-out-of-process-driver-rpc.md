@@ -116,7 +116,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 |---|---|---|
 | `uic -check` 默认不拉起子进程，故默认不校验 ext 驱动的传输/TLS/地址类型能力 | 默认 `-check` 通过但运行时可能因能力不匹配失败 | **已提供显式开关**：`uic -check -check-ext` 拉起 ext 子进程取回真实 Meta，由 `runtime.CheckExtDriverBindings`/`checkExtMeta` 校验传输+TLS 能力，失败即拒绝、check 结束回收子进程。默认仍不拉起（CI 不应因一次 check 启动第三方二进制） |
 | 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | **已落地**：`ExtDriver.SHA256`（版本哈希）或 `PubKey`+`SigFile`（ed25519 detached 验签）二选一；`verifyBinary` 在 `cmd.Start()`（fork/exec）**之前**对将运行的可执行文件做核验，校验失败拒绝拉起，不产生半开监督状态。配置期 `Channel.Validate` 已拦「互斥/成对/hex 非法」。未配校验时放行并 `driverproc_binary_unverified` 告警（校验是可选加固，非强制）。复用 `internal/upgrade` 的标准库密码学原语但独立实现 |
-| 无资源限制（cgroup/内存/CPU）与沙箱 | 恶意/失控子进程可耗尽主机资源 | 依赖外部 systemd 约束，未内置 |
+| 无资源限制（cgroup/内存/CPU）与沙箱；**重启退避上限已落地** | 恶意/失控子进程仍可耗尽主机内存/CPU（软件侧无 cgroup），但崩溃循环不再以固定短间隔无限重拉 | **已收口「崩溃循环资源上界」**：`Host` 重启退避从基数逐次翻倍、到 `MaxRestartBackoff`（默认 5 分钟）封顶，崩溃循环最多约 12 次/小时（`backoffFor` + `TestBackoffForGrowsAndCaps`/`Monotonic`，2 变异体）。真正的内存/CPU 配额与沙箱仍依赖外部 systemd/cgroup（Go 子进程 RLIMIT_AS 不可靠、Pdeathsig 在常驻 Go 服务有跨线程误杀风险，均不内置），属部署域 |
 | ~~Windows 无 UDS~~ | 进程外驱动当前仅 Unix 可用 | **已落地**：TCP 回退——`Options.Network=tcp`（Windows 自动选择）时子进程监听 `127.0.0.1:0`、把实际地址写入会合文件、host 读文件后回环 dial；回环 TCP 无 UDS 的文件系统访问控制，故每条连接先验 32 字节随机共享令牌（`authConn` 常量时间比对，不符即断开，未鉴权不进入 RPC）。令牌经环境变量注入、不落盘不进配置。UDS 路径保持零改动（`TestEndToEndTCPTransport`/`TestServeTCPAuthGate`/`TestAuthConnReject` 守护，3 变异体） |
 | 热更新移除 ext 通道/设备时回收其子进程 | **已落地**：`Manager.KeepOnly` + `Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收，与旧 collector 异步 `Close` 的时序解耦（避免「改点位→驱动进程误重启」） | 完成 |
 | `Log/Metrics/Lookup` 不跨进程 | 子进程内驱动拿不到主进程的埋点/点位查询 | 计算点驱动属同进程特例，明确不支持进程外 |
