@@ -277,6 +277,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （`internal/runtime`）。测试 `TestHSTSHeaderOnlyWhenTLS`、`internal/runtime/hsts_test.go`；
   5 个变异体（无条件发、从不发、条件取反、接线恒 false、接线取反）均先编译通过再变红。
 
+- **北向 webhook 上报拒绝跟随 HTTP 重定向**：webhook 载荷是设备遥测，请求头还
+  可能有运维配置的鉴权自定义头（如 `X-Api-Key`）；Go 的 `http.Client` 只在**跨域**
+  重定向时剥离 `Authorization`，其它自定义头会原样转发——一个 `302` 就能把遥测与
+  凭据投递到非配置目标。`newWebhookClient` 钉死 `CheckRedirect` 一律显式失败，
+  outbox 保留记录（at-least-once）并告警，而不是静默改投。测试
+  `TestWebhookSinkRefusesRedirect`（真实明文诱饵：跟随重定向就会泄漏 `X-Api-Key`）
+  + 正对照 `TestWebhookClientDeliversWithoutRedirect`（不误杀正常上报）；2 个变异体
+  （去掉策略、策略恒放行）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

@@ -48,7 +48,7 @@ func (r *Runtime) openSinks(f *config.File) error {
 				url:     f.Northbound.Webhook.URL,
 				headers: f.Northbound.Webhook.Headers,
 				limit:   f.Northbound.Webhook.Batch,
-				client:  &http.Client{Timeout: timeout},
+				client:  newWebhookClient(timeout),
 			}
 			sinks["webhook"] = wh.deliverV1
 			// 双发：v2 lane 用 contractVersion 信封，与 v1 共享 client/url 但
@@ -361,6 +361,24 @@ type webhookSink struct {
 	headers map[string]string
 	client  *http.Client
 	limit   int
+}
+
+// newWebhookClient 构造 webhook 上报客户端：钉死超时，并拒绝跟随重定向。
+//
+// 为什么拒绝重定向：webhook 载荷是设备遥测，请求头里还可能有运维配置的鉴权
+// 自定义头（如 X-Api-Key）。Go 的 http.Client 只在**跨域**重定向时剥离
+// Authorization，其它自定义头会原样转发——一个 302 就足以把遥测与凭据投递到
+// 非配置目标。上报地址是固定配置项，重定向只可能是网关/中间人，显式失败让
+// outbox 保留记录（at-least-once）并告警，比静默改投安全。
+func newWebhookClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+			return fmt.Errorf(
+				"webhook: refusing to follow redirect to %q (target URL is fixed; payload and custom headers must not be re-routed)",
+				req.URL.Redacted())
+		},
+	}
 }
 
 // deliverV1 发送 v1 信封：{"schemaVersion":1,"items":[...]}。

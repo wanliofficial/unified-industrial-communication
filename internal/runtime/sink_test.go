@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"uic/internal/northbound/httpapi"
+	"uic/internal/outbox"
 )
 
 // webhookRecorder 记录收到的批次。
@@ -265,4 +267,73 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// TestWebhookSinkRefusesRedirect 守护「webhook 绝不跟随重定向」：载荷是设备
+// 遥测，请求头里还可能有运维配置的鉴权自定义头（如 X-Api-Key），而 Go 只在
+// **跨域**重定向时剥离 Authorization，其它自定义头会原样转发。一个 302 就足以
+// 把遥测与凭据投递到非配置目标。这里用真实会泄漏的明文诱饵验证：跟随重定向
+// 就会把 X-Api-Key 与载荷送到那里。
+func TestWebhookSinkRefusesRedirect(t *testing.T) {
+	var leaked atomic.Int32
+	var leakedKey atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+		leakedKey.Store(r.Header.Get("X-Api-Key"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	defer redir.Close()
+
+	sink := &webhookSink{
+		url:     redir.URL,
+		headers: map[string]string{"X-Api-Key": "top-secret"},
+		limit:   10,
+		client:  newWebhookClient(2 * time.Second),
+	}
+	recs := []outbox.Record{{Data: []byte(`{"schemaVersion":1,"deviceId":"d1","pointId":"p1"}`)}}
+	n, err := sink.deliverV1(context.Background(), recs)
+	if err == nil {
+		t.Fatal("redirect must be refused, not followed")
+	}
+	if !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("error must name the refused redirect: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("delivered %d records despite a refused redirect", n)
+	}
+	if got := leaked.Load(); got != 0 {
+		t.Fatalf("telemetry re-routed to the redirect target: %d request(s), X-Api-Key=%v", got, leakedKey.Load())
+	}
+}
+
+// TestWebhookClientDeliversWithoutRedirect 是正对照：加了「拒绝重定向」后，
+// 正常上报（无重定向）必须照常送达，避免把整个 webhook 通道误杀。
+func TestWebhookClientDeliversWithoutRedirect(t *testing.T) {
+	rec := &webhookRecorder{}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	sink := &webhookSink{
+		url:     srv.URL,
+		headers: map[string]string{"X-Tenant": "plant-a"},
+		limit:   10,
+		client:  newWebhookClient(2 * time.Second),
+	}
+	n, err := sink.deliverV1(context.Background(), []outbox.Record{
+		{Data: []byte(`{"schemaVersion":1,"deviceId":"d1","pointId":"p1"}`)},
+	})
+	if err != nil {
+		t.Fatalf("deliverV1: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("delivered %d, want 1", n)
+	}
+	if got := rec.requests.Load(); got != 1 {
+		t.Fatalf("collector received %d requests, want 1", got)
+	}
 }
