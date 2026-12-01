@@ -108,3 +108,53 @@ func TestCheckDriverBindings(t *testing.T) {
 		t.Fatal("ext channel without command must be rejected")
 	}
 }
+
+// TestCheckExtMeta 覆盖 `uic -check -check-ext` 拉起 ext 子进程后对真实 Meta 的能力
+// 校验：传输不匹配、TLS 未声明能力都必须在校验期拒绝，不能留到运行期静默失败。
+// 用合成 Meta 单测，不依赖真子进程。
+func TestCheckExtMeta(t *testing.T) {
+	meta := driver.Meta{
+		ID:            "ext:virtual",
+		Transports:    []string{"memory", "tcp"},
+		TLSTransports: []string{"tcp"},
+	}
+	ok := model.Channel{ID: "c", Protocol: "ext:virtual", Transport: model.Transport{Kind: "memory"}}
+	if err := checkExtMeta(meta, ok); err != nil {
+		t.Fatalf("supported transport should pass: %v", err)
+	}
+
+	// 传输不匹配：声明只支持 memory/tcp，配 serial 必须拒绝。
+	badTransport := model.Channel{ID: "c", Protocol: "ext:virtual",
+		Transport: model.Transport{Kind: "serial", Port: "/dev/ttyS0", Baud: 9600}}
+	if err := checkExtMeta(meta, badTransport); err == nil {
+		t.Fatal("unsupported transport must be rejected")
+	} else if code := apiCode(t, err); code != "config.unsupported_transport" {
+		t.Fatalf("code = %q, want config.unsupported_transport", code)
+	}
+
+	// TLS 能力：tcp 声明了 TLSTransports，配 TLS 通过。
+	tlsOK := model.Channel{ID: "c", Protocol: "ext:virtual",
+		Transport: model.Transport{Kind: "tcp", Address: "h:1", TLS: true}}
+	if err := checkExtMeta(meta, tlsOK); err != nil {
+		t.Fatalf("tls over declared transport should pass: %v", err)
+	}
+
+	// TLS 能力：memory 未声明 TLS，配 tls=true 必须拒绝（否则「以为加密了」）。
+	tlsBad := model.Channel{ID: "c", Protocol: "ext:virtual",
+		Transport: model.Transport{Kind: "memory", TLS: true}}
+	if err := checkExtMeta(meta, tlsBad); err == nil {
+		t.Fatal("tls over undeclared transport must be rejected")
+	} else if code := apiCode(t, err); code != "config.unsupported_tls" {
+		t.Fatalf("code = %q, want config.unsupported_tls", code)
+	}
+}
+
+// apiCode 提取 APIError 的稳定错误码，断言失败即终止。
+func apiCode(t *testing.T, err error) string {
+	t.Helper()
+	var apiErr *httpapi.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("err should be *httpapi.APIError: %v", err)
+	}
+	return apiErr.Code
+}

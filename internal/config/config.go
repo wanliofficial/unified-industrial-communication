@@ -563,9 +563,10 @@ func (f *File) Validate() error {
 		drv, ok := driver.Get(ch.Protocol)
 		if ch.Ext != nil {
 			// 进程外驱动：协议由子进程实现，注册表里查不到是正常的。能力（TLS/
-			// 传输/地址类型）需要拉起子进程才知道，而配置校验（含 `uic -check`）
+			// 传输/地址类型）需要拉起子进程才知道，而默认的配置校验（`uic -check`）
 			// 不启动子进程——留到运行时的 resolveDriver 取回真实 Meta 后再校验。
-			// 缺口如实登记：配置期不覆盖 ext 驱动的能力校验。
+			// 若需在部署前覆盖 ext 能力，用 `uic -check -check-ext`（显式开启才
+			// 拉起子进程，见 runtime.CheckExtDriverBindings）。
 		} else {
 			if !ok {
 				return fmt.Errorf("channel %q: protocol %q not registered", ch.ID, ch.Protocol)

@@ -127,10 +127,10 @@ func (r *Runtime) reconcileExtDrivers(channels []model.Channel, devices []model.
 // 而运行时启动失败，是最令人困惑的一类不一致。
 func CheckDriverBindings(channels []model.Channel) error {
 	for _, ch := range channels {
-		// 进程外驱动：协议由子进程实现，注册表里查不到。`uic -check` 不应拉起
-		// 子进程，因此这里只做结构性校验；传输/地址类型的能力校验留到运行时
-		// （resolveDriver 取回真实 Meta 后再 checkTransportSupport）。
-		// 这是一个如实登记的缺口：-check 不覆盖 ext 驱动的传输/TLS 能力。
+		// 进程外驱动：协议由子进程实现，注册表里查不到。默认的 `uic -check` 不
+		// 拉起子进程，因此这里只做结构性校验；传输/地址类型的能力校验留到运行时
+		// （resolveDriver 取回真实 Meta 后再 checkTransportSupport）。若需在部署前
+		// 覆盖 ext 能力，用 `uic -check -check-ext` 触发 CheckExtDriverBindings。
 		if ch.Ext != nil {
 			if len(ch.Ext.Command) == 0 || ch.Ext.Command[0] == "" {
 				return httpapi.Errf(422, "config.ext_command", "channel %q: ext.command required", ch.ID)
@@ -147,6 +147,61 @@ func CheckDriverBindings(channels []model.Channel) error {
 		}
 	}
 	return nil
+}
+
+// CheckExtDriverBindings 在与 `uic -check` 配套的「可选拉起子进程」模式下，对每个
+// ext 通道拉起一次子进程、取回真实 Meta，校验其声明的传输/TLS 能力。这是
+// CheckDriverBindings 无法覆盖的部分——ext 驱动的协议由子进程实现，主进程注册表里
+// 查不到，能力也只有拉起后才知道。
+//
+// 默认不启用：`uic -check` 的定位是「纯静态校验、不拉起任何子进程」（CI 里不应
+// 因为一次 check 而启动第三方二进制）。仅在运维显式开启 `-check-ext` 时调用本函数；
+// mgr 由调用方持有并在结束后 Close，确保 check 退出不残留子进程。
+func CheckExtDriverBindings(ctx context.Context, channels []model.Channel, mgr *driverproc.Manager) error {
+	if mgr == nil {
+		return httpapi.Errf(500, "runtime.ext_unavailable", "driver process manager not initialized")
+	}
+	for _, ch := range channels {
+		if ch.Ext == nil {
+			continue
+		}
+		ad, err := mgr.Driver(ch.Protocol, extDriverOptions(ch))
+		if err != nil {
+			return httpapi.Errf(422, "config.ext_driver",
+				"channel %q: start driver process %q: %v", ch.ID, ch.Protocol, err)
+		}
+		if err := checkExtMeta(ad.Meta(), ch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkExtMeta 校验 ext 驱动声明的能力是否覆盖通道配置（传输 + TLS）。从
+// CheckExtDriverBindings 抽出，便于用合成 Meta 单测，无需真拉子进程。
+func checkExtMeta(meta driver.Meta, ch model.Channel) error {
+	if err := checkTransportSupport(meta, ch); err != nil {
+		return err
+	}
+	// TLS 是能力问题不是转发表问题：ext 驱动没声明 TLSTransports 就配
+	// transport.tls=true，说明这份配置「以为加密了」，必须在校验期拒绝，
+	// 而不是让它在运行期静默走明文。
+	if ch.Transport.TLS && !containsString(meta.TLSTransports, ch.Transport.Kind) {
+		return httpapi.Errf(422, "config.unsupported_tls",
+			"channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)",
+			ch.ID, ch.Protocol, ch.Transport.Kind, meta.TLSTransports)
+	}
+	return nil
+}
+
+// containsString 判断切片是否包含目标值（Meta 能力集合这类小集合用）。
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTransportSupport 校验通道的传输方式是否在该驱动的声明范围内。

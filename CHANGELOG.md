@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
    实现。单测 + e2e（`TestSpawnRejectsTamperedBinary` / `TestSpawnAcceptsMatchingDigest`）
    覆盖摘要匹配/不匹配、验签正负、篡改拒跑，两个变异体（比对恒过、验签恒过）先编译
    通过再变红、还原复绿。
+   `-check` 可选的 ext 能力校验：默认 `-check` 不拉起子进程，显式 `-check -check-ext`
+   时拉起 ext 子进程取回真实 Meta，由 `runtime.CheckExtDriverBindings`/`checkExtMeta`
+   校验传输+TLS 能力，失败拒绝、结束回收子进程。`TestCheckExtMeta`（合成 Meta 覆盖
+   传输不匹配/TLS 未声明）+ `TestCheckExtPassesWithSupportedTransport`/
+   `TestCheckExtRejectsUnsupportedTransport`（真实 `uic -driverproc` 子进程）守护，
+   3 个变异体（跳过 TLS 校验、`-check-ext` 置空、吞掉传输错误）先编译通过再变红、还原复绿。
   端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、握手拒绝与崩溃隔离。热更新移除
   ext 通道/设备时，`Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收
   子进程（`Manager.KeepOnly`），与旧 collector 异步 `Close` 的时序解耦，避免「改点位→

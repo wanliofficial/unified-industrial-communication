@@ -3,6 +3,7 @@
 //	uic -config config.json            # 前台运行
 //	uic run -config config.json        # 同上
 //	uic -check -config config.json     # 只校验配置
+//	uic -check -check-ext -config config.json  # 同时拉起进程外驱动子进程校验其能力
 //	uic sim -listen 127.0.0.1:15020    # 内置 Modbus TCP 从站
 //	uic sim -protocol s7 -listen 127.0.0.1:15102   # 内置 S7 从站
 //	uic sim -protocol opcua -listen 127.0.0.1:14840 # 内置 OPC UA 服务端
@@ -74,6 +75,7 @@ import (
 	"uic/internal/config"
 	"uic/internal/config/envelope"
 	"uic/internal/driver"
+	"uic/internal/driverproc"
 	"uic/internal/model"
 	"uic/internal/opcuaserver"
 	uicruntime "uic/internal/runtime"
@@ -350,6 +352,7 @@ const usageText = `uic — 统一工业通信网关
   -log-level  debug|info|warn|error
   -data       覆盖数据目录（默认取 config.storage.dir）
   -check      只校验配置并退出
+  -check-ext  配合 -check：拉起进程外驱动子进程校验其能力（默认不拉起）
   -version    打印版本并退出
 
 uic token 生成的凭据同时给出明文与 tokenSha256：
@@ -395,6 +398,7 @@ func runCmd(args []string) {
 	stallAfter := fs.Duration("stall-after", 0, "采集调度卡死阈值（0 用默认 15s；≥500ms）")
 	heartbeat := fs.Duration("heartbeat-interval", 0, "心跳文件写入间隔（0 用默认 5s；≥100ms；负值禁用）")
 	check := fs.Bool("check", false, "只校验配置并退出")
+	checkExt := fs.Bool("check-ext", false, "配合 -check：拉起进程外驱动子进程校验其能力（默认不拉起）")
 	showVer := fs.Bool("version", false, "打印版本并退出")
 	_ = fs.Parse(args)
 
@@ -409,7 +413,7 @@ func runCmd(args []string) {
 		os.Exit(2)
 	}
 	if *check {
-		os.Exit(checkConfig(*cfgPath))
+		os.Exit(checkConfig(*cfgPath, *checkExt))
 	}
 
 	rt, err := uicruntime.New(uicruntime.Options{
@@ -538,8 +542,23 @@ func runCmd(args []string) {
 	}
 }
 
+// hasExtChannels 判断配置里是否有声明为进程外驱动的通道（决定 -check-ext 是否
+// 需要真的拉起子进程；没有 ext 通道时连 Manager 都不必构造）。
+func hasExtChannels(channels []model.Channel) bool {
+	for _, ch := range channels {
+		if ch.Ext != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // checkConfig 做纯校验（不写快照、不改状态文件），适合 CI 与部署前检查。
-func checkConfig(path string) int {
+//
+// checkExt 开启时，额外拉起配置里声明的进程外驱动子进程、取回其真实能力声明并校验
+// 传输/TLS 能力；默认关闭（-check 的定位是不拉起任何子进程）。无论成败，check 退出
+// 前都会回收这些子进程。
+func checkConfig(path string, checkExt bool) int {
 	if err := uicruntime.RegisterBuiltins(); err != nil {
 		fmt.Fprintf(os.Stderr, "驱动注册失败: %v\n", err)
 		return 1
@@ -564,6 +583,18 @@ func checkConfig(path string) int {
 	if err := uicruntime.CheckDriverBindings(f.Channels); err != nil {
 		fmt.Fprintf(os.Stderr, "配置校验失败: %v\n", err)
 		return 1
+	}
+	// 可选：拉起进程外驱动子进程，校验其声明的传输/TLS 能力。这是纯静态校验
+	// 覆盖不到的缺口（ext 驱动的协议与能力只有子进程知道），仅在显式开启时执行，
+	// 且无论成败都回收子进程，避免 check 留下常驻进程。
+	if checkExt && hasExtChannels(f.Channels) {
+		mgr := driverproc.NewManager(nil)
+		cerr := uicruntime.CheckExtDriverBindings(context.Background(), f.Channels, mgr)
+		_ = mgr.Close()
+		if cerr != nil {
+			fmt.Fprintf(os.Stderr, "配置校验失败（进程外驱动）: %v\n", cerr)
+			return 1
+		}
 	}
 	canonical, err := f.Canonical()
 	if err != nil {

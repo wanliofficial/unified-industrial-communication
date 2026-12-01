@@ -5,7 +5,7 @@ package driverproc
 // Driver，不关心这个 Driver 背后是同进程实现还是子进程）。
 //
 // 生命周期（对应「主进程托管子进程 + 监督重启」的决策）：
-//   1. 配置声明某通道的协议 = "ext:<name>"，且 extDrives 注册了 name → host 拉起子进程。
+//   1. 配置给某通道配了 ext 块（`Channel.Ext`），协议即子进程实现的驱动 ID → host 拉起子进程。
 //   2. 握手：host 发 Hello，guest 回 Hello；ProtocolVersion 不等即拒绝（fail-closed）。
 //   3. 子进程崩溃/退出：host 探测到进程结束 → 标记该子进程所有 Conn 失效 → 下一次
 //      Open/Read 走「重启」路径重新拉起。崩溃只影响走这个子进程的设备，主采集循环

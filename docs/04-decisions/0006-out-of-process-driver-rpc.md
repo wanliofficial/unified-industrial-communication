@@ -106,7 +106,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 
 | 缺口 | 影响 | 后续 |
 |---|---|---|
-| `uic -check` 不拉起子进程，故不校验 ext 驱动的传输/TLS/地址类型能力 | `-check` 通过但运行时可能因能力不匹配失败 | 运行时 `resolveDriver` 取回 `Meta` 后已做传输校验；`-check` 可增加「可选拉起」开关 |
+| `uic -check` 默认不拉起子进程，故默认不校验 ext 驱动的传输/TLS/地址类型能力 | 默认 `-check` 通过但运行时可能因能力不匹配失败 | **已提供显式开关**：`uic -check -check-ext` 拉起 ext 子进程取回真实 Meta，由 `runtime.CheckExtDriverBindings`/`checkExtMeta` 校验传输+TLS 能力，失败即拒绝、check 结束回收子进程。默认仍不拉起（CI 不应因一次 check 启动第三方二进制） |
 | 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | **已落地**：`ExtDriver.SHA256`（版本哈希）或 `PubKey`+`SigFile`（ed25519 detached 验签）二选一；`verifyBinary` 在 `cmd.Start()`（fork/exec）**之前**对将运行的可执行文件做核验，校验失败拒绝拉起，不产生半开监督状态。配置期 `Channel.Validate` 已拦「互斥/成对/hex 非法」。未配校验时放行并 `driverproc_binary_unverified` 告警（校验是可选加固，非强制）。复用 `internal/upgrade` 的标准库密码学原语但独立实现 |
 | 无资源限制（cgroup/内存/CPU）与沙箱 | 恶意/失控子进程可耗尽主机资源 | 依赖外部 systemd 约束，未内置 |
 | Windows 无 UDS | 进程外驱动当前仅 Unix 可用 | 可加 `tcp://127.0.0.1` 回退（需配合令牌鉴权） |
