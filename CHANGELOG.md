@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （env 解析四种形态、非法密钥拒绝启动、接线后 Verify 报 Keyed>0）。5 个变异体
   （重算时忽略链密钥、跳过锚点检查、不查「锚点超前」、不写 `alg`、MAC 比对恒过）
   均先编译通过再变红、还原复绿。
+  - 审计中断可见性（等保 1.3 c)：`runtime.Audit` 记连续写失败次数，达 `auditFailThreshold`(3) 时
+  `/healthz` 置 `status=degraded` 并挂 `problems[state=audit-write-failing]`（写明「这段时间的动作
+  没有留痕」）+ `uic_audit_write_failing` 指标 + `audit_write_failing` 日志；单次瞬时失败不打红，写
+  恢复后 streak/指标/问题自动清零。审计是进程内库而非独立受保护进程，防 `kill -9`/改目录权限的
+  「进程级保护」如实仍归 OS/部署域（`TestAuditWriteFailureEscalatesToHealth`，3 变异体：不升级、
+  不恢复清零、阈值 off-by-one，均先编译通过再变红、还原复绿）。
 - 进程外驱动（G7「扩展契约：语义化版本与能力声明」）：驱动可跑在独立子进程里，经 Unix
   域套接字上的标准库 `net/rpc` 与主进程通信（`internal/driverproc`）。`Channel.Ext`
   声明启动命令，主进程托管子进程（握手双向版本/驱动 ID 校验、经 JSON 回传能力元数据、

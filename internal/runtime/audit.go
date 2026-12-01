@@ -306,13 +306,31 @@ func (r *Runtime) Audit(rec audit.Record) {
 	out, err := r.audit.Append(rec)
 	if err != nil {
 		r.auditErrors.Add(1)
-		r.log.Error("audit_append_failed", "action", rec.Action, "error", errText(err))
+		n := r.auditFailStreak.Add(1)
+		r.log.Error("audit_append_failed", "action", rec.Action, "error", errText(err),
+			"consecutive", n)
 		r.metrics.Inc("uic_audit_write_errors_total", nil)
+		if n == auditFailThreshold {
+			// 只在「刚跨过阈值」时打一条醒目日志（避免每条失败刷屏）。
+			r.log.Error("audit_write_failing",
+				"detail", "审计连续写失败：这段时间的动作没有留痕，健康检查已置 degraded；请立即检查磁盘/权限/挂载",
+				"consecutive", n)
+			r.metrics.Set("uic_audit_write_failing", 1, nil)
+		}
 		return
+	}
+	if prev := r.auditFailStreak.Swap(0); prev >= auditFailThreshold {
+		r.log.Info("audit_write_recovered", "previousConsecutiveFailures", prev)
+		r.metrics.Set("uic_audit_write_failing", 0, nil)
 	}
 	r.metrics.Inc("uic_audit_records_total", nil)
 	r.metrics.Set("uic_audit_last_seq", float64(out.Seq), nil)
 }
+
+// auditFailThreshold 是「连续写失败」升级为健康问题的阈值。取 3 与设备故障
+// 防抖同口径：一次瞬时失败（例如与另一个进程争抢短暂锁）不该让整站 health
+// 闪红，但连续 3 次失败已经足以说明「审计确实写不进去了」。
+const auditFailThreshold = 3
 
 // sourceCtxKey 标记写入来源。审计要能回答「这条写是谁发起的」——同一条
 // setpoint 写入可能来自 REST、从站主站或 OPC UA 客户端，事后追责时这个

@@ -170,6 +170,11 @@ type Runtime struct {
 	fwdMu       sync.Mutex // 保护 forwarder：热重建与后台循环并发读写
 	auth        *auth.Reloadable
 	auditErrors atomic.Uint64
+	// auditFailStreak 是「连续」审计写失败次数（成功即归零）。单次失败只计数
+	// 与打日志；连续失败达 auditFailThreshold 时升级为健康问题——审计被静默
+	// 中断（目录被改权限、磁盘满、被删）必须让 /healthz 与告警看见，而不是埋在
+	// 日志里等事后复盘才发现「那段时间是空白」。
+	auditFailStreak atomic.Int64
 
 	// nbMu 只保护北向 OPC UA 实例的启停。不能复用 mu：reload 已经持着 mu
 	// 调 syncOPCUA，再拿一次就是自锁。
@@ -1435,6 +1440,11 @@ func (r *Runtime) healthAt(now time.Time) httpapi.Health {
 		// 采集中枢卡死是最高级别的故障：设备态可能仍显示 collecting，
 		// 但实际已不再被调度。放在最前面，避免被 devices/points 的「看似正常」掩盖。
 		h.Status = "stalled"
+	case r.auditFails() >= auditFailThreshold:
+		// 审计连续写失败：业务可能一切正常，但「谁做了什么」正在丢失。
+		// 放进 status 而不是只留指标，是因为「审计被静默中断」正是等保 1.3 c)
+		// 要防的事——它必须是运维一眼可见、能接进告警的事实。
+		h.Status = "degraded"
 	case h.Devices.Total == 0:
 		h.Status = "empty"
 	case h.Devices.Faulted > 0:
@@ -1449,6 +1459,13 @@ func (r *Runtime) healthAt(now time.Time) httpapi.Health {
 	// 一段真实存在的窗口：status=degraded、points.bad=7、problems=[]。
 	// 运维看到的是一个「说自己有病但说不出哪里疼」的健康检查——这类响应
 	// 最后一定会被接进告警系统，然后变成没人看的一行绿字。
+	if n := r.auditFails(); n >= auditFailThreshold {
+		h.Problems = append(h.Problems, httpapi.Problem{
+			State: "audit-write-failing",
+			Reason: fmt.Sprintf(
+				"audit writes are failing: %d consecutive failures — actions during this window are not recorded (check disk space/permissions/mount)", n),
+		})
+	}
 	if h.Status == "degraded" && len(h.Problems) == 0 {
 		h.Problems = append(h.Problems, httpapi.Problem{
 			State: "degraded",
@@ -1458,6 +1475,9 @@ func (r *Runtime) healthAt(now time.Time) httpapi.Health {
 	}
 	return h
 }
+
+// auditFails 返回当前「连续审计写失败」次数。
+func (r *Runtime) auditFails() int64 { return r.auditFailStreak.Load() }
 
 // pointCounts 以「配置」为准统计点位质量：未采集过的点位计入 bad，
 // 停用点位单独计入 disabled。这样 total 永远等于配置中的点位数。

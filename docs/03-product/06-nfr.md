@@ -88,7 +88,7 @@
 | 凭据热更新 | `server.users` 变更 apply 后下一条请求即按新表判定；删掉的用户立刻 401 | 端到端测试 |
 | 传输 | API 默认 TLS（自签可） | 扫描 |
 | 授权 | 最小权限；写操作需显式权限 | 越权测试 |
-| 审计 | 认证/授权失败/配置/写入/命令/确认；写失败不阻断业务但计入 `uic_audit_write_errors_total`；链默认 SHA-256，配 `UIC_AUDIT_CHAIN_KEY` 时 HMAC-SHA256 且带 MAC 尾部锚点 | 日志核对 + `/audit/verify` |
+| 审计 | 认证/授权失败/配置/写入/命令/确认；写失败不阻断业务但计入 `uic_audit_write_errors_total`；连续 3 次失败 `/healthz` 置 `degraded` + `problems[state=audit-write-failing]`（`uic_audit_write_failing`），恢复即清零；链默认 SHA-256，配 `UIC_AUDIT_CHAIN_KEY` 时 HMAC-SHA256 且带 MAC 尾部锚点 | 日志核对 + `/audit/verify` + `/healthz` |
 | 依赖 | 仅 MIT/Apache/BSD/ISC | CI 扫描 |
 | SBOM | 每次发布生成 | 构建产物 |
 | 帧日志 | 只打印前 32 字节 + 长度 | 代码审查 |
