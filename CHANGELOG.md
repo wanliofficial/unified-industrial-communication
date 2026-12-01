@@ -294,6 +294,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   测试 `TestAuthRevokeAllRejectsMalformedBody`、`TestAuthRevokeRejectsOversizedBody`；
   3 个变异体（吞错误、两处去掉上限）均先编译通过再变红。
 
+- **journal.ndjson 落盘权限从 0o644 收紧到 0o600**：它是设备遥测的本地变化
+  留痕，与 history 段、outbox WAL、应用日志同源——后三者此前已收紧到 0o600，
+  journal 漏在 0o644，同机其它用户能读到「哪些设备/点位在何时变化」（等保
+  1.6 c 剩余信息保护）。测试 `TestJournalFileMode`（FS 不保留权限位时 skip）；
+  1 个变异体（0o600→0o644）先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

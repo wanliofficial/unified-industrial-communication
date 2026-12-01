@@ -101,7 +101,10 @@ func (r *Runtime) openSinks(f *config.File) error {
 	}
 	if f.Storage.Journal {
 		path := filepath.Join(r.dataDir, "journal.ndjson")
-		fh, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		// 0o600：journal 是设备遥测的本地留痕（与 history/outbox 同源数据），
+		// 不该默认对同机其它用户可读——与 history 段、outbox WAL、应用日志的
+		// 收紧保持一致（等保 1.6 c 剩余信息保护）。
+		fh, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("runtime: journal: %w", err)
 		}
