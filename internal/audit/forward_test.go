@@ -362,3 +362,104 @@ func TestForwardDetectsEvictionGap(t *testing.T) {
 		t.Fatalf("cursor = %d, want advanced past 10", f.Cursor())
 	}
 }
+
+// TestForwardRefusesRedirect 守护「审计外发绝不跟随重定向」（TLS 降级防线）。
+//
+// ValidateForwardURL 只校验了**配置的初始 URL** 必须是 https，但 http.Client
+// 默认会跟随最多 10 次重定向：收集端（或能伪造其响应者）回一个
+// `302 Location: http://…` 就能把整批审计记录明文投递出去，或改投到非配置
+// 目标。这里用一个真实会泄漏的明文目标当诱饵：若客户端跟随重定向，它会收到
+// POST；断言它一条都没收到、Flush 返回错误、游标不推进。
+func TestForwardRefusesRedirect(t *testing.T) {
+	s := openStore(t, Options{})
+	appendN(t, s, 2, "dave")
+
+	// 明文诱饵：跟随重定向就会把审计记录送到这里（正是要防的降级）。
+	var leaked int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&leaked, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plain.Close()
+
+	// 配置里的 https 收集端，回 302 指向明文诱饵。
+	redir := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/steal", http.StatusFound)
+	}))
+	defer redir.Close()
+
+	f, err := NewForwarder(s, ForwardOptions{
+		URL:        redir.URL,
+		CursorPath: filepath.Join(t.TempDir(), "forward.cursor"),
+		Batch:      10,
+		Interval:   time.Second,
+		Timeout:    2 * time.Second,
+		Client:     redir.Client(),
+		Log:        testLog(),
+	})
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+	if _, err := f.Flush(t.Context()); err == nil {
+		t.Fatal("redirect must be refused, not followed")
+	} else if !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("error must name the refused redirect: %v", err)
+	}
+	if got := atomic.LoadInt32(&leaked); got != 0 {
+		t.Fatalf("audit records leaked to the plaintext target: %d request(s)", got)
+	}
+	if f.Cursor() != 0 {
+		t.Fatalf("cursor advanced to %d despite a refused redirect (records were not delivered)", f.Cursor())
+	}
+}
+
+// TestForwardDefaultClientRefusesRedirect 钉住自建 http.Client 分支：默认
+// client（生产路径）信任系统根，无法用 httptest 自签证书端到端跑通 TLS，因此
+// 这里直接断言构造出的 client 已安装「拒绝跟随」的重定向策略——否则测试全绿、
+// 线上仍可被一个 302 降级。
+func TestForwardDefaultClientRefusesRedirect(t *testing.T) {
+	s := openStore(t, Options{})
+	f, err := NewForwarder(s, ForwardOptions{
+		URL:        "https://collector.example/api/audit",
+		CursorPath: filepath.Join(t.TempDir(), "forward.cursor"),
+		Timeout:    2 * time.Second,
+		Log:        testLog(),
+	})
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+	if f.cli.CheckRedirect == nil {
+		t.Fatal("default client has no CheckRedirect: redirects would be followed")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://plaintext.example/x", nil)
+	if err := f.cli.CheckRedirect(req, nil); err == nil {
+		t.Fatal("default client must refuse a redirect")
+	}
+}
+
+// TestForwardDoesNotMutateInjectedClient 钉住「只在副本上改策略」：调用方可能
+// 共享同一个 *http.Client，NewForwarder 改它的 CheckRedirect 会带来难以追踪的
+// 副作用。注入的 client 应保持原样，但 Forwarder 内部使用的副本要带走策略。
+func TestForwardDoesNotMutateInjectedClient(t *testing.T) {
+	s := openStore(t, Options{})
+	injected := &http.Client{}
+	f, err := NewForwarder(s, ForwardOptions{
+		URL:        "https://collector.example/api/audit",
+		CursorPath: filepath.Join(t.TempDir(), "forward.cursor"),
+		Timeout:    2 * time.Second,
+		Client:     injected,
+		Log:        testLog(),
+	})
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+	if injected.CheckRedirect != nil {
+		t.Fatal("caller's client was mutated: CheckRedirect set on the shared instance")
+	}
+	if f.cli == injected {
+		t.Fatal("forwarder must use a private copy of the injected client")
+	}
+	if f.cli.CheckRedirect == nil {
+		t.Fatal("forwarder copy lost the redirect policy")
+	}
+}

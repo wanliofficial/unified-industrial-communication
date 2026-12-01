@@ -157,6 +157,23 @@ func NewForwarder(store *Store, o ForwardOptions) (*Forwarder, error) {
 	cli := o.Client
 	if cli == nil {
 		cli = &http.Client{Timeout: o.Timeout}
+	} else {
+		// 不修改调用方传入的 client 本体（它可能被测试或其它路径共享），只在
+		// 副本上钉死重定向策略。
+		clone := *cli
+		cli = &clone
+	}
+	// 审计记录一旦离开站点就必须走 https——ValidateForwardURL 只约束了初始
+	// URL，而 http.Client 默认会跟随最多 10 次重定向：收集端（或能伪造其响应
+	// 者）回一个 `302 Location: http://…` 就足以把整批审计记录明文投递出去，
+	// 或改投到非配置目标，绕过 https-only 这条不变式。
+	//
+	// 收集端地址是固定的配置项，重定向只可能是配置错误或中间人，必须显式
+	// 失败而不是跟随：失败不推进游标，运维能在指标与日志里看到并修正。
+	cli.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		return fmt.Errorf(
+			"audit forward: refusing to follow redirect to %q (collector URL is fixed; a redirect can downgrade https to plaintext or re-route records)",
+			req.URL.Redacted())
 	}
 	return &Forwarder{store: store, o: o, cli: cli, cursor: cursor}, nil
 }

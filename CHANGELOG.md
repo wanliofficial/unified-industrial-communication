@@ -255,6 +255,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     的 Seq 游标 + `uic_audit_forward_gap`，收集端须 append-only 且与主机隔离）。若将来
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
+### Security
+- **审计外发拒绝跟随 HTTP 重定向（堵 https→明文降级）**：`ValidateForwardURL` 只校验
+  **配置的初始 URL** 必须是 https，但 `http.Client` 默认会跟随最多 10 次重定向——
+  收集端（或能伪造其响应者）回一个 `302 Location: http://…` 就足以把整批审计记录
+  明文投递出去，或改投到非配置目标，绕过「记录离开站点必须加密」这条不变式。
+  `NewForwarder` 现在为外发客户端钉死 `CheckRedirect`：任何重定向都显式失败（不跟随），
+  失败不推进游标、按既有路径记指标与日志。收集端地址是固定配置项，重定向只可能是
+  配置错误或中间人，失败比跟随更安全。注入的 `*http.Client` 只在副本上改策略，不
+  修改调用方共享的实例。测试 `TestForwardRefusesRedirect`（真实 https 收集端 302 指向
+  明文诱饵，断言诱饵零请求、游标不推进）、`TestForwardDefaultClientRefusesRedirect`
+  （自建默认 client 分支）、`TestForwardDoesNotMutateInjectedClient`（不改调用方实例）；
+  3 个变异体（完全不安检、就地改注入 client、只给注入分支装策略）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
