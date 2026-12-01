@@ -71,7 +71,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 
 ### 4.2 宿主侧（`internal/driverproc/host.go` / `adapter.go` / `manager.go`）
 
-- `Host`：一个子进程。`spawn()` 先 `verifyBinary` 对将运行的可执行文件做摘要/验签核验（见 §4.4），通过后继承父进程环境（避免丢 `PATH`）、注入 `UIC_DRIVERPROC_SOCK`、带超时重试 `rpc.Dial("unix", …)`、握手校验版本与驱动 ID。
+- `Host`：一个子进程。`spawn()` 先 `verifyBinary` 对将运行的可执行文件做摘要/验签核验（见 §4.4），通过后继承父进程环境（避免丢 `PATH`）、按传输注入端点（Unix：`UIC_DRIVERPROC_SOCK` UDS 路径；TCP 回退：`UIC_DRIVERPROC_ADDR_FILE` 会合文件 + `UIC_DRIVERPROC_TOKEN` 令牌）、带超时重试连接、握手校验版本与驱动 ID。
 - 子进程 stdout/stderr 经互斥 writer 转发到父进程 stderr。
 - 退出监督：`cmd.Wait` 的 goroutine 调用 `handleExit(cmd, err)`，按 `cmd` 身份比对清理（避免误杀新子进程），记崩溃计数并计算指数退避（基数 500ms，上限 2⁵ 倍）。
 - `ensureUp()` 在退避未到期时**不持锁睡眠**，避免挡住其它设备采集。
@@ -85,7 +85,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 - guest 侧同样校验 host 的版本与驱动 ID（双向版本闸）。
 - 子进程退出时 `CloseAll` 关闭残留连接。
 
-### 4.5 执行前二进制校验（`internal/driverproc/signature.go`）
+### 4.4 执行前二进制校验（`internal/driverproc/signature.go`）
 
 - **信任根落在 fork/exec 之前**：`verifyBinary` 在 `cmd.Start()` 前对 `exec.Command` 解析出的绝对路径（即真正被运行的文件）核验，校验失败直接返回、不进入监督状态。
 - **两种互斥方式**（配置期 `Channel.Validate` 保证互斥与成对）：
@@ -94,7 +94,15 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 - **未配置即放行并告警**：校验是可选加固而非强制门槛，未配置时记 `driverproc_binary_unverified` 告警，把「没校验」显式化，不静默当作通过。
 - **与 `internal/upgrade` 的关系**：复用同样的标准库密码学原语，但独立实现——upgrade 面向「安装前校验 `.pkg` 整包」，此处面向「运行前校验单个可执行文件」，共享原理、不共享包路径。
 
-### 4.4 配置与装配（`internal/model` / `internal/config` / `internal/runtime`）
+### 4.5 传输选择与本地鉴权（`internal/driverproc/transport.go`）
+
+- **为什么需要**：UDS 在 Unix 上靠文件系统权限提供访问控制，但 Windows 没有 UDS，进程外驱动在 Windows 上起不来，与 G8 三平台交付冲突。
+- **TCP 回退**：`Options.Network` 为空时按平台自动（Windows→tcp，其余→unix）；也可显式指定（测试用）。tcp 模式下子进程只监听 `127.0.0.1:0`（绝不 0.0.0.0），把实际地址原子写入会合文件，host 读文件后 dial。
+- **连接级令牌**：回环 TCP 无 UDS 的访问控制，同机任意进程都能连。因此 host 每次拉起生成 32 字节随机令牌经环境注入；每条连接开头客户端先发令牌原始字节，服务端 `authConn` 常量时间比对，不符即断开——**未鉴权连接不进入 RPC**（否则可绕过 Handshake 直接调 `Service.Open`）。令牌不落盘、不进配置。
+- **UDS 零改动**：unix 路径不引入令牌前置帧，保持既有行为与零迁移风险。
+- 测试：`TestEndToEndTCPTransport`（真实子进程走 TCP 全链路）、`TestServeTCPAuthGate`（错令牌进不了 RPC）、`TestAuthConnReject`/`TestAuthConnAccept`（令牌比对正负）、`TestResolveNetwork`（平台默认）、`TestWriteEndpointFile`（会合文件原子写）。
+
+### 4.6 配置与装配（`internal/model` / `internal/config` / `internal/runtime`）
 
 - `model.Channel` 新增 `ext` 块（`command` / `env` / `dir` / `sha256` / `pubkey` / `sigfile`）；`Channel.Validate` 要求 `ext.command` 非空，并校验 `sha256`/`pubkey` 互斥、`pubkey`/`sigfile` 成对、二者 hex 合法。
 - `resolveDriver`（`collector.go`）：`ext` 非空 → `Manager.Driver` 拉起/复用子进程并取回真实 `Meta`；否则 → 进程内注册表。**`ext` 优先于同 ID 的内置驱动**，避免「配了隔离却悄悄退回进程内」。
@@ -109,7 +117,7 @@ Go 的 `plugin` 包要求宿主与插件用**完全相同的 Go 版本与依赖*
 | `uic -check` 默认不拉起子进程，故默认不校验 ext 驱动的传输/TLS/地址类型能力 | 默认 `-check` 通过但运行时可能因能力不匹配失败 | **已提供显式开关**：`uic -check -check-ext` 拉起 ext 子进程取回真实 Meta，由 `runtime.CheckExtDriverBindings`/`checkExtMeta` 校验传输+TLS 能力，失败即拒绝、check 结束回收子进程。默认仍不拉起（CI 不应因一次 check 启动第三方二进制） |
 | 无子进程签名/哈希校验 | 被篡改的驱动二进制会被执行 | **已落地**：`ExtDriver.SHA256`（版本哈希）或 `PubKey`+`SigFile`（ed25519 detached 验签）二选一；`verifyBinary` 在 `cmd.Start()`（fork/exec）**之前**对将运行的可执行文件做核验，校验失败拒绝拉起，不产生半开监督状态。配置期 `Channel.Validate` 已拦「互斥/成对/hex 非法」。未配校验时放行并 `driverproc_binary_unverified` 告警（校验是可选加固，非强制）。复用 `internal/upgrade` 的标准库密码学原语但独立实现 |
 | 无资源限制（cgroup/内存/CPU）与沙箱 | 恶意/失控子进程可耗尽主机资源 | 依赖外部 systemd 约束，未内置 |
-| Windows 无 UDS | 进程外驱动当前仅 Unix 可用 | 可加 `tcp://127.0.0.1` 回退（需配合令牌鉴权） |
+| ~~Windows 无 UDS~~ | 进程外驱动当前仅 Unix 可用 | **已落地**：TCP 回退——`Options.Network=tcp`（Windows 自动选择）时子进程监听 `127.0.0.1:0`、把实际地址写入会合文件、host 读文件后回环 dial；回环 TCP 无 UDS 的文件系统访问控制，故每条连接先验 32 字节随机共享令牌（`authConn` 常量时间比对，不符即断开，未鉴权不进入 RPC）。令牌经环境变量注入、不落盘不进配置。UDS 路径保持零改动（`TestEndToEndTCPTransport`/`TestServeTCPAuthGate`/`TestAuthConnReject` 守护，3 变异体） |
 | 热更新移除 ext 通道/设备时回收其子进程 | **已落地**：`Manager.KeepOnly` + `Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收，与旧 collector 异步 `Close` 的时序解耦（避免「改点位→驱动进程误重启」） | 完成 |
 | `Log/Metrics/Lookup` 不跨进程 | 子进程内驱动拿不到主进程的埋点/点位查询 | 计算点驱动属同进程特例，明确不支持进程外 |
 | gob 非跨语言标准 | 异构语言需自行实现 gob 或另加桥接 | 若异构成为硬需求，可在不破坏契约的前提下加 JSON/自定义编解码 |

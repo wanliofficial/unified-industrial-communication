@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/rpc"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +50,9 @@ type Options struct {
 	PubKey string
 	// SigFile 是 detached 签名文件路径（相对 Dir 或绝对）。与 PubKey 成对。
 	SigFile string
+	// Network 是 host↔guest 的传输网络："unix"（UDS）| "tcp"（仅回环）| ""（按平台
+	// 自动：Windows→tcp、其余→unix）。主要供测试在非 Windows 上强制走 TCP 回退路径。
+	Network string
 	// Log 是子进程日志（stdout/stderr 转发到此）。可空。
 	Log *slog.Logger
 	// RestartBackoff 是重启退避基数；0 用默认。
@@ -73,6 +78,9 @@ type Host struct {
 	// id 是本进程内 Host 的唯一序号。socket 路径必须带上它：否则「同协议不同
 	// 命令」的两个 Host（例如灰度期间新旧两版驱动）会争用同一个 UDS 文件。
 	id uint64
+	// network 是解析后的实际传输网络；token 是 TCP 回退路径的连接级共享令牌（hex）。
+	network string
+	token   string
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -99,7 +107,8 @@ func NewHost(opt Options, protocolID string) *Host {
 	if opt.HandshakeTimeout <= 0 {
 		opt.HandshakeTimeout = DefaultHandshakeTimeout
 	}
-	return &Host{opt: opt, protoID: protocolID, log: log, id: hostSeq.Add(1)}
+	return &Host{opt: opt, protoID: protocolID, log: log, id: hostSeq.Add(1),
+		network: resolveNetwork(opt.Network)}
 }
 
 // hostSeq 给同一进程内的 Host 分配唯一序号（socket 名用）。
@@ -162,7 +171,18 @@ func (h *Host) spawn() error {
 	// 父进程环境——只写 UIC_DRIVERPROC_SOCK 会让子进程丢掉 PATH/HOME 等，连
 	// 动态库解析都可能失败。
 	env := append(os.Environ(), h.opt.Env...)
-	env = append(env, "UIC_DRIVERPROC_SOCK="+sockPath)
+	env = append(env, EnvNet+"="+h.network)
+	if h.network == NetworkTCP {
+		// TCP 回退：经会合文件把「实际监听地址」告知 child，令牌做连接级鉴权。
+		token, terr := newToken()
+		if terr != nil {
+			return terr
+		}
+		h.token = token
+		env = append(env, EnvAddrFile+"="+sockPath, EnvToken+"="+token)
+	} else {
+		env = append(env, EnvSock+"="+sockPath)
+	}
 	cmd.Env = env
 	// stdout/stderr 合流转发到父进程 stderr：子进程日志与主进程日志在同一处，
 	// 排障不用翻两份文件。用互斥写避免两路并发写交错成花屏。
@@ -203,12 +223,17 @@ func (h *Host) spawn() error {
 	return nil
 }
 
-// dialRetry 在 HandshakeTimeout 内反复尝试连接 UDS，覆盖子进程的启动延迟。
-func (h *Host) dialRetry(sockPath string) (*rpc.Client, error) {
+// dialRetry 在 HandshakeTimeout 内反复尝试连接，覆盖子进程的启动延迟。
+//
+// unix：直接 rpc.Dial 到 UDS 路径。
+// tcp：子进程监听 127.0.0.1:0 后把实际地址写入会合文件；这里反复读该文件、dial 到
+//
+//	读到的地址，并在每条连接开头写共享令牌（服务端会先验令牌再进入 RPC）。
+func (h *Host) dialRetry(endpoint string) (*rpc.Client, error) {
 	deadline := time.Now().Add(h.opt.HandshakeTimeout)
 	var lastErr error
 	for {
-		client, err := rpc.Dial("unix", sockPath)
+		client, err := h.dialOnce(endpoint)
 		if err == nil {
 			return client, nil
 		}
@@ -218,6 +243,30 @@ func (h *Host) dialRetry(sockPath string) (*rpc.Client, error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// dialOnce 做一次连接尝试（unix 或 tcp 回退）。
+func (h *Host) dialOnce(endpoint string) (*rpc.Client, error) {
+	if h.network == NetworkTCP {
+		raw, err := os.ReadFile(endpoint)
+		if err != nil {
+			return nil, err // 子进程尚未写出会合地址
+		}
+		addr := strings.TrimSpace(string(raw))
+		if addr == "" {
+			return nil, errors.New("driverproc: empty tcp endpoint file")
+		}
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := writeToken(conn, h.token); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return rpc.NewClient(conn), nil
+	}
+	return rpc.Dial(NetworkUnix, endpoint)
 }
 
 // handshake 校验版本与驱动 ID。
@@ -328,10 +377,15 @@ func (h *Host) requestRestart() {
 	h.mu.Unlock()
 }
 
-// socketPath 返回该 host 专属的 UDS 路径。
+// socketPath 返回该 host 专属的传输端点路径：UDS 用 .sock（就是 socket 文件），
+// TCP 回退用 .addr（子进程把实际监听地址写进这个会合文件，host 读它来 dial）。
 func (h *Host) socketPath() (string, error) {
 	dir := os.TempDir()
-	name := fmt.Sprintf("uic-driver-%s-%d-%d.sock", sanitize(h.protoID), os.Getpid(), h.id)
+	ext := ".sock"
+	if h.network == NetworkTCP {
+		ext = ".addr"
+	}
+	name := fmt.Sprintf("uic-driver-%s-%d-%d%s", sanitize(h.protoID), os.Getpid(), h.id, ext)
 	return filepath.Join(dir, name), nil
 }
 

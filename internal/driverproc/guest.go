@@ -241,19 +241,47 @@ func itoa(u uint64) string {
 	return string(buf[i:])
 }
 
-// ServeUDS 在给定的 Unix 域套接字路径上监听并服务 RPC，直到 ctx 取消或监听失败。
-//
-// 这是子进程侧的主循环（由 cmd/uic 的 -driverproc 模式调用）。它在 accept 后为每个
-// 连接起一个 goroutine 跑 server.ServeConn——与 net/rpc 的惯用法一致。ctx 取消时
-// 关闭 listener 并优雅关闭所有残留连接（CloseAll）。
+// ServeUDS 在给定的 Unix 域套接字路径上监听并服务 RPC（Serve 的 unix 便捷封装，
+// 保留给既有调用与测试）。
 func (s *Service) ServeUDS(ctx context.Context, sockPath string) error {
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		return fmt.Errorf("driverproc: listen %s: %w", sockPath, err)
+	return s.Serve(ctx, NetworkUnix, sockPath, "")
+}
+
+// Serve 在指定传输上监听并服务 RPC，直到 ctx 取消或监听失败。
+//
+// network == NetworkUnix：endpoint 是 UDS 路径。
+// network == NetworkTCP：仅监听 127.0.0.1:0，把实际地址原子写入 endpoint（会合文件），
+// 每条连接先验 tokenHex 共享令牌再进入 RPC（回环 TCP 无 UDS 的文件系统访问控制，
+// 令牌是防本地冒充/劫持的唯一屏障）。
+//
+// 这是子进程侧的主循环（由 cmd/uic 的 -driverproc 模式调用）。accept 后为每个连接
+// 起一个 goroutine 跑 server.ServeConn。ctx 取消时关闭 listener 并贴心地清理端点。
+func (s *Service) Serve(ctx context.Context, network, endpoint, tokenHex string) error {
+	var (
+		ln  net.Listener
+		err error
+	)
+	switch network {
+	case NetworkTCP:
+		// 只绑回环，绝不 0.0.0.0：避免把驱动 RPC 暴露到局域网。
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return fmt.Errorf("driverproc: listen tcp loopback: %w", err)
+		}
+		// 把实际监听地址原子写入会合文件，host 读它来 dial。
+		if err := writeEndpointFile(endpoint, ln.Addr().String()); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	default:
+		ln, err = net.Listen("unix", endpoint)
+		if err != nil {
+			return fmt.Errorf("driverproc: listen %s: %w", endpoint, err)
+		}
 	}
 	defer func() {
 		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		_ = os.Remove(endpoint)
 		s.CloseAll()
 	}()
 
@@ -282,9 +310,32 @@ func (s *Service) ServeUDS(ctx context.Context, sockPath string) error {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
+			// TCP 回退路径：先验令牌，不符直接断开（不进入 RPC，避免未鉴权连接
+			// 借 Service.Open 等任意方法绕过握手）。
+			if network == NetworkTCP {
+				if err := authConn(c, tokenHex, DefaultHandshakeTimeout); err != nil {
+					s.log.Warn("driverproc_guest_auth_rejected", "error", err.Error(),
+						"remote", c.RemoteAddr().String())
+					return
+				}
+			}
 			srv.ServeConn(c)
 		}(conn)
 	}
+}
+
+// writeEndpointFile 把监听地址原子写入会合文件（先写临时文件再 rename，避免 host
+// 读到半截地址）。
+func writeEndpointFile(path, addr string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(addr), 0o600); err != nil {
+		return fmt.Errorf("driverproc: write endpoint file: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("driverproc: publish endpoint file: %w", err)
+	}
+	return nil
 }
 
 // 保留 fmt 引用（ServeUDS 的错误构造）。

@@ -169,4 +169,12 @@ func TestManagerKeyDistinguishesChecksums(t *testing.T) {
 	if managerKey("ext:x", a) != managerKey("ext:x", a) {
 		t.Error("key must be stable for identical options")
 	}
+	// 传输网络不同 → 不同的键（unix 与 tcp 是两个不同的宿主，不能混用）。
+	unixOpt := base
+	unixOpt.Network = NetworkUnix
+	tcpOpt := base
+	tcpOpt.Network = NetworkTCP
+	if managerKey("ext:x", unixOpt) == managerKey("ext:x", tcpOpt) {
+		t.Error("different Network must yield different key")
+	}
 }

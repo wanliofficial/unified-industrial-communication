@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `driver.Driver`/`Conn`，采集层零改动。子进程崩溃只影响走它的设备，主采集循环其余
   设备照常；传输层失败归类 `ErrDisconnected + Temporary` 以触发重连重拉。选择
   `net/rpc` 而非 gRPC 是为守住 ADR-0001 的单二进制/可交叉编译/零 CGO，详见 ADR-0006
-  （含如实登记的缺口：无沙箱、Windows 无 UDS、`-check` 不校验 ext 能力）。
+  （含如实登记的缺口：无沙箱；TCP 回退与 `-check-ext` 见下）。
    执行前二进制校验（收口 G7「签名」缺口）：`ExtDriver.SHA256`（版本哈希）或
    `PubKey`+`SigFile`（ed25519 detached 验签）二选一，`verifyBinary` 在 `cmd.Start()`
    （fork/exec）之前对将运行的可执行文件核验，失败拒绝拉起、不产生半开监督状态；
@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
    传输不匹配/TLS 未声明）+ `TestCheckExtPassesWithSupportedTransport`/
    `TestCheckExtRejectsUnsupportedTransport`（真实 `uic -driverproc` 子进程）守护，
    3 个变异体（跳过 TLS 校验、`-check-ext` 置空、吞掉传输错误）先编译通过再变红、还原复绿。
+   TCP 回退传输（收口「Windows 无 UDS」缺口）：Windows 没有 UDS，进程外驱动原本起不来，
+   与 G8 三平台交付冲突。`Options.Network` 为空时按平台自动（Windows→tcp、其余→unix），
+   tcp 模式子进程只监听 127.0.0.1:0、经会合文件告知实际地址、host 回环 dial；回环 TCP 无
+   UDS 的文件系统访问控制，故加连接级 32 字节随机共享令牌（`authConn` 常量时间比对，未
+   鉴权不进 RPC，避免绕过 Handshake 直接调 Service.Open），令牌经环境注入不落盘不进配置；
+   UDS 路径零改动。`TestEndToEndTCPTransport`（真实子进程走 TCP 全链路）+
+   `TestServeTCPAuthGate`（错令牌进不了 RPC）+ `TestAuthConnReject`/`TestAuthConnAccept` +
+   `TestResolveNetwork` + `TestWriteEndpointFile` 守护，3 变异体（移除 Serve 鉴权门、令牌比对
+   恒过、host 不写令牌）先编译通过再变红、还原复绿。
   端到端测试用真实 `uic -driverproc` 子进程覆盖全链路、握手拒绝与崩溃隔离。热更新移除
   ext 通道/设备时，`Runtime.reconcileExtDrivers` 按「最终配置仍需哪些宿主」对账回收
   子进程（`Manager.KeepOnly`），与旧 collector 异步 `Close` 的时序解耦，避免「改点位→

@@ -159,6 +159,67 @@ func TestEndToEndOpenReadProbeClose(t *testing.T) {
 	}
 }
 
+// TestEndToEndTCPTransport 验证 TCP 回退传输（Windows 无 UDS 的替代）：强制
+// Options.Network="tcp"，宿主经「会合文件 + 回环连接 + 连接级令牌」拉起子进程并完成
+// Open/Read 全链路。这条覆盖 Windows 上唯一可用的进程外驱动路径（非 Windows 上强制
+// 走 TCP 以在本机回归）。
+func TestEndToEndTCPTransport(t *testing.T) {
+	host := driverproc.NewHost(driverproc.Options{
+		Command: []string{uicBinary(t), "-driverproc", "-protocol", "virtual"},
+		Network: driverproc.NetworkTCP,
+	}, "virtual")
+	if err := host.EnsureUpForTest(); err != nil {
+		t.Fatalf("ensureUp over tcp: %v", err)
+	}
+	t.Cleanup(func() { _ = host.StopForTest() })
+
+	ad := driverproc.NewAdapter(host, "virtual", virtualMeta())
+	dev := model.Device{
+		ID: "dev-tcp", UnitID: 1, Enabled: true,
+		Points: []model.Point{{
+			ID: "p0", DataType: model.TypeFloat32, Enabled: true,
+			Address: model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 0, Length: 2},
+		}},
+	}
+	ctx := context.Background()
+	conn, err := ad.Open(ctx, driver.OpenConfig{
+		Channel: model.Channel{ID: "ch-tcp", Protocol: "virtual", Transport: model.Transport{Kind: "memory"}},
+		Device:  dev,
+	})
+	if err != nil {
+		t.Fatalf("Open over tcp: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.Probe(ctx); err != nil {
+		t.Fatalf("Probe over tcp: %v", err)
+	}
+	samples, err := conn.Read(ctx, []driver.ReadSpan{{ID: "s0", Points: []driver.PointRef{{
+		ID: "p0", Address: model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 0, Length: 2},
+		DataType: model.TypeFloat32, Length: 2,
+	}}}})
+	if err != nil {
+		t.Fatalf("Read over tcp: %v", err)
+	}
+	if len(samples) != 1 || samples[0].Quality != model.QualityGood {
+		t.Fatalf("samples = %+v", samples)
+	}
+}
+
+// TestTCPGuestRequiresToken 验证：TCP 回退模式下，子进程缺 ADDR_FILE/TOKEN 时拒绝
+// 启动（不会以「无鉴权的回环端口」裸跑）。
+func TestTCPGuestRequiresToken(t *testing.T) {
+	cmd := exec.Command(uicBinary(t), "-driverproc", "-protocol", "virtual")
+	cmd.Env = append(os.Environ(), "UIC_DRIVERPROC_NET=tcp")
+	// 故意不设 UIC_DRIVERPROC_ADDR_FILE / UIC_DRIVERPROC_TOKEN。
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("expected non-zero exit when tcp transport lacks token/addr file")
+	}
+	if !strings.Contains(string(out), "UIC_DRIVERPROC_TOKEN") {
+		t.Fatalf("output = %s, want mention of UIC_DRIVERPROC_TOKEN", out)
+	}
+}
+
 // TestUnknownProtocolRejected 验证：子进程握手回报的 DriverID 与 host 期望不符时，
 // host 拒绝（fail-closed，对应 G7「契约版本化」的版本闸）。
 func TestProtocolMismatchRejected(t *testing.T) {

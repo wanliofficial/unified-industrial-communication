@@ -1,8 +1,9 @@
 package main
 
 // driverproc.go 是「进程外驱动」子进程的入口：被主进程以 `uic -driverproc` 拉起，
-// 读环境变量 UIC_DRIVERPROC_SOCK 拿到 host 分配的 UDS 路径，起 net/rpc 服务，
-// 把 host 经 UDS 转发的 Open/Read/Write/Probe/Close 调用转发给一个真正的
+// 读环境变量拿到 host 分配的传输端点（Unix：UIC_DRIVERPROC_SOCK 的 UDS 路径；
+// Windows/回退：UIC_DRIVERPROC_ADDR_FILE 会合地址 + UIC_DRIVERPROC_TOKEN 连接令牌），
+// 起 net/rpc 服务，把 host 转发的 Open/Read/Write/Probe/Close 调用转发给一个真正的
 // driver.Conn（由 -protocol 指定的已注册驱动提供）。
 //
 // 这是 G7「进程外驱动」的落地：第三方/异构协议驱动跑在独立进程里，与主进程用
@@ -22,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	goruntime "runtime"
 
 	"uic/internal/driver"
 	"uic/internal/driverproc"
@@ -40,8 +42,20 @@ func driverprocCmd(args []string) {
 		os.Exit(2)
 	}
 
-	sockPath := os.Getenv("UIC_DRIVERPROC_SOCK")
-	if sockPath == "" {
+	// 传输选择：Unix 用 UDS（UIC_DRIVERPROC_SOCK），Windows/回退用仅回环 TCP
+	// （UIC_DRIVERPROC_ADDR_FILE 会合地址 + UIC_DRIVERPROC_TOKEN 连接级令牌）。
+	// 未显式指定网络时按平台默认（driverproc.Serve 内部同口径）。
+	network := os.Getenv(driverproc.EnvNet)
+	endpoint := os.Getenv(driverproc.EnvSock)
+	token := ""
+	if network == driverproc.NetworkTCP {
+		endpoint = os.Getenv(driverproc.EnvAddrFile)
+		token = os.Getenv(driverproc.EnvToken)
+		if endpoint == "" || token == "" {
+			fmt.Fprintln(os.Stderr, "TCP 回退需要 UIC_DRIVERPROC_ADDR_FILE 与 UIC_DRIVERPROC_TOKEN（应由主进程注入）")
+			os.Exit(2)
+		}
+	} else if endpoint == "" {
 		fmt.Fprintln(os.Stderr, "环境变量 UIC_DRIVERPROC_SOCK 未设置（应由主进程拉起时注入）")
 		os.Exit(2)
 	}
@@ -70,15 +84,30 @@ func driverprocCmd(args []string) {
 		os.Exit(1)
 	}
 
-	log.Info("driverproc_guest_started", "protocol", *protocol, "sock", sockPath,
-		"sdkVersion", meta.SDKVersion)
+	log.Info("driverproc_guest_started", "protocol", *protocol, "network", resolveGuestNetwork(network),
+		"endpoint", endpoint, "sdkVersion", meta.SDKVersion)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := svc.ServeUDS(ctx, sockPath); err != nil {
+	if err := svc.Serve(ctx, resolveGuestNetwork(network), endpoint, token); err != nil {
 		log.Error("driverproc_guest_exit", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+// resolveGuestNetwork 把空网络解析成平台默认，供日志与 Serve 使用（与 host 侧
+// driverproc.resolveNetwork 同口径；此处以显式常量表达，避免依赖内部函数）。
+func resolveGuestNetwork(network string) string {
+	if network == driverproc.NetworkTCP {
+		return driverproc.NetworkTCP
+	}
+	if network == driverproc.NetworkUnix {
+		return driverproc.NetworkUnix
+	}
+	if goruntime.GOOS == "windows" {
+		return driverproc.NetworkTCP
+	}
+	return driverproc.NetworkUnix
 }
 
 // newDriverprocLogger 构造子进程日志（stderr 输出，host 会把它并进自己的日志）。
