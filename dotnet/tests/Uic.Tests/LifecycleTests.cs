@@ -38,6 +38,8 @@ internal static class LifecycleTests
             MqttCommandsStayClosedUntilEnabled));
         tests.Add(new TestCase("lifecycle/channel_concurrency_follows_hot_update",
             ChannelConcurrencyFollowsHotUpdate));
+        tests.Add(new TestCase("lifecycle/hot_update_only_restarts_affected_devices",
+            HotUpdateOnlyRestartsAffectedDevices));
     }
 
     private static ConfigDocument ConfigWith(params string[] deviceIds) => ConfigOn("noop", deviceIds);
@@ -618,6 +620,67 @@ internal static class LifecycleTests
     }
 
     /// <summary>
+    /// 热更新「只」重启受影响设备（FR-CFG-12）：改一台设备的配置，另一台必须原地不动。
+    ///
+    /// 为什么单独立一条：apply 的 <c>ApplyResult.Restarted</c>/<c>Unchanged</c> 与
+    /// <c>/api/v1/config/apply</c> 的 `restartedDevices` 一直有、<see cref="Scheduler.ApplyAsync"/>
+    /// 也按 <c>SameDevice</c>/<c>ChannelChanged</c> 精确算出「改了的才重启」，但「只重启受影响设备」
+    /// 这个『只』从未被断言——既有 lifecycle 用例只查 `Removed`（下线）、设备数、配置应用成功。
+    /// 若 ApplyAsync 退化成「任何 apply 都拆掉重建所有设备」，它们照样全绿，而现场每次改配置都会
+    /// 抖动整串设备。最强证据是 actor 实例身份：未改动那台的 `Find` 必须返回**同一个对象**（它真
+    /// 没被拆过）；改动那台必须换成新实例（旧的被 Dispose、新的被 CreateActor）。
+    /// </summary>
+    private static async Task HotUpdateOnlyRestartsAffectedDevices(TestContext t)
+    {
+        var driver = new OverlapDriver();
+
+        var registry = new DriverRegistry();
+        registry.Register(driver);
+
+        await using var engine = new Scheduler(
+            registry, new PointCache(), NullLoggerFactory.Instance,
+            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+
+        engine.Start(TwoDeviceConfig(concurrency: 1));
+
+        var d1Before = engine.Find("d1");
+        var d2Before = engine.Find("d2");
+        t.Ok(d1Before is not null && d2Before is not null, "both devices are running before the update");
+
+        // 只把 d1 的周期从 50ms 改成 250ms（设备周期 + 点位周期都改），d2 一个字段都不动。
+        var after = new ConfigDocument
+        {
+            SchemaVersion = 1,
+            Site = "lifecycle-site",
+            Channels = { new Channel { Id = "ch", Protocol = "overlap", Transport = "none", MaxConcurrency = 1 } },
+            Devices =
+            {
+                TwoDevice("d1", TimeSpan.FromMilliseconds(250)),
+                TwoDevice("d2"),
+            },
+        };
+
+        var applied = await engine.ApplyAsync(after);
+
+        // Restarted/Unchanged 精确点名：只改的一台重启，另一台原地不动。
+        t.Equal(1, applied.Restarted.Count, "exactly one device is restarted");
+        t.Equal("d1", applied.Restarted[0], "only the edited device is restarted");
+        t.Equal(1, applied.Unchanged.Count, "exactly one device is left unchanged");
+        t.Equal("d2", applied.Unchanged[0], "the untouched device is d2");
+        t.Equal(0, applied.Added.Count, "nothing is added");
+        t.Equal(0, applied.Removed.Count, "nothing is removed");
+
+        // 最强证据：未改动那台的 actor 实例必须**原样还在**（同一对象），改动那台必须换新实例。
+        var d1After = engine.Find("d1");
+        var d2After = engine.Find("d2");
+        t.Ok(d1After is not null && d2After is not null, "both devices still have an actor after the update");
+
+        t.Ok(!ReferenceEquals(d1After, d1Before), "the edited device's actor is recreated (it was restarted)");
+        t.Ok(ReferenceEquals(d2After, d2Before),
+            "the untouched device keeps the SAME actor instance (it was not restarted)");
+    }
+
+    /// <summary>
     /// 应用一份配置，等旧闸门下的在飞读走完，再从零计量稳态并发峰值。
     /// </summary>
     private static async Task<int> PeakAfterApply(
@@ -656,22 +719,26 @@ internal static class LifecycleTests
         },
     };
 
-    private static Device TwoDevice(string id) => new()
+    private static Device TwoDevice(string id, TimeSpan? interval = null)
     {
-        Id = id,
-        ChannelId = "ch",
-        Interval = TimeSpan.FromMilliseconds(50),
-        Points = new List<Point>
+        var period = interval ?? TimeSpan.FromMilliseconds(50);
+        return new()
         {
-            new()
+            Id = id,
+            ChannelId = "ch",
+            Interval = period,
+            Points = new List<Point>
             {
-                Id = "p1",
-                Address = Address.Register("holding", 0),
-                DataType = DataType.UInt16,
-                Interval = TimeSpan.FromMilliseconds(50),
+                new()
+                {
+                    Id = "p1",
+                    Address = Address.Register("holding", 0),
+                    DataType = DataType.UInt16,
+                    Interval = period,
+                },
             },
-        },
-    };
+        };
+    }
 
     private static async Task WaitFor(TestContext t, Func<bool> condition, string what)
     {

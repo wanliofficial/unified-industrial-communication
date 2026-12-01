@@ -12,9 +12,22 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**471 条**（带 `--opcua` 全量；本轮**无新增用例**、**加固一条软断言**：`sdk/register_rejects_duplicate_id` 此前只断言「`Get` 不抛」，没证明「不覆盖先注册的驱动」。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮加固「重复注册不覆盖」：FR-SDK-03 与 testing.md 的 sdk 组
-都声称「重复 `meta.id` 拒绝**且不覆盖先注册的驱动**」，但 `RegisterRejectsDuplicateId` 原来只做了
+当前测试基线：**472 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住「热更新只重启受影响设备」此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补「只重启受影响设备」：FR-CFG-12 的标题就是「只重启受影响设备」，
+但 `ApplyResult.Restarted`/`Unchanged` 与 `/api/v1/config/apply` 的 `restartedDevices` 从未被断言——既有
+lifecycle 用例只查 `Removed`（下线）、设备数、配置应用成功，若 `ApplyAsync` 退化成「任何 apply 都拆掉重建
+所有设备」它们照样全绿，而现场每次改配置都会抖动整串设备。FR-CFG-12 原文还错称
+`contract/template_instantiates_and_applies_devices` 断言了 `restartedDevices`（实际那个用例从没看过它），
+本轮一并纠正。新开 `lifecycle/hot_update_only_restarts_affected_devices`：两台设备只把 d1 周期从 50ms 改到
+250ms（设备周期 + 点位周期都改），apply 后断言 `Restarted` 只含 d1、`Unchanged` 只含 d2、`Added`/`Removed`
+为空；再用 actor 实例身份作最强证据——未改动的 d2 `Find` 必须返回**同一对象**（真没被拆过），改动的 d1 换成
+新实例。非空验证：把 `Scheduler.ApplyAsync` 里的 `if (!changed && !channelChanged)` 改成 `if (false && ...)`
+（模拟「任何 apply 都重启所有设备」）→ FAIL `exactly one device is restarted: expected <1>, got <2>`；
+恢复后 6 ms PASS（9 条 lifecycle 连续通过，12.3 s）。文档同步：`testing.md` lifecycle 组 8→9 并追加该条；
+FR-CFG-12 纠正错误声称 + 补新用例。
+
+上一轮（471 条、无新增用例、加固 `sdk/register_rejects_duplicate_id` 一条软断言）补。FR-SDK-03 与 testing.md
+的 sdk 组都声称「重复 `meta.id` 拒绝**且不覆盖先注册的驱动**」，但 `RegisterRejectsDuplicateId` 原来只做了
 `registry.Get("dup"); t.Ok(true, "Get 取回的是第一个驱动，没有抛出")`——`Get` 找不到 id 才抛
 `KeyNotFoundException`，「不抛」只证明 id 还在表里，没证明表里是第一个实例。若 `Register` 改成
 「先写表再抛」留下半残状态、或 `Get` 返回后注册的对象，这条 `t.Ok(true)` 照样过，「不覆盖」实际
@@ -537,7 +550,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-09 | 配置差异对比 | 已实现 | `config/diff_finds_changed_added_removed`、`config/diff_text_is_human_readable`；字段级路径（点号连字段、数组用 `[i]`，如 `channels[0].name`、`devices[1]`；**不是** RFC 6901 JSON Pointer，`Diff` 直接产出这种可读路径）；凭据字段的前后值在 REST 响应里脱敏（`contract/config_is_redacted`） |
 | FR-CFG-10 | 一键回滚（回滚也产生新版本） | 已实现 | 需求要的是「历史只增不改，回滚不是把指针往回拨」；实现上 `Rollback` 走 `Commit`，而版本 id 是内容寻址的——回滚到某个旧内容时该版本文件已存在，**不会**多出一个重复版本文件，改动的是 `current` 指针。`config/rollback_adds_a_version` 断言的正是这个精确语义：`Rollback(firstId)` 返回 `firstId`、版本数仍为 2、被越过的那份仍在盘上、`current` 指回原版本。回滚作为**一次独立操作**留痕在审计里（`config.rollback`，带 `requested`/`durationMs`/`restartedDevices`）。这三个 detail 字段此前的空白由 `contract/rollback_audit_carries_requested_duration_restarted` 钉住：改一处设备名 apply 成 v2 后回滚到 v1，查 `GET /api/v1/audit?action=config.rollback` 断言 `detail.requested` 正是回滚到的版本 id、`detail.durationMs` 是非负整数、`detail.restartedDevices` 是数组（只含被重启的设备 id）。非空验证：把 `requested` 写死成常量 → FAIL `the audit names the version the rollback requested`；把 `restartedDevices` 从 detail 去掉 → FAIL（字段缺失）；把 `durationMs` 写成 `-1` → FAIL `the recorded duration is non-negative, got -1`。所以「产生新版本」在内容寻址模型下应读作「产生一次可追溯的新提交」，而不是磁盘上多一份同内容文件 |
 | FR-CFG-11 | 配置原子写（临时文件 + fsync + rename） | 已实现 | 原子写机制本身由 `config/atomic_write_never_leaves_a_half_written_state` 钉住：连写 20 份后目录里不残留 `.tmp`、指针切过去的那份版本文件是完整可解析 JSON、`current` 指向最新提交（`reload_after_restart` 只证「重启捡得到」，证不了「不残留临时文件 + 指针指向的文件完整」） |
-| FR-CFG-12 | 热更新：只重启受影响设备 | 已实现 | `contract/template_instantiates_and_applies_devices`（apply 后返回 `restartedDevices`）；diff 按设备/点位粒度。下线设备的观测状态一并清理（否则删了又加回来不重推 `$state`、且吞掉第一轮停滞告警）：`lifecycle/removed_device_is_forgotten`、`lifecycle/readded_device_republishes_its_state`；读挂死时下线不被阻塞，否则配置应用与关机一起挂住：`lifecycle/hung_read_does_not_block_shutdown`。apply 是原子的：动 actor 之前先做 `Preflight`（设备 → 通道 → 驱动全量解析），驱动没注册整份拒绝（422 + `channels[x].protocol`），不会留下「旧设备已拆、新设备建不出、配置没换」的半应用状态：`lifecycle/failed_apply_leaves_running_devices_alone`、`contract/apply_refuses_unregistered_driver`。版本写不下盘（磁盘满/只读挂载）时把设备退回上一份配置再报错，「apply 失败 = 什么都没变」：`lifecycle/unpersisted_apply_rolls_the_devices_back`；北向 sink 的装配（MQTT 自签 CA）也前移到无副作用阶段，不会先断旧连接、提交版本再报 422：`lifecycle/bad_mqtt_ca_fails_before_anything_changes` |
+| FR-CFG-12 | 热更新：只重启受影响设备 | 已实现 | 「**只**重启受影响设备」由 `lifecycle/hot_update_only_restarts_affected_devices` 钉住：两台设备只改其中一台的周期，`ApplyResult.Restarted` 只含被改的那台、`Unchanged` 只含另一台，并用 actor 实例身份作最强证据——未改动那台的 `Find` 返回同一对象（真没被拆过），改动那台换成新实例。此前 `Restarted`/`Unchanged` 与 apply 响应里的 `restartedDevices` 从未被断言（既有用例只查 `Removed`/设备数/配置应用成功），若 `ApplyAsync` 退化成「任何 apply 都拆掉重建所有设备」它们照样全绿。diff 按设备/点位粒度（`SameDevice` 走 JSON 全量比较、`ChannelChangedForDevice` 单独判通道）。下线设备的观测状态一并清理（否则删了又加回来不重推 `$state`、且吞掉第一轮停滞告警）：`lifecycle/removed_device_is_forgotten`、`lifecycle/readded_device_republishes_its_state`；读挂死时下线不被阻塞，否则配置应用与关机一起挂住：`lifecycle/hung_read_does_not_block_shutdown`。apply 是原子的：动 actor 之前先做 `Preflight`（设备 → 通道 → 驱动全量解析），驱动没注册整份拒绝（422 + `channels[x].protocol`），不会留下「旧设备已拆、新设备建不出、配置没换」的半应用状态：`lifecycle/failed_apply_leaves_running_devices_alone`、`contract/apply_refuses_unregistered_driver`。版本写不下盘（磁盘满/只读挂载）时把设备退回上一份配置再报错，「apply 失败 = 什么都没变」：`lifecycle/unpersisted_apply_rolls_the_devices_back`；北向 sink 的装配（MQTT 自签 CA）也前移到无副作用阶段，不会先断旧连接、提交版本再报 422：`lifecycle/bad_mqtt_ca_fails_before_anything_changes` |
 | FR-CFG-13 | 配置导入/导出（跨版本迁移） | 已实现 | `config/migration_is_explicit_and_versioned`、`config/migrates_v0_legacy_shapes`、`config/repository_examples_validate`（仓库 `examples/` 三个示例都能直接 `check` 通过）、`contract/config_export_import_round_trip`、`contract/config_import_migrates_legacy_shape`、`config/redacted_secrets_are_restored`、`contract/apply_keeps_redacted_secrets`（默认导出的 `***` 在 apply/import 时按同路径还原）。迁移覆盖 `server.*`、`storage.dir`、`concurrency`、`devices[].channel`、transport 对象、数字 stopBits；时长接受 Go 复合写法。v0 旧字段写成非字符串（`server.listen` 为数字、`token`/`transport.kind` 为对象/布尔）时迁移链归 `ConfigException` 而不是抛裸 `InvalidOperationException` 冒成 500——客户端配置错误不能误报成网关故障：`config/migration_rejects_non_string_legacy_fields`（单元层钉异常类型）、`contract/malformed_legacy_field_is_not_a_server_fault`（HTTP 层钉 validate 200/`valid:false`、apply 422） |
 
 ## 3. 调度与运行时（FR-RUN）
