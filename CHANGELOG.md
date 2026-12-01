@@ -33,6 +33,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   恢复后 streak/指标/问题自动清零。审计是进程内库而非独立受保护进程，防 `kill -9`/改目录权限的
   「进程级保护」如实仍归 OS/部署域（`TestAuditWriteFailureEscalatesToHealth`，3 变异体：不升级、
   不恢复清零、阈值 off-by-one，均先编译通过再变红、还原复绿）。
+- 进程外驱动的日志与埋点跨进程回传（收口 G7 里「`Log/Metrics` 不跨进程」的缺口）：
+  此前 guest 侧交给驱动的 `driver.OpenConfig` 只有 Channel/Device，`Log` 为 nil、
+  `Metrics` 为 nil。内置驱动里有多处**直接** `cfg.Log.Warn(...)` / `cfg.Metrics.Observe(...)`
+  而不判空（iec104/iec101/knx/secs/iec61850/dnp3/mtconnect），这类驱动一旦配成
+  `ext` 通道，第一次打日志就是子进程 panic——表现为「这台设备莫名反复崩溃」。
+  现在 guest 侧给驱动非 nil 的 `cfg.Log`（`slog.Handler` 写入有界缓冲，基础属性
+  device/channel/protocol/origin 由 OpenArgs 派生）与 `cfg.Metrics`（counter 在
+  guest 侧按 name+labels 聚合、observe 逐条保留），两者随每次 RPC 应答搭车回传
+  （`wire.Telemetry`，`Host.call` 单点重放），宿主重放进自己的 `slog.Logger` 与
+  注入的 `driver.Metrics`——进程外与进程内驱动在运维视图里没有区别。三条纪律：
+  重放保留 guest 的**原始时刻**（不按收到时刻改写，等保 1.3 d「时间准确性」）、
+  重放前先问宿主 `Enabled`（子进程日志不绕过日志级别）、缓冲溢出丢新并计数且
+  宿主打 `driverproc_telemetry_dropped` 告警（各 256 条有界，绝不无限增长或撑爆
+  应答）。如实保留的边界：子进程崩溃时最后一批未 drain 的记录会丢（排障日志不是
+  审计）；`Lookup` 仍不跨进程（计算点驱动属同进程特例）。测试：
+  `telemetry_test.go`（非 nil 契约、有界丢弃计数与 drain 复位、counter 聚合 vs
+  observe 逐条、group 扁平化与级别名、重放保留时刻、尊重宿主级别过滤、无埋点
+  落地时日志仍落地、丢弃告警）+ `telemetry_e2e_test.go`（真实编译并拉起
+  `testdata/logguest` 子进程，断言日志与埋点经 UDS+gob 回到主进程、counter 聚合
+  为 2）。6 个变异体（nil Log、nil Metrics、跳过级别过滤、改写时刻、Read 不搭车
+  回传、去掉重放钩子）均先编译通过再变红、还原复绿。
 - 进程外驱动（G7「扩展契约：语义化版本与能力声明」）：驱动可跑在独立子进程里，经 Unix
   域套接字上的标准库 `net/rpc` 与主进程通信（`internal/driverproc`）。`Channel.Ext`
   声明启动命令，主进程托管子进程（握手双向版本/驱动 ID 校验、经 JSON 回传能力元数据、

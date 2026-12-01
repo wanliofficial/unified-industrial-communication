@@ -88,6 +88,9 @@ type Host struct {
 	// network 是解析后的实际传输网络；token 是 TCP 回退路径的连接级共享令牌（hex）。
 	network string
 	token   string
+	// metrics 是子进程埋点的落地目标（由 Adapter.Open 注入的 driver.Metrics）。
+	// 为零时埋点丢弃、日志仍落地。
+	metrics driver.Metrics
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -371,10 +374,19 @@ func (h *Host) call(ctx context.Context, method string, args any, reply any) err
 	call := client.Go(method, args, reply, make(chan *rpc.Call, 1))
 	select {
 	case <-call.Done:
-		if call.Error != nil && isShutdownErr(call.Error) {
-			h.requestRestart()
+		if call.Error != nil {
+			if isShutdownErr(call.Error) {
+				h.requestRestart()
+			}
+			return call.Error
 		}
-		return call.Error
+		// 一次调用成功，说明应答已完整解码：重放随应答搭车的日志与埋点。
+		// 收敛在这里而不是各 Adapter 方法里，是为了让「新增一个 RPC 方法」不必
+		// 记得再调一次——漏一处就是一批日志静默消失。
+		if c, ok := reply.(telemetryCarrier); ok {
+			h.replayTelemetry(*c.telemetry())
+		}
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}

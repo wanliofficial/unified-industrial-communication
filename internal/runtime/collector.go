@@ -68,7 +68,12 @@ func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driv
 			return nil, httpapi.Errf(500, "runtime.ext_unavailable", "channel %q: driver process manager not initialized", ch.ID)
 		}
 		opt := extDriverOptions(ch)
-		opt.Log = rt.log.With("device", dev.ID, "channel", ch.ID, "protocol", ch.Protocol, "ext", true)
+		// 宿主日志只带「通道/协议」级属性，绝不带设备级：一个子进程按
+		// (protocol, command) 复用给多个设备，若把首个设备的 ID 固化成宿主的
+		// logger 属性，其余设备回传的日志就会被贴上错的 device 标签。设备归属
+		// 由 guest 侧在 Open 时按 args.Device.ID 打在自己的记录里（见
+		// driverproc.driverLogger），这里只负责「这是哪个 ext 通道」。
+		opt.Log = rt.log.With("channel", ch.ID, "protocol", ch.Protocol, "ext", true)
 		ad, err := rt.ext.Driver(ch.Protocol, opt)
 		if err != nil {
 			return nil, httpapi.Errf(422, "config.ext_driver",

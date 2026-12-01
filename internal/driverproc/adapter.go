@@ -39,6 +39,10 @@ func (a *Adapter) Meta() driver.Meta { return a.meta }
 
 // Open 在子进程里打开一条设备连接，返回包装后的 driver.Conn。
 func (a *Adapter) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, error) {
+	// 先把埋点落地目标交给宿主：子进程里的 driver.Metrics 写入有界缓冲，随应答
+	// 回传后由宿主重放进这里注入的注册表。放在 ensureUp 之前，这样连「拉起子进程」
+	// 那条 Open 应答里带的日志/埋点也不会丢。
+	a.host.setMetrics(cfg.Metrics)
 	if err := a.host.ensureUp(); err != nil {
 		return nil, linkError(err)
 	}

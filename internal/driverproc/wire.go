@@ -42,18 +42,81 @@ type MetaResult struct {
 }
 
 // OpenArgs 是 host 调 guest 的 Open 入参。driver.OpenConfig 里的 Log/Metrics/Lookup
-// 是进程内回调，无法（也不应）跨进程传递：Log 在 guest 侧用 slog.Default()，
-// Metrics/Lookup 留 nil（计算点驱动是唯一的 Lookup 消费者，属同进程特例，不走子进程）。
+// 是进程内回调，无法（也不应）跨进程传递：Lookup 留 nil（计算点驱动是唯一的
+// Lookup 消费者，属同进程特例，不走子进程）；**Log 与 Metrics 由 guest 侧用「缓冲 +
+// 搭车回传」实现**（见 Telemetry），绝不把 nil 交给第三方驱动——内置驱动里
+// 有多处直接 `cfg.Log.Warn(...)` 而不判空，nil 会在子进程里变成 panic。
 type OpenArgs struct {
 	Channel model.Channel
 	Device  model.Device
 }
 
+// WireAttr 是一条日志属性（键 → 字符串）。跨进程只承诺「可读」，不承诺类型保真：
+// slog 的任意值在 guest 侧就被展平成字符串（结构体/切片/地图用 fmt 呈现），
+// 回传到 host 时以 slog.String 重新组装。类型保真需要逐类型注册 gob，收益远小于
+// 代价，且日志本就是给人看的事实而不是给程序算的输入。
+type WireAttr struct {
+	Key string
+	Val string
+}
+
+// WireLogRecord 是 guest 侧一条结构化日志。
+type WireLogRecord struct {
+	// Time 是 UnixNano。保留 guest 侧原始时刻而不是 host 收到时刻：日志的价值
+	// 一半在「什么时候发生」，回传延迟不该改写它（等保 1.3 d「时间准确性」）。
+	Time  int64
+	Level string // debug|info|warn|error
+	Msg   string
+	Attrs []WireAttr
+}
+
+// WireMetric 是 guest 侧一次埋点。
+//
+// Counter 的累加在 guest 侧完成：driver.Metrics.Counter 返回的是闭包，闭包无法
+// 跨进程，所以 guest 用同签名的本地实现把 delta 累加进缓冲，drain 时只传「本批次
+// 累计增量」；Observe 每次观测各占一条（直方图/分位数需要样本本身，不能求和）。
+type WireMetric struct {
+	Kind   string // counter|observe
+	Name   string
+	Labels map[string]string
+	Value  float64
+}
+
+// Telemetry 是每次 RPC 应答顺带回传的日志与埋点批次（piggyback drain）。
+//
+// 为什么搭车而不是单开一条日志 RPC：guest 没有监听端口（host 才是客户端），单开
+// 需要反向连接或轮询；搭车则让「这条日志」紧挨着「它所属的那次 Open/Read/Write」
+// 到达宿主，零额外往返、零额外协程。代价是子进程崩溃时最后一批尚未 drain 的日志
+// 会丢——这是如实的边界：需要不丢的审计走 audit（本地落盘），这里服务的是驱动
+// 排障日志与埋点。
+//
+// 有界：guest 侧缓冲满了就丢弃并计数（LogsDropped/MetricsDropped），宿主收到后
+// 打一条告警，绝不因为「驱动日志太多」把子进程内存吃光或让 RPC 应答无限膨胀。
+type Telemetry struct {
+	Logs           []WireLogRecord
+	Metrics        []WireMetric
+	LogsDropped    uint64
+	MetricsDropped uint64
+}
+
+// telemetryCarrier 让 host 的 call() 在一个收敛点取回所有应答里的遥测批次，
+// 不必在 Adapter 的每个 RPC 方法里各调一次（漏一处就静默丢一批日志）。
+type telemetryCarrier interface {
+	telemetry() *Telemetry
+}
+
+func (r *OpenResult) telemetry() *Telemetry  { return &r.Telemetry }
+func (r *ReadResult) telemetry() *Telemetry  { return &r.Telemetry }
+func (r *WriteResult) telemetry() *Telemetry { return &r.Telemetry }
+func (r *ProbeResult) telemetry() *Telemetry { return &r.Telemetry }
+func (r *CloseResult) telemetry() *Telemetry { return &r.Telemetry }
+
 // OpenResult 是 Open 的返回。ConnID 由 host 在后续 Read/Write/Close 里回传，
 // 用于一个子进程托管多条连接时的复用。
 type OpenResult struct {
-	ConnID string
-	Err    *WireError
+	ConnID    string
+	Err       *WireError
+	Telemetry Telemetry
 }
 
 // ReadSpan / WirePointRef 是 driver.ReadSpan 的可编码投影。
@@ -104,8 +167,9 @@ type ReadArgs struct {
 }
 
 type ReadResult struct {
-	Samples []WireRawSample
-	Err     *WireError
+	Samples   []WireRawSample
+	Err       *WireError
+	Telemetry Telemetry
 }
 
 type WriteArgs struct {
@@ -114,8 +178,9 @@ type WriteArgs struct {
 }
 
 type WriteResult struct {
-	Results []WireWriteResult
-	Err     *WireError
+	Results   []WireWriteResult
+	Err       *WireError
+	Telemetry Telemetry
 }
 
 type ProbeArgs struct {
@@ -123,7 +188,8 @@ type ProbeArgs struct {
 }
 
 type ProbeResult struct {
-	Err *WireError
+	Err       *WireError
+	Telemetry Telemetry
 }
 
 type CloseArgs struct {
@@ -131,7 +197,8 @@ type CloseArgs struct {
 }
 
 type CloseResult struct {
-	Err *WireError
+	Err       *WireError
+	Telemetry Telemetry
 }
 
 // WireError 是跨进程可编码的错误投影。

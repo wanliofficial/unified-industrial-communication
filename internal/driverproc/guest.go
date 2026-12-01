@@ -33,6 +33,9 @@ type Service struct {
 	metaJSON   string
 	// logLevel 控制 guest 日志详细度。
 	log *slog.Logger
+	// tel 是驱动日志与埋点的有界缓冲：驱动拿到的 Log/Metrics 写入这里，随每次
+	// RPC 应答搭车回传宿主（见 telemetry.go）。
+	tel *logBuf
 }
 
 // NewService 构造子进程侧服务。factory 通常来自 driver.Get(protocolID).Open。
@@ -40,7 +43,7 @@ func NewService(factory func(ctx context.Context, cfg driver.OpenConfig) (driver
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{conns: map[string]driver.Conn{}, factory: factory, log: log}
+	return &Service{conns: map[string]driver.Conn{}, factory: factory, log: log, tel: newLogBuf()}
 }
 
 // SetMeta 记录握手身份与可回传的驱动元数据（JSON）。元数据用于主进程做传输/
@@ -78,17 +81,24 @@ func (s *Service) Open(args OpenArgs, res *OpenResult) error {
 		*res = OpenResult{Err: &WireError{Kind: driver.ErrInternal, Msg: "no driver factory"}}
 		return nil
 	}
-	cfg := driver.OpenConfig{Channel: args.Channel, Device: args.Device}
+	cfg := driver.OpenConfig{
+		Channel: args.Channel,
+		Device:  args.Device,
+		// 第三方驱动不许拿到 nil：内置驱动有多处直接 cfg.Log.Warn / cfg.Metrics.Observe
+		// 而不判空，nil 会在子进程里变成 panic。两者都指向有界缓冲，随应答回传宿主。
+		Log:     s.driverLogger(args),
+		Metrics: bufMetrics{buf: s.tel},
+	}
 	conn, err := factory(context.Background(), cfg)
 	if err != nil {
-		*res = OpenResult{Err: wireErrorFromErr(err)}
+		*res = OpenResult{Err: wireErrorFromErr(err), Telemetry: s.tel.drain()}
 		return nil
 	}
 	connID := newConnID()
 	s.mu.Lock()
 	s.conns[connID] = conn
 	s.mu.Unlock()
-	*res = OpenResult{ConnID: connID}
+	*res = OpenResult{ConnID: connID, Telemetry: s.tel.drain()}
 	return nil
 }
 
@@ -96,15 +106,15 @@ func (s *Service) Open(args OpenArgs, res *OpenResult) error {
 func (s *Service) Read(args ReadArgs, res *ReadResult) error {
 	conn, ok := s.lookup(args.ConnID)
 	if !ok {
-		*res = ReadResult{Err: wireErrorFromErr(errConnGone)}
+		*res = ReadResult{Err: wireErrorFromErr(errConnGone), Telemetry: s.tel.drain()}
 		return nil
 	}
 	samples, err := conn.Read(context.Background(), fromWireSpans(args.Spans))
 	if err != nil {
-		*res = ReadResult{Samples: samplesToWire(samples), Err: wireErrorFromErr(err)}
+		*res = ReadResult{Samples: samplesToWire(samples), Err: wireErrorFromErr(err), Telemetry: s.tel.drain()}
 		return nil
 	}
-	*res = ReadResult{Samples: samplesToWire(samples)}
+	*res = ReadResult{Samples: samplesToWire(samples), Telemetry: s.tel.drain()}
 	return nil
 }
 
@@ -112,15 +122,15 @@ func (s *Service) Read(args ReadArgs, res *ReadResult) error {
 func (s *Service) Write(args WriteArgs, res *WriteResult) error {
 	conn, ok := s.lookup(args.ConnID)
 	if !ok {
-		*res = WriteResult{Err: wireErrorFromErr(errConnGone)}
+		*res = WriteResult{Err: wireErrorFromErr(errConnGone), Telemetry: s.tel.drain()}
 		return nil
 	}
 	results, err := conn.Write(context.Background(), fromWireWriteReqs(args.Reqs))
 	if err != nil {
-		*res = WriteResult{Results: resultsToWire(results), Err: wireErrorFromErr(err)}
+		*res = WriteResult{Results: resultsToWire(results), Err: wireErrorFromErr(err), Telemetry: s.tel.drain()}
 		return nil
 	}
-	*res = WriteResult{Results: resultsToWire(results)}
+	*res = WriteResult{Results: resultsToWire(results), Telemetry: s.tel.drain()}
 	return nil
 }
 
@@ -128,11 +138,11 @@ func (s *Service) Write(args WriteArgs, res *WriteResult) error {
 func (s *Service) Probe(args ProbeArgs, res *ProbeResult) error {
 	conn, ok := s.lookup(args.ConnID)
 	if !ok {
-		*res = ProbeResult{Err: wireErrorFromErr(errConnGone)}
+		*res = ProbeResult{Err: wireErrorFromErr(errConnGone), Telemetry: s.tel.drain()}
 		return nil
 	}
 	err := conn.Probe(context.Background())
-	*res = ProbeResult{Err: wireErrorFromErr(err)}
+	*res = ProbeResult{Err: wireErrorFromErr(err), Telemetry: s.tel.drain()}
 	return nil
 }
 
@@ -143,10 +153,10 @@ func (s *Service) Close(args CloseArgs, res *CloseResult) error {
 	delete(s.conns, args.ConnID)
 	s.mu.Unlock()
 	if conn == nil {
-		*res = CloseResult{}
+		*res = CloseResult{Telemetry: s.tel.drain()}
 		return nil
 	}
-	*res = CloseResult{Err: wireErrorFromErr(conn.Close())}
+	*res = CloseResult{Err: wireErrorFromErr(conn.Close()), Telemetry: s.tel.drain()}
 	return nil
 }
 
