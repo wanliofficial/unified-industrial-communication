@@ -104,7 +104,7 @@ func TestMaxBytesReaderSites(t *testing.T) {
 	}
 
 	// 锁定量：任何新增/删除都必须更新这里并复核并发前提。
-	const want = 3
+	const want = 5
 	if len(sites) != want {
 		t.Errorf("http.MaxBytesReader 使用点数 = %d, want %d——新增/删除使用点必须复核 ADR-0004 的并发前提，并同步更新本测试与 ADR §2.2 的清单", len(sites), want)
 	}

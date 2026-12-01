@@ -3,7 +3,7 @@
 - **状态**：已决定（Accepted）——**依赖安全部分由 [ADR-0005](0005-leader-election.md) 修订（Superseded in part）：零第三方依赖约束被推翻，改为「有限可枚举 + vendor + SBOM/CI 审计」。本文件其余结论（暂不升级工具链堵不可达 advisory、OSV 扫描方法）不受影响，继续有效。**
 - **决策日期**：静态安全收尾时
 - **决策者**：架构组
-- **影响范围**：`go.mod`（`go` directive 固定 1.26.10）、构建/CI 环境的 `GOSUMDB`、`internal/northbound/httpapi`（`MaxBytesReader` 两处使用点）
+- **影响范围**：`go.mod`（`go` directive 固定 1.26.10）、构建/CI 环境的 `GOSUMDB`、`internal/northbound/httpapi`（`MaxBytesReader` 五处使用点）
 - **相关文档**：`README.md` §开发（`go build && go vet && gofmt -l` + `go test -race -count=1 ./...`）、ADR-0001（语言选型：零第三方依赖、零 CGO）
 
 ---
@@ -38,24 +38,26 @@
 
 ### 2.2 可达性核实：本仓不可达
 
-`MaxBytesReader` 在本仓仅三处使用，都在 `internal/northbound/httpapi`（ADR 初稿为两处，后新增灰度策略处理一处；行号以当前源码为准，下文用 AST 测试锁定不再漂移）：
+`MaxBytesReader` 在本仓仅五处使用，都在 `internal/northbound/httpapi`（ADR 初稿为两处，后新增灰度策略处理一处，再新增认证管理端点 `authRevoke`/`authRevokeAll` 两处；行号以当前源码为准，下文用 AST 测试锁定不再漂移）：
 
 | 位置 | 函数 | 模式 |
 |---|---|---|
-| `httpapi.go:1158` | `Server.body` | `json.Decoder.Decode(dst)` **同步读完 body** 后才返回，调用方之后才写响应 |
-| `httpapi.go:1602` | `Server.readConfig` | `io.ReadAll(r.Body)` **同步读完** 后才返回 |
-| `httpapi.go:1683` | 灰度策略处理（staged policy） | `json.Decoder.Decode(&body)` **同步读完** 后才返回 |
+| `httpapi.go:886` | `Server.authRevoke` | `json.Decoder.Decode(&req)` **同步读完 body** 后才返回，之后才 `RevokeUser`/写响应 |
+| `httpapi.go:926` | `Server.authRevokeAll` | `json.Decoder.Decode(&req)` **同步读完 body** 后才返回（空 body 走 `io.EOF` 分支），之后才 `RevokeAll`/写响应 |
+| `httpapi.go:1444` | `Server.body` | `json.Decoder.Decode(dst)` **同步读完 body** 后才返回，调用方之后才写响应 |
+| `httpapi.go:1888` | `Server.readConfig` | `io.ReadAll(r.Body)` **同步读完** 后才返回 |
+| `httpapi.go:1969` | 灰度策略处理（staged policy） | `json.Decoder.Decode(&body)` **同步读完** 后才返回 |
 
 逐条核实竞态的前提在本仓**全部不成立**：
 
-1. **body 读与响应写不并发**：两处都是「先把 body 读到内存，再走业务、再写响应」的串行形态，`Decode`/`ReadAll` 返回之前没有任何响应头被写。
+1. **body 读与响应写不并发**：五处都是「先把 body 读到内存，再走业务、再写响应」的串行形态，`Decode`/`ReadAll` 返回之前没有任何响应头被写；即便 `MaxBytesReader` 因超限自行设置 `Connection: close`，那也是与随后的 `s.fail` 写头**先后发生**，不是并发。
 2. **`httpapi` 包零 goroutine**：`grep` 整个包没有一处 `go func` / `go <method>`，不存在「一个 goroutine 读 body、另一个写头」的并发结构。
 3. **dispatch wrapper 串行**：`Server.handle` 就是 `fn(w, r)` 出错再 `s.fail` 写 JSON，单请求内顺序执行，无并发。
 4. **SSE 流式端点不读 body**：`alarmsStream` / `stream` 只写事件流、从不碰 `r.Body`，不可能触发该竞态。
 
 **结论**：触发条件（body 读与响应头写并发）在本仓不存在，`GO-2026-6859` **当前不可达**。「当前不可达」不是零风险——它依赖「没有人往 `httpapi` 加并发读 body 的 handler」这条约定，见 §5.3 的触发器。
 
-**约定已由 AST 测试守护（§5.2 缺口已收口）**：`internal/northbound/httpapi/toolchain_guard_test.go` 用 `go/ast` 解析本包非测试源码，断言「包内零 goroutine」且「`MaxBytesReader` 使用点锁定在 3 处」。一旦有人引入 `go func` 或新增 `MaxBytesReader` 使用点，测试立即变红，强制在合入前重评工具链升级——把原先「靠 code review 维持」的口头约定变成 CI 可执行的硬约束。
+**约定已由 AST 测试守护（§5.2 缺口已收口）**：`internal/northbound/httpapi/toolchain_guard_test.go` 用 `go/ast` 解析本包非测试源码，断言「包内零 goroutine」且「`MaxBytesReader` 使用点锁定在 5 处」。一旦有人引入 `go func` 或新增 `MaxBytesReader` 使用点，测试立即变红，强制在合入前重评工具链升级——把原先「靠 code review 维持」的口头约定变成 CI 可执行的硬约束。
 
 ---
 
@@ -130,7 +132,7 @@ go: download go1.26.11: golang.org/toolchain@v0.0.1-go1.26.11.linux-amd64:
 | 断言 | 位置 / 命令 |
 |---|---|
 | 依赖面为零第三方依赖、无 `go.sum` / `vendor` / CGO | `go list -m all`（仅 uic）、`go.mod` 内容、源码 import 扫描 |
-| `MaxBytesReader` 仅三处且均同步读完再写响应 | `internal/northbound/httpapi/httpapi.go:1158` / `:1602` / `:1683`；由 `TestMaxBytesReaderSites` 锁定 |
+| `MaxBytesReader` 仅五处且均同步读完再写响应 | `internal/northbound/httpapi/httpapi.go:886` / `:926` / `:1444` / `:1888` / `:1969`；由 `TestMaxBytesReaderSites` 锁定 |
 | `httpapi` 包零 goroutine（无并发读 body 结构） | `TestNoGoroutinesInHTTPAPI`（AST 断言，进入前先编译通过）+ `grep "go func\|go <method>" internal/northbound/httpapi/`（空） |
 | 全仓工具链漏洞仅 `GO-2026-6859` 一条且不可达 | OSV 直查（Go 生态, 1.26.10）+ 上三行可达性核实 |
 | bump 到 1.26.11 在默认环境破坏构建 | `GOTOOLCHAIN=go1.26.11 go build ./...`（GOSUMDB=off → 校验失败） |

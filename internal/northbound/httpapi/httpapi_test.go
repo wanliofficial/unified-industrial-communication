@@ -2049,6 +2049,66 @@ func TestAuthRevoke(t *testing.T) {
 	}
 }
 
+// TestAuthRevokeAllRejectsMalformedBody 守护「读不懂 ≠ 没写」：旧实现用
+// `_ = Decode` 吞掉错误，一个截断的 `{"except":` 会被当成「无豁免」而吊销
+// 全部会话（含调用方自己）。畸形 body 必须 400，且会话不受影响。
+func TestAuthRevokeAllRejectsMalformedBody(t *testing.T) {
+	tokAdmin := "admin-revoke-malformed-123"
+	users := []auth.User{{Name: "admin", Role: rbac.RoleAdmin, Token: tokAdmin}}
+	st, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(t, Options{Auth: auth.NewReloadable(st)})
+
+	code, body := doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all", `{"except":`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("malformed body = %d %s, want 400", code, body)
+	}
+	if rec := doGet(t, s, tokAdmin, "192.0.2.1:1234"); rec.Code != http.StatusOK {
+		t.Fatalf("admin got revoked by a malformed body: %d", rec.Code)
+	}
+
+	// 空 body 仍然合法：等价于无豁免（这是文档化行为，不能因噎废食）。
+	code, body = doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all", "")
+	if code != http.StatusOK {
+		t.Fatalf("empty body = %d %s, want 200", code, body)
+	}
+}
+
+// TestAuthRevokeRejectsOversizedBody 守护认证管理端点的请求体上限：这些
+// 端点此前直接 json.Decode(r.Body) 而不加 MaxBytesReader，一个超大 body
+// 会无界读取。用小 MaxBodyBytes 放大到可观测。
+func TestAuthRevokeRejectsOversizedBody(t *testing.T) {
+	tokAdmin := "admin-oversize-123456"
+	tokAlice := "alice-oversize-123456"
+	users := []auth.User{
+		{Name: "admin", Role: rbac.RoleAdmin, Token: tokAdmin},
+		{Name: "alice", Role: rbac.RoleViewer, Token: tokAlice},
+	}
+	st, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(t, Options{Auth: auth.NewReloadable(st), MaxBodyBytes: 64})
+	big := strings.Repeat("a", 256)
+
+	code, body := doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke",
+		`{"user":"`+big+`"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("oversized revoke body = %d %s, want 400", code, body)
+	}
+	// revoke-all 的超大 body 同样被拒，且绝不能因为「读失败」而执行吊销全部。
+	code, body = doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all",
+		`{"except":"`+big+`"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("oversized revoke-all body = %d %s, want 400", code, body)
+	}
+	if rec := doGet(t, s, tokAlice, "192.0.2.1:1234"); rec.Code != http.StatusOK {
+		t.Fatalf("oversized revoke-all body revoked sessions: alice = %d", rec.Code)
+	}
+}
+
 // TestSecurityHeaders 守护 API 安全响应头：成功响应与认证失败响应都必须带，
 // 避免「只在成功路径设置」导致 401/404 成为绕过面。
 func TestSecurityHeaders(t *testing.T) {

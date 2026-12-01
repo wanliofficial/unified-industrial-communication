@@ -883,6 +883,7 @@ func (s *Server) authRevoke(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		User string `json:"user"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.opt.MaxBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return Errf(http.StatusBadRequest, "auth.bad_request", "invalid JSON body: %v", err)
 	}
@@ -919,7 +920,13 @@ func (s *Server) authRevokeAll(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Except string `json:"except"` // 要豁免的 Token 原文（明文），留空=全部吊销
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	// 空 body 合法（等价于 except 为空）；但畸形/超大 body 必须拒绝——旧实现
+	// 用 `_ = Decode` 吞掉错误，一个截断的 `{"except":` 会被当成「无豁免」，
+	// 把调用方自己也吊销下线。把「读不懂」当「没写」是危险的默认。
+	r.Body = http.MaxBytesReader(w, r.Body, s.opt.MaxBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		return Errf(http.StatusBadRequest, "auth.bad_request", "invalid JSON body: %v", err)
+	}
 	var except [32]byte
 	if req.Except != "" {
 		except = sha256.Sum256([]byte(req.Except))

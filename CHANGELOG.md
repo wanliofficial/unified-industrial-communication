@@ -286,6 +286,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   + 正对照 `TestWebhookClientDeliversWithoutRedirect`（不误杀正常上报）；2 个变异体
   （去掉策略、策略恒放行）均先编译通过再变红。
 
+- **认证管理端点补请求体边界与错误处理**：`POST /api/v1/auth/revoke` 与
+  `/api/v1/auth/revoke-all` 此前直接 `json.Decode(r.Body)` 而不加 `MaxBytesReader`
+  （超大 body 无界读取），且 `revoke-all` 用 `_ = Decode` 吞掉错误——一个截断的
+  `{"except":` 会被当成「无豁免」而吊销全部会话（含调用方自己）。现在两者都加
+  `MaxBytesReader`，畸形/超大 body 回 400、空 body 仍合法（等价于无豁免）。
+  测试 `TestAuthRevokeAllRejectsMalformedBody`、`TestAuthRevokeRejectsOversizedBody`；
+  3 个变异体（吞错误、两处去掉上限）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
