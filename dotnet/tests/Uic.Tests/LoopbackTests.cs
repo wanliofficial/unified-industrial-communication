@@ -31,6 +31,7 @@ internal static class LoopbackTests
         tests.Add(new TestCase("loopback/write_then_read_back", WriteThenReadBack));
         tests.Add(new TestCase("loopback/write_to_missing_register_is_rejected", WriteRejectsMissingRegister));
         tests.Add(new TestCase("loopback/silent_slave_times_out", SilentSlaveTimesOut));
+        tests.Add(new TestCase("loopback/write_to_silent_slave_times_out", WriteToSilentSlaveTimesOut));
         tests.Add(new TestCase("loopback/cancellation_returns_promptly", CancellationReturnsPromptly));
         tests.Add(new TestCase("loopback/close_is_idempotent", CloseIsIdempotent));
         tests.Add(new TestCase("loopback/planner_windows_round_trip", PlannerWindowsRoundTrip));
@@ -271,6 +272,78 @@ internal static class LoopbackTests
                 t.Equal(Quality.Timeout, samples[0].Quality, "a silent slave maps to timeout");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
+            }
+            finally
+            {
+                listener.Stop();
+                await Task.WhenAny(accept, Task.Delay(100));
+            }
+        });
+    }
+
+    /// <summary>
+    /// 向一个只 accept、永不回包的从站写入 → 逐条结果里 <c>ok=false</c>、<c>Quality.Timeout</c>，
+    /// 而不是把 <c>DriverException.Timeout</c> 抛到调用方。
+    ///
+    /// 写入有三态：成功（<c>ok</c>）、不可写（<c>disabled</c>）、超时（<c>timeout</c>）。
+    /// 前两态各有用例（<see cref="WriteThenReadBack"/>、<see cref="WriteRejectsMissingRegister"/>），
+    /// 但「写超时」此前零断言——<see cref="SilentSlaveTimesOut"/> 只测了读。写超时是最容易退化成
+    /// 「整批抛异常 / 整批 500」的路径：驱动若把传输层的 <c>DriverException.Timeout</c> 直接往上抛，
+    /// 调用方拿到的就是异常而不是一条带 <c>timeout</c> 质量的结果，前端无法逐点显示「这台从站慢了」，
+    /// 运维也无从区分「写命令没发出去」和「命令发了但对端没回」。
+    /// 用真实 TCP 沉默从站走完整分帧与超时路径，断言质量折成 <c>timeout</c> 且没有抛异常。
+    /// </summary>
+    private static Task WriteToSilentSlaveTimesOut(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+
+            var accept = Task.Run(async () =>
+            {
+                try
+                {
+                    var client = await listener.AcceptTcpClientAsync();
+                    await Task.Delay(TimeSpan.FromSeconds(10));
+                    client.Dispose();
+                }
+                catch
+                {
+                    // 测试结束时会打断。
+                }
+            });
+
+            try
+            {
+                var (channel, device) = Setup(((IPEndPoint)listener.LocalEndpoint).Port);
+                channel = new Channel
+                {
+                    Id = channel.Id,
+                    Protocol = channel.Protocol,
+                    Transport = channel.Transport,
+                    Host = channel.Host,
+                    Port = channel.Port,
+                    Timeout = TimeSpan.FromMilliseconds(300),
+                    ConnectTimeout = channel.ConnectTimeout,
+                    MaxConcurrency = 1,
+                };
+
+                await using var conn = Open(channel, device);
+
+                var clock = Stopwatch.StartNew();
+                var results = await conn.WriteAsync(new[]
+                {
+                    new WriteCommand(U16("setpoint", 0), DataValue.Number(DataType.UInt16, 7)),
+                }, t.Ct);
+                clock.Stop();
+
+                t.Equal(1, results.Count, "the point still gets a per-point result");
+                t.Ok(!results[0].Ok, "a write that never gets a response is not ok");
+                t.Equal(Quality.Timeout, results[0].Quality,
+                    "a silent slave during a write maps to the timeout quality, not an exception");
+                t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
+                    $"the write returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
             }
             finally
             {

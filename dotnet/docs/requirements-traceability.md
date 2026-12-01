@@ -12,8 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**472 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住「热更新只重启受影响设备」此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补「只重启受影响设备」：FR-CFG-12 的标题就是「只重启受影响设备」，
+当前测试基线：**473 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住写入三态里的 `timeout` 此前零断言**。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补写入三态：FR-COL-11 声称写入有 `ok`/`disabled`/`timeout`
+三态，并把它归到 `contract/write_returns_per_point_results`——但那个用例只断言「有一条结果、带 ok/quality
+字段、未知设备 404」，三态一个都没碰（又一次「点名用例 ≠ 真断言」）。核对后：`ok` 由它本身钉住，
+`disabled` 实际由 `contract/point_write_to_readonly_is_rejected` 钉住，而 `timeout` 此前**零断言**——
+既没有 API 用例也没有驱动级用例（`loopback/silent_slave_times_out` 只测了读）。若驱动把传输层的
+`DriverException.Timeout` 直接抛给调用方，REST 拿到的是异常而不是带 `timeout` 质量的逐条结果，前端
+无法逐点显示「这台从站慢了」。新开 `loopback/write_to_silent_slave_times_out`：向只 accept、永不回包的
+从站写入 → 断言逐条 `ok=false`、`Quality.Timeout`，且返回耗时接近配置超时而不是抛异常。非空验证：把
+Modbus 驱动 `catch (DriverException)` 里的 `QualityMap.From(ex.Kind)` 改成 `Quality.Bad`（模拟「超时被
+折成坏值、丢掉可重试语义」）→ FAIL `expected <Timeout>, got <Bad>`；恢复后 2.6 s PASS。文档同步：
+`testing.md` loopback 组 16→17 并追加该条；FR-COL-11 纠正错误归属，把三态各自点名到真正断言它的用例。
+
+上一轮（472 条、新增 1 条、钉住「热更新只重启受影响设备」此前零断言）补。FR-CFG-12 的标题就是「只重启受影响设备」，
 但 `ApplyResult.Restarted`/`Unchanged` 与 `/api/v1/config/apply` 的 `restartedDevices` 从未被断言——既有
 lifecycle 用例只查 `Removed`（下线）、设备数、配置应用成功，若 `ApplyAsync` 退化成「任何 apply 都拆掉重建
 所有设备」它们照样全绿，而现场每次改配置都会抖动整串设备。FR-CFG-12 原文还错称
@@ -532,7 +544,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-COL-08 | 驱动能力四态声明 | 已实现 | `GET /api/v1/drivers` 暴露 `Capabilities`（八项能力，每项 `supported`/`unsupported`/`runtimeDependent`/`experimental` 四态）。API 侧逐项有断言：`contract/drivers_expose_capability_states` 锁住四态线上名字，并经 API 投影逐项断言 modbus-tcp、virtual、mqtt 三个驱动的读写/批量/位访问/订阅/浏览/发现取值、`roles`、`addressKinds`、`configFields`/`pointFields`（modbus-rtu/ascii 与 modbus-tcp 同源，另单独钉住其 `name`、`transports=serial`、`roles` 与「串口+波特率」`configFields`、且确认无 `transport.host` 字段）；BACnet 由 `bacnet/metadata_declares_object_addressing`、S7 与 OPC UA 客户端各自由 `s7/metadata_declares_capabilities`、`opcua/metadata_declares_capabilities` 逐字段钉住——八个内置驱动的能力声明现在都有用例守着（后三条是纯函数，不进 contract host 的 5 驱动注册表）。控制台「驱动」页渲染八项四态徽标、设备页显示「读/写/订阅/浏览」四项——**这部分 UI 渲染无自动化断言**（`scripts/wasm-smoke.cjs` 只覆盖登录、强制改密、首屏数据与新建设备，不校验驱动页徽标） |
 | FR-COL-09 | 批量读规划（合并 / 非法跨越拒绝） | 已实现 | 规划器八条用例逐条点名：相邻合并且允许跨空洞时也合并（`planner/merges_adjacent_registers`、`planner/merges_across_a_gap_when_allowed`）、默认不跨空洞（`planner/does_not_merge_across_a_gap`）、按寄存器与位上限切分（`planner/splits_at_register_limit`、`planner/splits_at_bit_limit`）、按区域分离（`planner/separates_areas`）、非寄存器寻址不参与合并（`planner/keeps_non_register_addresses_separate`）、每点恰好覆盖一次（`planner/covers_every_point_exactly_once`） |
 | FR-COL-10 | 每点位独立采集周期 | 已实现 | `Point.interval` 覆盖设备周期（空/0 表示继承，非 0 时 100ms..24h）；`DeviceActor` 按有效周期分桶，每轮只读到期的桶并合并成一次串行读取，快慢变量互不拖累。证据 `engine/point_interval_overrides_device_period`（1s 设备 + 100ms 点位）、`engine/point_interval_failure_is_scoped_to_due_bucket`、`csv/imports_point_interval`、`schedule/phase_follows_fastest_point`、`contract/points_expose_effective_interval`；看门狗阈值取设备内最慢周期，启动相位取最快周期，点位 DTO 暴露 `interval` 与 `effectiveInterval` |
-| FR-COL-11 | 写入（单点/多点），写后校验与超时 | 已实现 | 单点/多点、逐点裁决、超时三态（`ok`/`disabled`/`timeout`）已实现：`contract/write_returns_per_point_results`。`confirm: true` 在同一个通道租约内立即回读并比较，结果带 `verified`；不一致返回 `ok=false` + `uncertain` + `verify.mismatch`：`engine/write_confirmation_reads_back`、`engine/write_confirmation_detects_mismatch`、`engine/write_without_confirmation_skips_readback`。回读这一步本身抛异常时**绝不谎报成「写入失败」**——写已下发、回读读不出只能是「不确定」，质量折成回读异常的 comm_error、错误打 `verify.readback_failed` 前缀（区别于 `verify.mismatch`/`verify.quality`），现场据此查回读链路而非写命令：`engine/write_readback_failure_is_not_a_write_failure`。回读读回来了但**质量坏**（值对、质量不是 Good）只能算没确认、质量原样透出、**不得误报成**值不一致（两者排查方向相反），错误打 `verify.quality`：`engine/write_readback_bad_quality_is_unconfirmed`；回读**一个值都没返回**时质量固定 `Uncertain`、错误打 `verify.no_value`（连值都没有、谈不上比对）：`engine/write_readback_no_value_is_unconfirmed`——至此 `VerifyWriteAsync` 五个回读裁决分支全部有用例点名。数组点位的元素个数在**建链前**校验，不符直接拒绝而不是交给驱动：`engine/array_write_shape_is_validated_before_the_device`。值越界（如 70000 写 uint16）与超长文本直接逐点拒绝，不静默取模/截断：`codec/encode_rejects_out_of_range`、`codec/encode_rejects_overlong_text` |
+| FR-COL-11 | 写入（单点/多点），写后校验与超时 | 已实现 | 单点/多点、逐点裁决已实现；写入结果有三态（`ok`/`disabled`/`timeout`），三态各自点名到**真正断言它**的用例（此前 FR 错称三态都由 `contract/write_returns_per_point_results` 钉住——那个用例只断言「有一条结果、带 ok/quality 字段、未知设备 404」，三态一个都没碰）：`ok` 由 `contract/write_returns_per_point_results`（成功写入后 `ok` 字段存在、`appliedAt` 带 Z）；`disabled` 由 `contract/point_write_to_readonly_is_rejected`（向 `writable=false` 的点位写入 → 逐条 `ok=false` / `quality="disabled"` / `error="point.not_writable"`，HTTP 仍 200）；`timeout` 由 `loopback/write_to_silent_slave_times_out`（向只 accept、永不回包的从站写入 → 逐条 `ok=false` / `Quality.Timeout`，而不是把传输层 `DriverException.Timeout` 抛给调用方）。`confirm: true` 在同一个通道租约内立即回读并比较，结果带 `verified`；不一致返回 `ok=false` + `uncertain` + `verify.mismatch`：`engine/write_confirmation_reads_back`、`engine/write_confirmation_detects_mismatch`、`engine/write_without_confirmation_skips_readback`。回读这一步本身抛异常时**绝不谎报成「写入失败」**——写已下发、回读读不出只能是「不确定」，质量折成回读异常的 comm_error、错误打 `verify.readback_failed` 前缀（区别于 `verify.mismatch`/`verify.quality`），现场据此查回读链路而非写命令：`engine/write_readback_failure_is_not_a_write_failure`。回读读回来了但**质量坏**（值对、质量不是 Good）只能算没确认、质量原样透出、**不得误报成**值不一致（两者排查方向相反），错误打 `verify.quality`：`engine/write_readback_bad_quality_is_unconfirmed`；回读**一个值都没返回**时质量固定 `Uncertain`、错误打 `verify.no_value`（连值都没有、谈不上比对）：`engine/write_readback_no_value_is_unconfirmed`——至此 `VerifyWriteAsync` 五个回读裁决分支全部有用例点名。数组点位的元素个数在**建链前**校验，不符直接拒绝而不是交给驱动：`engine/array_write_shape_is_validated_before_the_device`。值越界（如 70000 写 uint16）与超长文本直接逐点拒绝，不静默取模/截断：`codec/encode_rejects_out_of_range`、`codec/encode_rejects_overlong_text` |
 | FR-COL-12 | 订阅型协议（COV/事件/通知） | 刻意没做（C） | 路线图 Wave 2。`Capabilities.Subscribe` 是四态声明，OPC UA 客户端已声明 `supported` 并通过 `ISubscriptionConn` 提供真实的 MonitoredItem 订阅（`opcua/client_read_write_subscribe`），但**采集主路径仍是按周期轮询**，与 Modbus/S7 一致：把订阅接到调度器需要另一套「推送驱动的重试/熔断/死区」语义，不在本版范围内。BACnet 的 COV 同样没做：`Capabilities.Subscribe` 声明为 `unsupported`，驱动不会假装订阅成功 |
 
 ## 2. 数据模型与配置（FR-CFG）
