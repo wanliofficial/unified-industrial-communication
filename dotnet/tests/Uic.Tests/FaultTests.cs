@@ -29,6 +29,7 @@ internal static class FaultTests
         tests.Add(new TestCase("fault/stall_threshold_follows_the_slowest_point", StallThresholdFollowsSlowestPoint));
         tests.Add(new TestCase("fault/outbox_ttl_ignores_a_clock_jump", OutboxTtlIgnoresClockJump));
         tests.Add(new TestCase("fault/outbox_permission_error_is_counted", OutboxPermissionErrorIsCounted));
+        tests.Add(new TestCase("fault/sample_encode_error_is_counted_and_dropped", SampleEncodeErrorIsCountedAndDropped));
         tests.Add(new TestCase("fault/state_changes_are_counted_only_on_transitions",
             StateChangesAreCountedOnlyOnTransitions));
     }
@@ -358,6 +359,54 @@ internal static class FaultTests
         var labels = new Dictionary<string, string> { ["sink"] = "journal" };
         t.Equal(1d, metrics.CounterValue("uic_outbox_enqueue_errors_total", labels),
             "a permission error is counted, not silently swallowed");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 无法编码成 JSON 的样本（NaN / ±Infinity）必须被计数丢弃，而不是无声消失。
+    ///
+    /// 为什么这不是「假证」：此前 FR-OPS-05 如实记 <c>uic_sample_encode_errors_total</c>
+    /// 「没有诚实的注入点」，理由是「只有 <c>SampleDto</c> 序列化抛异常时自增，而那属于编码缺陷」。
+    /// 但真实寄存器里就地就有这种值——float32 的 0x7FC00000 是 NaN、0x7F800000 是 +Inf，
+    /// 很多设备用它们表示「读数无效 / 溢出」。这些位模式经解码后就是 <see cref="double.NaN"/> /
+    /// <see cref="double.PositiveInfinity"/>，一路流到 <see cref="SampleFanout.Publish"/>。
+    /// 而 JSON 没有 NaN/Infinity 字面量（<see cref="System.Text.Json.Utf8JsonWriter"/> 默认
+    /// 且本仓也未开启 <c>AllowNamedFloatingPointLiterals</c>），序列化会抛异常。所以这**不是**
+    /// 编码缺陷，是现场真的会发生的一类样本：不计数就等于「北向整条静默」，运维看不到任何痕迹。
+    ///
+    /// 断言：① NaN 样本让计数器 +1；② 它没有进 Outbox（被丢弃，而不是把坏载荷塞进队列，
+    /// 否则下游会拿到一个解析不了的行）；③ 随后一条正常样本照常入队、计数器不再增长——
+    /// 证明计数只对「编码失败」加，没把成功路径也算进去。
+    /// </summary>
+    private static Task SampleEncodeErrorIsCountedAndDropped(TestContext t)
+    {
+        var queue = new OutboxQueue(t.TempDir);
+
+        var cache = new PointCache();
+        var metrics = new MetricsRegistry();
+        using var fanout = new SampleFanout(cache, queue, metrics, new[] { "journal" });
+        fanout.Start();
+
+        // float32 寄存器里的 NaN（0x7FC00000）→ double.NaN，是「读数无效」的常见哨兵。
+        cache.Publish(new Sample(
+            "d1", "p-nan", DataValue.Number(DataType.Float32, double.NaN), Quality.Good,
+            null, null, DateTimeOffset.UtcNow, 1), deadband: null);
+
+        t.Equal(1d, metrics.CounterValue("uic_sample_encode_errors_total"),
+            "an unencodable (NaN) sample is counted");
+        t.Equal(0L, queue.Stats().Pending,
+            "the unencodable sample is dropped, not enqueued as a broken payload");
+
+        // 正常样本必须照常流过去：证明计数只落在失败路径上。
+        cache.Publish(new Sample(
+            "d1", "p-ok", DataValue.Number(DataType.UInt16, 7), Quality.Good,
+            null, null, DateTimeOffset.UtcNow, 2), deadband: null);
+
+        t.Equal(1d, metrics.CounterValue("uic_sample_encode_errors_total"),
+            "the counter does not move on a successful encode");
+        t.Equal(1L, queue.Stats().Pending,
+            "a normal sample still reaches the outbox");
 
         return Task.CompletedTask;
     }
