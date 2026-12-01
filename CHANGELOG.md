@@ -268,6 +268,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （自建默认 client 分支）、`TestForwardDoesNotMutateInjectedClient`（不改调用方实例）；
   3 个变异体（完全不安检、就地改注入 client、只给注入分支装策略）均先编译通过再变红。
 
+- **TLS 部署时下发 HSTS**：本进程自己以 TLS 提供服务时（`server.tls.enabled`），
+  所有响应（含 401/404、CORS 预检）额外带
+  `Strict-Transport-Security: max-age=31536000`，让浏览器后续访问强制升级到
+  HTTPS，防「首次被降级到明文后一直明文」。刻意不加 `includeSubDomains`（API 可能
+  与其它服务共享父域）；明文部署（`enabled=false` 或反代终止 TLS）不发送，避免把
+  没有 TLS 的域钉死。`httpapi.Options.HSTS` 由 `server.tls.enabled` 接线
+  （`internal/runtime`）。测试 `TestHSTSHeaderOnlyWhenTLS`、`internal/runtime/hsts_test.go`；
+  5 个变异体（无条件发、从不发、条件取反、接线恒 false、接线取反）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

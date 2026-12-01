@@ -37,13 +37,18 @@ import (
 
 // Options 是 HTTP 层参数。
 type Options struct {
-	Token         string        // Bearer Token；为空表示关闭认证（仅限开发）
-	BasePath      string        // 反向代理前缀，例如 /uic
-	MetricsPublic bool          // /api/v1/metrics 是否免认证
-	AllowedOrigin string        // 单值 CORS 白名单；为空表示不发送 CORS 头
-	MaxBodyBytes  int64         // 默认 4MB
-	Heartbeat     time.Duration // SSE 默认心跳
-	Now           func() time.Time
+	Token         string // Bearer Token；为空表示关闭认证（仅限开发）
+	BasePath      string // 反向代理前缀，例如 /uic
+	MetricsPublic bool   // /api/v1/metrics 是否免认证
+	AllowedOrigin string // 单值 CORS 白名单；为空表示不发送 CORS 头
+	// HSTS 表示本进程自己以 TLS 提供服务（server.tls.enabled）。为 true 时
+	// 所有响应带 Strict-Transport-Security，让浏览器后续访问强制走 HTTPS，
+	// 防「首次被降级到明文后一直明文」。明文部署（enabled=false 或反代终止
+	// TLS）不应发送——只有真正的 HTTPS 端点才配得上这条头。
+	HSTS         bool
+	MaxBodyBytes int64         // 默认 4MB
+	Heartbeat    time.Duration // SSE 默认心跳
+	Now          func() time.Time
 	// Auth 是多身份凭据表。为 nil 时退化为「Token 为空即开放、非空即全权」的
 	// 单凭据模式（供既有测试与最小部署使用）。
 	//
@@ -1049,12 +1054,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//   - nosniff：禁止浏览器把 JSON 当别的类型解释（防内容嗅探型 XSS）；
 	//   - DENY：API 不该被任何页面嵌入；
 	//   - no-referrer：不在外跳时泄露管理端 URL；
-	//   - no-store：配置/审计/凭据相关响应不允许中间代理缓存。
+	//   - no-store：配置/审计/凭据相关响应不允许中间代理缓存；
+	//   - HSTS：仅当本进程自己提供 TLS 时发送，把后续访问钉死在 HTTPS。
 	// SSE 端点随后会把自己改成 no-cache, no-transform（流式响应需要）。
 	ww.Header().Set("X-Content-Type-Options", "nosniff")
 	ww.Header().Set("X-Frame-Options", "DENY")
 	ww.Header().Set("Referrer-Policy", "no-referrer")
 	ww.Header().Set("Cache-Control", "no-store")
+	if s.opt.HSTS {
+		// 一年、不含 includeSubDomains：API 可能与其它服务共享父域，把 HSTS
+		// 扩散到整个父域不是本服务的权限。
+		ww.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyRequestID{}, reqID))
 
 	if s.opt.AllowedOrigin != "" {

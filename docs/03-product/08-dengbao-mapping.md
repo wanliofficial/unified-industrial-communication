@@ -85,7 +85,7 @@
 | c) 限制远程管理端口、防暴力破解 | ✓ | `internal/auth/policy.go` `Policy.Allow`/`RecordFailure`；`internal/northbound/httpapi/httpapi.go` `guard` | 已修复 R-3。**登录失败锁定**：`Policy.RecordFailure` 累计 per-IP 失败，达 `maxAuthFailures`（默认 5）锁定 `lockoutDuration`（默认 15 分钟），锁定期间 `guard` 前置 `Policy.Allow` 直接 429（不进认证、不污染审计）；**全局熔断**防分布式绕过（窗口内累计 `globalMaxFailures` 触发全站拒绝）；**可信代理白名单**防反代部署下按反代 IP 误锁。全部可经 `server.auth` 配置。 |
 | d) 安装必要运行补丁/安全加固 | ✗ | — | 缺口：补丁/加固属运维域，软件不内置。 |
 | e) 主机入侵防范（防恶意代码） | ✗ | — | 不在本软件范围（依赖部署主机）。 |
-| — 浏览器侧安全加固（安全响应头） | ✓ | `internal/northbound/httpapi/httpapi.go` `ServeHTTP` | 所有响应（含 401/404、CORS 预检）统一设置：`X-Content-Type-Options: nosniff`（禁止内容嗅探把 JSON 当 HTML/脚本解释）、`X-Frame-Options: DENY`（禁止被页面嵌入，防点击劫持）、`Referrer-Policy: no-referrer`（外跳不泄露管理端 URL）、`Cache-Control: no-store`（配置/审计/凭据响应不允许中间代理缓存）。SSE 端点随后覆盖为 `no-cache, no-transform`，保留流式语义。属纵深防御：API 本身不渲染 HTML，但这些头消除了浏览器端把 API 响应误用的可能。 |
+| — 浏览器侧安全加固（安全响应头） | ✓ | `internal/northbound/httpapi/httpapi.go` `ServeHTTP` | 所有响应（含 401/404、CORS 预检）统一设置：`X-Content-Type-Options: nosniff`（禁止内容嗅探把 JSON 当 HTML/脚本解释）、`X-Frame-Options: DENY`（禁止被页面嵌入，防点击劫持）、`Referrer-Policy: no-referrer`（外跳不泄露管理端 URL）、`Cache-Control: no-store`（配置/审计/凭据响应不允许中间代理缓存）；**本进程自己以 TLS 提供服务时**（`server.tls.enabled` 经 runtime 传到 `httpapi.Options.HSTS`）额外设置 `Strict-Transport-Security: max-age=31536000`，把后续访问钉死在 HTTPS（防「首次被降级到明文后一直明文」）。HSTS 刻意不加 `includeSubDomains`——API 可能与其它服务共享父域，把 HSTS 扩散到整个父域不是本服务的权限；明文部署（`enabled=false` 或反代终止 TLS）不发送，避免把没有 TLS 的域钉死（`TestHSTSHeaderOnlyWhenTLS` + `internal/runtime/hsts_test.go` 钉住接线，5 变异体：无条件发/从不发/条件取反/接线恒 false/接线取反）。SSE 端点随后覆盖为 `no-cache, no-transform`，保留流式语义。属纵深防御：API 本身不渲染 HTML，但这些头消除了浏览器端把 API 响应误用的可能。 |
 
 ### 1.8 恶意代码防范 / 资源管理（控制点 8.1.4）
 

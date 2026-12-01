@@ -459,9 +459,12 @@ func New(opt Options) (*Runtime, error) {
 		Token:         firstNonEmpty(opt.Token, f.Server.Token),
 		BasePath:      f.Server.BasePath,
 		MetricsPublic: opt.MetricsPublic,
-		Auth:          r.auth,
-		Audit:         r,
-		Policy:        auth.NewPolicy(ap, trustedProxies),
+		// 只有本进程自己以 TLS 提供服务时才发 HSTS。反代终止 TLS 的部署由
+		// 反代负责，本进程发出去反而可能把明文后端的域错误地钉死。
+		HSTS:   f.Server.TLS.Enabled,
+		Auth:   r.auth,
+		Audit:  r,
+		Policy: auth.NewPolicy(ap, trustedProxies),
 	}, r, logger)
 
 	return r, nil
