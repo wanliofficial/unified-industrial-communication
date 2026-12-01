@@ -296,13 +296,31 @@ func (s *Server) acceptLoop() {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.handleConn(conn)
-			s.mu.Lock()
-			delete(s.conns, conn)
-			s.mu.Unlock()
-			_ = conn.Close()
+			s.serveConn(conn)
 		}()
 	}
+}
+
+// serveConn 服务一条客户端连接，并把该连接上的驱动/解析 panic 关在本连接内。
+//
+// 客户端发来的 OPC UA 消息是不可信字节，解析/处理里任何一处未预见的越界 panic
+// 都不该崩掉整个网关——那会让所有连接与南向一起退出，对任何能连上端口的人就是
+// 远程 DoS。recover 放在这一层而不是 handleConn 里：handleConn 自身的 defer 负责
+// 清理会话/订阅，panic 时它仍会执行，这里的 recover 再补上「记日志、断连、从
+// conns 摘除」，两者职责不重叠。
+func (s *Server) serveConn(conn net.Conn) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if s.log != nil {
+				s.log("opcua_conn_panic", conn.RemoteAddr().String(), rec)
+			}
+		}
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+		_ = conn.Close()
+	}()
+	s.handleConn(conn)
 }
 
 // session 是一条连接上的协议状态。三层状态放在一起，但各自独立判断：

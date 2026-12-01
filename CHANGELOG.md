@@ -319,6 +319,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   变异体（吞掉 collect panic、panic 记成不计熔断的错误类、`safeClose` 吞掉、Remove/
   Close 接线回退成裸 `Close`、`safeWrite` 吞掉、写路径回退成裸 `fn`）均先编译通过再变红。
 
+- **从站/OPC UA 网络服务端的连接级 panic 收敛**：Modbus TCP 从站（`internal/slave/modbus`）
+  与北向 OPC UA 服务端（`internal/opcuaserver`）都在每条连接一个的协程里解析**外部
+  客户端发来的不可信字节**，此前没有 `recover`——一个畸形 PDU/OPC UA 消息触发越界
+  panic 就会崩掉整个网关（所有从站、南向、北向一起退出），对任何能连上端口的人
+  都是远程 DoS。现在 TCP 连接与串口循环（`serveSerialOnce`，转成 error 走既有重开
+  退避以避开确定性 panic 热转）各自加 `recover`：记日志、断连、`Stats.BadFrames`
+  计数，服务器与其它连接继续服务。OPC UA 侧把连接处理抽成可测的 `serveConn`
+  并加 `recover`（`handleConn` 自身的会话/订阅清理 defer 仍在 panic 时执行，两者
+  职责不重叠）。测试 `TestConnPanicDoesNotKillServer`（真实 TCP：坏点位触发 panic
+  后连接被关、新连接仍能读到好点位）、`TestSerialLoopPanicIsContained`（`ReadFull`
+  即 panic 的假串口，断言转成 error 且计数）、`TestConnPanicIsContained`（OPC UA
+  的 `Read` 即 panic 的 `net.Conn`）；4 个变异体（TCP/串口 recover 被中和、OPC UA
+  去掉 recover 与中和 recover）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

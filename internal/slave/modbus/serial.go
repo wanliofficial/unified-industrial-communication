@@ -2,7 +2,9 @@ package modbus
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"runtime/debug"
 	"time"
 
 	mb "uic/internal/codec/modbus"
@@ -127,7 +129,23 @@ func (s *Server) serveSerial() {
 	}
 }
 
-func (s *Server) serveSerialOnce() error {
+func (s *Server) serveSerialOnce() (err error) {
+	// 与 TCP 路径同理：串口解析的是总线上的不可信字节，一个畸形帧触发 panic
+	// 不该崩掉整个网关。这里把 panic 转成 error 交回 serveSerial，走既有的
+	// 重开+退避，避免确定性 panic 在 for 循环里热转。
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.badFrames.Add(1)
+			if s.met != nil {
+				s.met.Inc("uic_slave_panics_total", obs.Labels{"slave": s.id})
+			}
+			if s.log != nil {
+				s.log.Error("slave_serial_panic", "slave", s.id, "endpoint", s.addr,
+					"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			}
+			err = fmt.Errorf("slave %q: panic in serial loop: %v", s.id, rec)
+		}
+	}()
 	if s.framing == "ascii" {
 		return s.asciiLoop()
 	}

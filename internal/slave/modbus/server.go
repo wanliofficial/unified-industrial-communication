@@ -28,6 +28,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -356,6 +357,21 @@ func (s *Server) acceptLoop() {
 		go func() {
 			defer s.wg.Done()
 			defer func() {
+				// 一台客户端发来的畸形 PDU 绝不该崩掉整个网关：serve/respond/
+				// handle 解析的是**不可信的外部字节**，即便今天的解析都做了边界
+				// 检查，一个未预见的形状也可能越界 panic。把 panic 关在这条连接
+				// 内：记日志与计数、断开这条连接，服务器与其它连接继续服务。
+				if rec := recover(); rec != nil {
+					s.badFrames.Add(1)
+					if s.met != nil {
+						s.met.Inc("uic_slave_panics_total", obs.Labels{"slave": s.id})
+					}
+					if s.log != nil {
+						s.log.Error("slave_conn_panic", "slave", s.id,
+							"remote", c.RemoteAddr().String(),
+							"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+					}
+				}
 				_ = c.Close()
 				s.mu.Lock()
 				delete(s.conns, c)
