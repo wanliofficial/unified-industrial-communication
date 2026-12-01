@@ -53,8 +53,8 @@ internal static class SdkTests
     private static Task RegisterRejectsDuplicateId(TestContext t)
     {
         var registry = new DriverRegistry();
-        var first = new StubDriver { Id = "dup" };
-        var second = new StubDriver { Id = "dup" };
+        var first = new StubDriver { Id = "dup", Name = "第一个" };
+        var second = new StubDriver { Id = "dup", Name = "第二个" };
 
         registry.Register(first);
 
@@ -63,9 +63,13 @@ internal static class SdkTests
 
         t.Contains(ex.Message, "dup", "错误消息里说明是哪个 id 冲突");
 
-        // 注册表里还是第一个驱动：后注册的不覆盖。
-        registry.Get("dup");
-        t.Ok(true, "Get 取回的是第一个驱动，没有抛出");
+        // 注册表里还是第一个驱动：后注册的不覆盖。Get 找不到会抛 KeyNotFoundException，
+        // 所以「不抛」只证明它在表里——但没证明表里是 first 而不是 second。
+        // 若 Register 改成「先写表再抛」留下半残状态，Get 会取回 second，这行 t.Ok(true) 照样过。
+        // 钉住返回引用的就是 first：这才是「拒绝时不破坏既有条目」的凭证。
+        var registered = registry.Get("dup");
+        t.Ok(ReferenceEquals(registered, first),
+            $"重复注册被拒后取回的仍是第一个驱动（第一个），实际取到的是（{registered.Meta.Name}）");
 
         return Task.CompletedTask;
     }

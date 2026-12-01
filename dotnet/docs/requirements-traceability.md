@@ -12,8 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**471 条**（带 `--opcua` 全量；本轮**新增 1 条**用例、**钉住一键回滚 `config.rollback` 审计记录的 `requested`/`durationMs`/`restartedDevices` 三个 detail 字段此前零断言**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮补回滚审计 detail：FR-CFG-10/FR-OPS-04 都把回滚
+当前测试基线：**471 条**（带 `--opcua` 全量；本轮**无新增用例**、**加固一条软断言**：`sdk/register_rejects_duplicate_id` 此前只断言「`Get` 不抛」，没证明「不覆盖先注册的驱动」。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮加固「重复注册不覆盖」：FR-SDK-03 与 testing.md 的 sdk 组
+都声称「重复 `meta.id` 拒绝**且不覆盖先注册的驱动**」，但 `RegisterRejectsDuplicateId` 原来只做了
+`registry.Get("dup"); t.Ok(true, "Get 取回的是第一个驱动，没有抛出")`——`Get` 找不到 id 才抛
+`KeyNotFoundException`，「不抛」只证明 id 还在表里，没证明表里是第一个实例。若 `Register` 改成
+「先写表再抛」留下半残状态、或 `Get` 返回后注册的对象，这条 `t.Ok(true)` 照样过，「不覆盖」实际
+没被证明。改为断言 `ReferenceEquals(registry.Get("dup"), first)`——取回的引用必须就是先注册的那个
+实例；first/second 赋不同 `Name` 让失败消息能分辨取到的是哪一个。非空验证：把 `Register` 的
+`TryAdd` 失败分支改成先 `_drivers[id] = driver` 覆盖再抛（模拟半残状态）→ FAIL
+`重复注册被拒后取回的仍是第一个驱动（第一个），实际取到的是（第二个）`；恢复后 10 ms PASS。
+用例数不变（仍 6 条 `sdk/*`），基线仍 471。文档同步：`testing.md` sdk 组与 FR-SDK-03 把「不覆盖」
+的具体机制（`ReferenceEquals`）写实。
+
+上一轮（471 条、新增 1 条、钉住一键回滚 `config.rollback` 审计记录的 `requested`/`durationMs`/`restartedDevices` 三个 detail 字段此前零断言）补。本轮补回滚审计 detail：FR-CFG-10/FR-OPS-04 都把回滚
 作为一次独立操作留痕在审计里（带切回的 version id、耗时、被重启的设备），但 `config/rollback`
 的 detail 字段此前**零断言**——`audit/*` 只覆盖查询/seq 单调/轮转/损坏尾/分页，`config.rollback`
 仅作为 action 字符串出现在 `audit/survives_restart` 里。新开 `contract/rollback_audit_carries_requested_duration_restarted`：
@@ -592,7 +604,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 |---|---|---|---|
 | FR-SDK-01 | 驱动三层：Codec / Transport / Driver | 已实现 | 项目切分即边界：`Uic.Codec.Modbus` / `Uic.Codec.S7` / `Uic.Codec.Bacnet` 只做纯编解码，`Uic.Transport` 只管字节流，`Uic.Driver.*` 组装。边界由 `sdk/codec_assemblies_do_not_reference_io_layers` 读程序集引用表钉住：三个 codec 的实际引用里不得出现 `Uic.Transport`/`Uic.Engine`/`Uic.Runtime`/`System.Net` 等 I/O 层，同时必须依赖 `Uic.Domain` 作为反向对照。注意口径是「实际引用」——csproj 里加一条没人用的 `ProjectReference` 编译器不会写进元数据，所以这条用例挡的是「codec 真的开始自己开连接」 |
 | FR-SDK-02 | 能力与地址类型声明 | 已实现 | `DriverMeta.Capabilities`（八项四态，禁止在不确定时声明 Supported）/ `ConfigFields` / `PointFields`；`GET /api/v1/drivers` 原样透出：`contract/drivers_expose_capability_states` 除四态与寻址种类外，还逐项断言 `configFields` 的 `key`/`label`/`type`/`required`/`default`/`scope`、`enum` 没被压成 help 文本、点位参数自带 `required`，并钉住「驱动没声明的那一项整体省略而不是返回空数组」——投影层漏字段时（曾把两个列表整个丢掉）这条用例会直接失败。SDK 内部字段名是 `Name`，线上统一叫 `key`（就是配置树里的 `labels.xxx`/`address.xxx`）。注册时能力与传输声明随 `Meta` 一起进入注册表、不做二次推断：`sdk/register_accepts_matching_version` |
-| FR-SDK-03 | 驱动契约语义化版本 | 已实现 | `DriverRegistry.Register` 校验 `DriverMeta.SdkVersion == DriverSdk.Version`，不匹配抛 `InvalidOperationException`，错误消息同时给出驱动声明版本与宿主要求版本，且不留下半注册状态；重复 `meta.id` 同样拒绝、不覆盖先注册的驱动：`sdk/register_rejects_sdk_version_mismatch`、`sdk/register_rejects_duplicate_id` |
+| FR-SDK-03 | 驱动契约语义化版本 | 已实现 | `DriverRegistry.Register` 校验 `DriverMeta.SdkVersion == DriverSdk.Version`，不匹配抛 `InvalidOperationException`，错误消息同时给出驱动声明版本与宿主要求版本，且不留下半注册状态；重复 `meta.id` 同样拒绝、不覆盖先注册的驱动：`sdk/register_rejects_sdk_version_mismatch`、`sdk/register_rejects_duplicate_id`。后者用 `ReferenceEquals` 钉住「不覆盖」这个具体语义（重复注册被拒后 `Get` 取回的仍是第一个驱动实例）——此前只断言「`Get` 不抛」，若 `Register` 改成先写表再抛留下半残状态、或 `Get` 返回后注册的，那条会静默通过，「不覆盖」实际没被证明 |
 | FR-SDK-04 | 虚拟设备（按协议实现从站） | 已实现 | `Uic.Host/Simulator.cs` 起 Modbus TCP、S7 与 BACnet/IP 三个从站（同一份正弦脉搏，三条链路可对照）。真实主从链路：Modbus 走 `loopback/probe_succeeds`、`loopback/read_returns_values_in_order`、`loopback/write_then_read_back`、`loopback/file_record_read_and_write_round_trip`；S7 走 `s7/probe_establishes_full_session`、`s7/read_db_bytes`、`s7/read_mixed_areas_and_types`、`s7/write_then_read_back`、`s7/reconnect_after_peer_closes`；BACnet 走 `bacnet/probe_gets_i_am`、`bacnet/read_present_value_as_real`、`bacnet/read_multiple_objects`、`bacnet/write_then_read_back`。`bacnet/sim_mode_demo_config_reads_every_point` 把示例配置与真实从站、真实主站串起来跑一遍；三组的完整清单（16 / 31 / 28 条）见 [testing.md](testing.md) |
 | FR-SDK-05 | 故障注入（丢包/延迟/错帧/异常码/连接重置） | 已实现 | `Uic.Driver.Virtual` 的五类故障，由下列用例逐条钉住：`virtual/fault_timeout_is_a_temporary_timeout`、`virtual/fault_drop_also_surfaces_as_timeout`（两者归为临时性超时）、`virtual/fault_address_is_permanent`（永久性，落 `address_error`）、`virtual/fault_bad_keeps_the_sample_and_the_reason`、`virtual/fault_disconnect_is_persistent`、`virtual/fault_at_injects_exactly_once`；真实链路上的超时见 `loopback/probe_times_out`、`loopback/silent_slave_times_out` |
 | FR-SDK-06 | 金报文测试套件 | 已实现 | `testdata/golden/*.json` 24 份，24 条用例逐字节比对（TCP/RTU/ASCII）：`golden/read_coils_10`、`golden/read_discrete_inputs_3`、`golden/read_holding_2_regs`、`golden/read_holding_uint32`、`golden/read_holding_with_gap`、`golden/read_holding_bcd16`、`golden/read_input_int16_negative`、`golden/read_holding_float32_abcd`、`golden/read_holding_float32_cdab`、`golden/read_holding_float32_array`、`golden/read_holding_float32_array_cdab`、`golden/read_holding_uint16_array`、`golden/write_single_coil_on`、`golden/write_single_register`、`golden/write_multiple_regs_float32`、`golden/write_multiple_regs_uint16_array`、`golden/read_exception_illegal_address`、`golden/write_exception_illegal_value`、`golden/rtu_read_holding_2_regs`、`golden/ascii_read_holding_2_regs`、`golden/file_record_read_2_regs`、`golden/rtu_file_record_read_2_regs`、`golden/ascii_file_record_read_2_regs`、`golden/file_record_write_2_regs`。含 4 份数组帧（读、写、逐元素字节序）与 4 份文件记录帧（FC20 的 TCP/RTU/ASCII 与 FC21 的 TCP；覆盖「记录长度是寄存器数、响应数据长度是字节数」这对容易看混的字段） |
