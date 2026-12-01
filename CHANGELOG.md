@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- 审计链支持带密钥（HMAC-SHA256）与尾部锚点（收窄等保 2.1.3 b「审计记录保护」的
+  防伪造/防删尾缺口）：配置环境变量 `UIC_AUDIT_CHAIN_KEY`（hex，≥16 字节，建议 32，
+  不进配置文件、不落盘）后，新记录改 HMAC-SHA256（`Record.Alg="hmac-sha256:v1"`），
+  掌握审计目录写权限但没有密钥者**无法为篡改内容重算出合法链**；老记录按各自
+  `alg`（空/`sha256`）继续用 SHA-256 校验，链按 `prev` 值相连，「先无密钥、后配
+  密钥」的存量审计逐条可验。同时新增 `audit.anchor.json`（0o600，原子写，配密钥时
+  带 MAC）记录最新一条的 `seq+hash`：删尾、整份删除、剥掉锚点 MAC、伪造 MAC 均被
+  `Verify` 抓住（哈希链自身看不见删尾——剩下的仍是一条自洽链）。带 MAC 的记录在
+  无密钥环境**不予校验并判失败**，绝不把「验不了」当「没问题」；非法/过短的
+  `UIC_AUDIT_CHAIN_KEY` 让启动失败而非静默退回无密钥链。`/api/v1/audit/verify`
+  新增 `keyed`/`unkeyed` 计数，如实披露有多少记录处在「有 MAC」与「仅无密钥哈希」
+  两档。**仍如实登记的本地边界**：删头、以及「记录+锚点一起回滚到某历史真实状态」
+  的截断攻击本地不可检测（`TestAnchorTruncationBoundary` 钉住），仍需站外集中审计
+  （Seq 游标 + append-only/只读收集端）兜底。测试：`audit_keyed_test.go` 六个用例
+  （HMAC 链校验与计数、降级重算伪造被拒、无密钥必失败、删尾/删锚点/无 MAC/错 MAC
+  锚点全红、老链升级、锚点权限与无残留临时文件）+ `runtime/audit_chain_test.go`
+  （env 解析四种形态、非法密钥拒绝启动、接线后 Verify 报 Keyed>0）。5 个变异体
+  （重算时忽略链密钥、跳过锚点检查、不查「锚点超前」、不写 `alg`、MAC 比对恒过）
+  均先编译通过再变红、还原复绿。
 - 进程外驱动（G7「扩展契约：语义化版本与能力声明」）：驱动可跑在独立子进程里，经 Unix
   域套接字上的标准库 `net/rpc` 与主进程通信（`internal/driverproc`）。`Channel.Ext`
   声明启动命令，主进程托管子进程（握手双向版本/驱动 ID 校验、经 JSON 回传能力元数据、

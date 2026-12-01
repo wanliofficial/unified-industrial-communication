@@ -669,33 +669,40 @@ func TestAuditDirMode(t *testing.T) {
 	}
 }
 
-// TestVerifyLocalBoundary 钉住本地哈希链的能力边界，是等保对照表 1.4 b)
-// 登记为「◐」而非「✓」的代码证据：
+// TestVerifyLocalBoundary 钉住本地审计链的能力边界，是等保对照表 1.3 b)
+// 登记为「◐」而非「✓」的代码证据。本次新增锚点后，边界已从「删尾/整份删除
+// 也返回 OK」收窄为：
 //
-//   - Verify 只能发现「已存在记录之间」的篡改或跳号（见
-//     TestVerifyDetectsTampering / TestVerifyDetectsDeletedRecord）；
-//   - 删尾、删头、整份删除都返回 OK——链是无密钥 SHA-256 且没有外部锚点，
-//     本机无从得知「原本应有多少条」；掌握审计目录写权限的攻击者还可重算整条
-//     无密钥链让 Verify 通过。
+//   - 已发现的：记录之间篡改/跳号（TestVerifyDetectsTampering /
+//     TestVerifyDetectsDeletedRecord）、**删尾**与**整份删除**（锚点 audit.anchor.json
+//     指向的 seq/hash 在现存记录里找不到）；
+//   - 仍未发现的：**删头**（剩下的仍自洽，本机不知道原本从哪条开始）、以及
+//     「记录 + 锚点一起回滚到某历史真实状态」的截断/回滚攻击；未配密钥时，
+//     有写权限者还可整条重算链并把锚点一并改写（无密钥锚点无 MAC）。
 //
-// 真正的「防删除/防伪造」兜底是站外集中审计（Forwarder 的 Seq 游标 +
-// uic_audit_forward_gap + 收集端 append-only 且与主机隔离），见对照表 1.4 e)。
+// 真正的「防删除/防伪造」兜底是：配 UIC_AUDIT_CHAIN_KEY（HMAC 链 + MAC 锚点）
+// 让伪造不可行，以及站外集中审计（Forwarder 的 Seq 游标 + uic_audit_forward_gap
+// + 收集端 append-only 且与主机隔离）让截断/回滚可见。
 //
-// 若将来给本地审计加了外部锚点（如收集端回传已确认 Seq 再校验），本测试会
-// 变红——届时请把对照表该行从 ◐ 升回 ✓ 并改写本测试，不要凭空放宽断言。
+// 若将来给本地审计加了外部单调锚点（如收集端回传已确认 Seq 再校验），本测试会
+// 变红——届时请把对照表该行升格并改写本测试，不要凭空放宽断言。
 func TestVerifyLocalBoundary(t *testing.T) {
 	// probe 用一组新记录验证「保留/删除若干行后 Verify 是否仍 OK」。
-	// names 说明被删的是哪部分，wantOK 记录「本地链确实发现不了」这一已知边界。
+	// names 说明被删的是哪部分，wantOK 记录当前诚实边界。
 	cases := []struct {
 		name   string
 		keep   func([]string) []string
 		wantOK bool
+		reason string
 	}{
-		{"删尾（最后一条）", func(l []string) []string { return l[:3] }, true},
-		{"删头（最前一条）", func(l []string) []string { return l[1:] }, true},
-		{"整份删除", func(l []string) []string { return nil }, true},
+		// 锚点仍指向被删的那条 → 锚点 seq 超过现存最大 seq → 抓住。
+		{"删尾（最后一条）", func(l []string) []string { return l[:3] }, false, "tail records deleted"},
+		// 删头后剩下的仍是一条自洽的链（首条不做 seq/prev 校验），本地不可检测。
+		{"删头（最前一条）", func(l []string) []string { return l[1:] }, true, ""},
+		// 整份删除 → 锚点指向的记录一条都不存在 → 抓住。
+		{"整份删除", func(l []string) []string { return nil }, false, "tail records deleted"},
 		// 删中间仍然会被序号跳空抓住——证明这套链不是完全不设防。
-		{"删中间（保留首尾）", func(l []string) []string { return append(l[:1:1], l[2:]...) }, false},
+		{"删中间（保留首尾）", func(l []string) []string { return append(l[:1:1], l[2:]...) }, false, "seq gap"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -731,8 +738,11 @@ func TestVerifyLocalBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			if res.OK != tc.wantOK {
-				t.Fatalf("Verify.OK = %v, want %v (reason=%q) —— 若本地链新增了外部锚点检测，请同步更新对照表 1.4 b) 与注释",
+				t.Fatalf("Verify.OK = %v, want %v (reason=%q) —— 若本地链新增了外部锚点检测，请同步更新对照表 1.3 b) 与注释",
 					res.OK, tc.wantOK, res.Reason)
+			}
+			if tc.reason != "" && !strings.Contains(res.Reason, tc.reason) {
+				t.Fatalf("reason = %q, want contains %q", res.Reason, tc.reason)
 			}
 		})
 	}

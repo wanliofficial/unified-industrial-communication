@@ -2410,6 +2410,7 @@ func (s *Server) auditVerify(w http.ResponseWriter, _ *http.Request) error {
 	}
 	writeOK(w, map[string]any{
 		"status": status, "checked": res.Checked,
+		"keyed": res.Keyed, "unkeyed": res.Unkeyed,
 		"brokenAt": res.BrokenAt, "reason": res.Reason,
 	})
 	return nil

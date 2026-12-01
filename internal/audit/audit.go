@@ -15,13 +15,17 @@
 // 边界（写进文档，避免被当成 SIEM 用）：
 //   - 不提供实时转发（需要的话由 Outbox/Webhook 做，那是投递不是存储）；
 //   - 不支持按字段建索引，查询是「扫重叠段 + 过滤」，由 maxBytes 保证上界；
-//   - 哈希链防的是「事后悄悄改动」，不防「有磁盘写权限的人整段删除」
-//     （删除会在 Verify 里表现为序号跳空，能被看见，但无法恢复）。
+//   - 哈希链防的是「事后悄悄改动」：**未配链密钥**时只防意外损坏与朴素篡改，
+//     有磁盘写权限者可整条重算；**配了 ChainKey**（HMAC-SHA256）后，没有密钥
+//     就伪造不出合法链。删尾由尾部锚点（audit.anchor.json，配密钥时带 MAC）
+//     兜住；「删头」与「记录+锚点一起回滚到某历史真实状态」的截断/回滚攻击
+//     本地仍不可检测——只能靠站外集中审计的 Seq 游标兜底。
 package audit
 
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -55,6 +59,22 @@ const (
 	// 挡住，这里只是兜底，避免配置被改坏时把进程拖死。
 	maxScanRecords = 1 << 20
 )
+
+// 链哈希算法标识（写进 Record.Alg）。
+const (
+	// AlgSHA256 是无密钥 SHA-256（历史默认）。只能防意外损坏与朴素篡改：
+	// 有写权限者可以整条重算。
+	AlgSHA256 = "sha256"
+	// AlgHMAC 是带密钥的 HMAC-SHA256。没有密钥就无法为篡改内容重算出
+	// 合法 Hash，也无法伪造锚点。
+	AlgHMAC = "hmac-sha256:v1"
+)
+
+// anchorName 是锚点文件名。它记录「最新一条记录的 seq+hash（+MAC）」，用来
+// 发现「把尾部记录整段删掉」这类哈希链自身看不见的删除（链只校验已有记录之间
+// 的连续性，删尾后剩下的仍是一条自洽的链）。文件不以 .ndjson 结尾，故不参与
+// segment 扫描。
+const anchorName = "audit.anchor.json"
 
 // Result 取值。三态而不是布尔：运维要能一眼区分「被拒绝」与「执行失败」——
 // 前者是权限问题，后者要去查设备。
@@ -90,6 +110,13 @@ type Record struct {
 	Detail    map[string]string `json:"detail,omitempty"`
 	Prev      string            `json:"prev,omitempty"`
 	Hash      string            `json:"hash,omitempty"`
+	// Alg 声明 Hash 用的算法。空或 "sha256" 是无密钥 SHA-256（历史格式，
+	// 只能防意外损坏与朴素篡改）；"hmac-sha256:v1" 是带密钥的 HMAC-SHA256
+	// （掌握审计目录写权限但没有密钥的攻击者无法重算出合法链）。
+	//
+	// 逐条声明而不是全局开关，是为了让「先无密钥、后配密钥」的存量审计仍
+	// 可逐条校验：新旧记录各自的 Alg 都写着，链的 Prev 继续按值相连。
+	Alg string `json:"alg,omitempty"`
 }
 
 // Options 是 Open 的参数。零值字段使用默认值。
@@ -98,6 +125,17 @@ type Options struct {
 	MaxBytes     int64
 	MaxAge       time.Duration
 	SegmentBytes int64
+	// ChainKey 是哈希链的 MAC 密钥。非空时新记录用 HMAC-SHA256
+	// （Alg="hmac-sha256:v1"），并给锚点文件加 MAC。
+	//
+	// 为什么需要它：无密钥的 SHA-256 链，掌握审计目录写权限的攻击者可以把
+	// 改过的记录**重算整条链**，Verify 照样通过。带密钥后，不知道密钥就无法
+	// 为篡改内容重算出合法 Hash/MAC——这是「审计记录保护」从「防意外」升级到
+	// 「防有写权限的本地攻击者伪造」的关键一步。
+	//
+	// 密钥必须来自环境变量/密钥管理系统，不得写进配置文件（配置文件会随快照
+	// 与备份扩散）。为空时保持既有行为并告警。
+	ChainKey []byte
 	// Log 只用于报告淘汰与写入失败。审计写失败不允许回滚业务动作，
 	// 但必须在日志与指标里留下痕迹。
 	Log *slog.Logger
@@ -146,8 +184,12 @@ type Result struct {
 
 // VerifyResult 是哈希链校验结果。
 type VerifyResult struct {
-	Checked  int    `json:"checked"`
-	OK       bool   `json:"ok"`
+	Checked int  `json:"checked"`
+	OK      bool `json:"ok"`
+	// Keyed 是本次校验中带 MAC 的记录条数，Unkeyed 是无密钥记录的条数。
+	// 诚实披露「有多少记录仍只有无密钥保护」——这一段的防伪造强度取决于它。
+	Keyed    int    `json:"keyed"`
+	Unkeyed  int    `json:"unkeyed"`
 	BrokenAt uint64 `json:"brokenAt,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
@@ -203,6 +245,9 @@ type Store struct {
 	seq      uint64
 	lastHash string
 	count    uint64
+	// chainKey 非空时新记录用 HMAC-SHA256；anchorPath 是锚点文件位置。
+	chainKey   []byte
+	anchorPath string
 
 	appended    uint64
 	evicted     uint64
@@ -243,6 +288,15 @@ func Open(o Options) (*Store, error) {
 	s := &Store{
 		dir: o.Dir, maxBytes: o.MaxBytes, segmentBytes: o.SegmentBytes,
 		maxAge: o.MaxAge, now: o.Now, log: o.Log,
+		chainKey:   append([]byte(nil), o.ChainKey...),
+		anchorPath: filepath.Join(o.Dir, anchorName),
+	}
+	if len(s.chainKey) > 0 {
+		s.log.Info("audit_chain_keyed", "alg", AlgHMAC,
+			"detail", "审计链使用 HMAC-SHA256：本地无密钥者无法伪造合法链")
+	} else {
+		s.log.Warn("audit_chain_unkeyed",
+			"detail", "未提供审计链密钥（UIC_AUDIT_CHAIN_KEY）：哈希链可被有写权限者整条重算，只有站外审计能兜底伪造/删除")
 	}
 	if err := s.scan(); err != nil {
 		return nil, err
@@ -490,7 +544,12 @@ func (s *Store) Append(r Record) (Record, error) {
 	r.Time = r.Time.UTC()
 	r.Seq = s.seq + 1
 	r.Prev = s.lastHash
-	r.Hash = chainHash(r)
+	// 配了密钥就用 HMAC；否则保持历史的无密钥 SHA-256（并已在 Open 里告警）。
+	r.Alg = ""
+	if len(s.chainKey) > 0 {
+		r.Alg = AlgHMAC
+	}
+	r.Hash = chainDigest(r, s.chainKey)
 
 	line, err := encodeRecord(r)
 	if err != nil {
@@ -529,6 +588,14 @@ func (s *Store) Append(r Record) (Record, error) {
 	s.lastHash = r.Hash
 	s.count++
 	s.appended++
+	// 锚点：把「最新一条」的 seq/hash（配了密钥时再加 MAC）写到独立文件。
+	// 逐条写是为了让「删尾」在 Verify 里立刻暴露——锚点比链尾超前或对不上
+	// 任何一条现存记录，就说明尾部记录被删了。写失败只告警不失败（记录已经
+	// 落盘，把 Append 判失败会让业务以为没记上），但要计入 writeErrors。
+	if err := s.writeAnchorLocked(r); err != nil {
+		s.writeErrors++
+		s.log.Warn("audit_anchor_write_failed", "path", s.anchorPath, "error", err.Error())
+	}
 	s.enforceLocked()
 	return r, nil
 }
@@ -742,17 +809,39 @@ func match(r Record, f Filter) bool {
 	return true
 }
 
-// Verify 逐条重算哈希链。它读全部段，因此不建议放进高频调用路径
+// Verify 逐条重算哈希链，并核对锚点。它读全部段，因此不建议放进高频调用路径
 // （由 /api/v1/audit/verify 手动触发，或诊断包里跑一次）。
+//
+// 校验规则（fail-closed）：
+//   - 序号连续、Prev 指向前一条的 Hash；
+//   - 每条按自己的 Alg 重算：无密钥记录用 SHA-256，带 MAC 记录用 HMAC-SHA256；
+//     带 MAC 记录在本进程没有密钥时**无法校验**，直接判失败（绝不假装通过）；
+//   - 锚点存在时，锚点 seq 必须存在且 hash 一致（发现删尾）；锚点带 MAC 时必须
+//     校验通过（发现伪造）；链里有带 MAC 的记录却没有锚点 → 判失败（锚点被删）。
 func (s *Store) Verify() (VerifyResult, error) {
 	s.mu.Lock()
 	segs := append([]*segment(nil), s.segs...)
+	key := append([]byte(nil), s.chainKey...)
+	anchorPath := s.anchorPath
 	s.mu.Unlock()
+
+	anc, anchOK, err := readAnchor(anchorPath)
+	if err != nil {
+		return VerifyResult{OK: false, Reason: err.Error()}, nil
+	}
 
 	res := VerifyResult{OK: true}
 	var prevHash string
 	var prevSeq uint64
+	var maxSeq uint64
+	anchorSeen := false
 	first := true
+	fail := func(seq uint64, reason string) (VerifyResult, error) {
+		res.OK = false
+		res.BrokenAt = seq
+		res.Reason = reason
+		return res, nil
+	}
 	for _, seg := range segs {
 		recs, err := readSegment(seg.path, seg.size)
 		if err != nil {
@@ -760,31 +849,75 @@ func (s *Store) Verify() (VerifyResult, error) {
 		}
 		for _, rec := range recs {
 			res.Checked++
+			// 算法分派：带 MAC 记录在没有密钥时不可校验——这是「无法证明完整」
+			// 而不是「完整」，必须失败而不是放行。
+			keyed := rec.Alg == AlgHMAC
+			if keyed && len(key) == 0 {
+				return fail(rec.Seq,
+					"record is HMAC-chained but no chain key is configured (UIC_AUDIT_CHAIN_KEY): cannot verify integrity")
+			}
+			if rec.Alg != "" && rec.Alg != AlgSHA256 && rec.Alg != AlgHMAC {
+				return fail(rec.Seq, "unknown chain algorithm "+strconv.Quote(rec.Alg))
+			}
 			// 链的起点：seq 必须为 1，或（被淘汰过时）Prev 为空但 seq>1。
 			if first {
 				first = false
 			} else {
 				if rec.Seq != prevSeq+1 {
-					res.OK = false
-					res.BrokenAt = rec.Seq
-					res.Reason = fmt.Sprintf("seq gap: want %d, got %d", prevSeq+1, rec.Seq)
-					return res, nil
+					return fail(rec.Seq,
+						fmt.Sprintf("seq gap: want %d, got %d", prevSeq+1, rec.Seq))
 				}
 				if rec.Prev != prevHash {
-					res.OK = false
-					res.BrokenAt = rec.Seq
-					res.Reason = "prev hash mismatch"
-					return res, nil
+					return fail(rec.Seq, "prev hash mismatch")
 				}
 			}
-			if got := chainHash(rec); got != rec.Hash {
-				res.OK = false
-				res.BrokenAt = rec.Seq
-				res.Reason = "record hash mismatch"
-				return res, nil
+			var dig string
+			if keyed {
+				dig = chainDigest(rec, key)
+				res.Keyed++
+			} else {
+				dig = chainDigest(rec, nil)
+				res.Unkeyed++
+			}
+			if dig != rec.Hash {
+				return fail(rec.Seq, "record hash mismatch")
+			}
+			if anchOK && rec.Seq == anc.Seq {
+				if rec.Hash != anc.Hash {
+					return fail(rec.Seq, "anchor hash mismatch")
+				}
+				anchorSeen = true
 			}
 			prevSeq, prevHash = rec.Seq, rec.Hash
+			maxSeq = rec.Seq
 		}
+	}
+
+	// 锚点核对。先验 MAC 再用内容：未经认证的 seq/hash 不可信，不能让攻击者
+	// 通过伪造锚点内容把校验引向别的分支（例如把 seq 改小以掩盖删尾）。
+	if anchOK {
+		if anc.MAC == "" && res.Keyed > 0 {
+			// 链里有带 MAC 的记录，锚点却没有 MAC：只可能是被剥掉（或旧锚点
+			// 从未升级）。这是「删掉 MAC 就能绕过校验」的降级口子，必须拒绝。
+			return fail(anc.Seq, "anchor has no MAC but the chain is HMAC-chained (MAC stripped?)")
+		}
+		if anc.MAC != "" {
+			if len(key) == 0 {
+				return fail(anc.Seq, "anchor is MAC-signed but no chain key is configured")
+			}
+			if anchorMAC(anchor{Seq: anc.Seq, Hash: anc.Hash}, key) != anc.MAC {
+				return fail(anc.Seq, "anchor MAC mismatch (anchor forged or tampered)")
+			}
+		}
+		if anc.Seq > maxSeq {
+			return fail(anc.Seq, fmt.Sprintf(
+				"anchor points at seq %d but the newest record is %d (tail records deleted)", anc.Seq, maxSeq))
+		}
+		if !anchorSeen {
+			return fail(anc.Seq, "anchor hash does not match any surviving record")
+		}
+	} else if res.Keyed > 0 {
+		return fail(maxSeq, "keyed chain has no anchor file (deleted?)")
 	}
 	return res, nil
 }
@@ -876,9 +1009,18 @@ func appendField(b []byte, s string) []byte {
 	return append(b, s...)
 }
 
-// chainHash 计算一条记录的哈希：prev + 全部字段的规范化编码。
-func chainHash(r Record) string {
+// chainHash 是无密钥链的哈希（历史格式 / 未配密钥时的默认）。
+//
+// 保留这个入口是为了既有测试与「无密钥模式」的可读性；带密钥时走 chainDigest。
+func chainHash(r Record) string { return chainDigest(r, nil) }
+
+// chainDigest 计算一条记录的哈希：Alg + prev + 全部字段的规范化编码。
+//
+// key 为空 → SHA-256；非空 → HMAC-SHA256（Alg 也参与编码，防止把带 MAC 的
+// 记录冒充成无密钥记录）。
+func chainDigest(r Record, key []byte) string {
 	b := make([]byte, 0, 256)
+	b = appendField(b, r.Alg)
 	b = appendField(b, r.Prev)
 	b = strconv.AppendUint(b, r.Seq, 10)
 	b = append(b, '|')
@@ -901,8 +1043,85 @@ func chainHash(r Record) string {
 		b = appendField(b, k)
 		b = appendField(b, r.Detail[k])
 	}
+	if len(key) > 0 {
+		m := hmac.New(sha256.New, key)
+		_, _ = m.Write(b)
+		return hex.EncodeToString(m.Sum(nil))
+	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// ---------------------------------------------------------------------------
+// 锚点（tail anchor）
+// ---------------------------------------------------------------------------
+//
+// 为什么需要锚点：哈希链只校验「已存在的记录之间」的连续性。把最新的若干条
+// 整段删掉之后，剩下的仍是一条完全自洽的链，Verify 会返回 OK——这是无密钥
+// 链（甚至带密钥链）在本地视角的固有盲区，因为本机不知道「原本应该有多少条」。
+//
+// 锚点文件记录「最新一条的 seq + hash」，配了密钥时再加 HMAC。Verify 要求
+// 「锚点指向的 seq 必须存在，且该条记录的 hash 与锚点一致」：
+//   - 删掉尾部记录而锚点未动 → 锚点 seq 超过现存最大 seq，或该 seq 记录的
+//     hash 不符 → 立刻暴露；
+//   - 连锚点一起伪造 → 没有密钥算不出合法 MAC（带密钥时）；
+//   - 把「记录 + 锚点」一起回滚到某个更早的、历史真实状态 → **本地仍不可
+//     检测**（经典截断/回滚攻击）。这一层只能靠站外集中审计的 Seq 游标兜底，
+//     已如实写进对照表。
+
+// anchor 是锚点文件内容。
+type anchor struct {
+	Seq  uint64 `json:"seq"`
+	Hash string `json:"hash"`
+	MAC  string `json:"mac,omitempty"`
+}
+
+// anchorMAC 计算锚点的 MAC（域标签分隔，避免与记录哈希互为伪造材料）。
+func anchorMAC(a anchor, key []byte) string {
+	m := hmac.New(sha256.New, key)
+	_, _ = m.Write([]byte("uic:audit:anchor:v1|"))
+	_, _ = m.Write([]byte(strconv.FormatUint(a.Seq, 10)))
+	_, _ = m.Write([]byte("|"))
+	_, _ = m.Write([]byte(a.Hash))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// writeAnchorLocked 原子写锚点（先写临时文件再 rename，掉电不会留下半截）。
+func (s *Store) writeAnchorLocked(r Record) error {
+	a := anchor{Seq: r.Seq, Hash: r.Hash}
+	if len(s.chainKey) > 0 {
+		a.MAC = anchorMAC(a, s.chainKey)
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return fmt.Errorf("audit: encode anchor: %w", err)
+	}
+	tmp := s.anchorPath + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("audit: write anchor: %w", err)
+	}
+	if err := os.Rename(tmp, s.anchorPath); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("audit: publish anchor: %w", err)
+	}
+	return nil
+}
+
+// readAnchor 读锚点。返回 ok=false 表示文件不存在（例如首次启动或老版本
+// 升级上来——那时没有任何锚点，不是错误）。
+func readAnchor(path string) (anchor, bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return anchor{}, false, nil
+		}
+		return anchor{}, false, err
+	}
+	var a anchor
+	if err := json.Unmarshal(bytes.TrimSpace(b), &a); err != nil {
+		return anchor{}, false, fmt.Errorf("audit: decode anchor: %w", err)
+	}
+	return a, true, nil
 }
 
 // readSegment 读取整段。审计量小，读全文件比维护偏移索引简单得多；

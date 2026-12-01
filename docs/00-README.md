@@ -1747,7 +1747,7 @@ go test -coverprofile=c.out ./... && go tool cover -func=c.out | tail -1
 | GET | `/api/v1/history?device=&point=&from=&to=&step=&agg=&limit=` | 历史查询（原始点 / 定步长聚合） |
 | GET | `/api/v1/diagnostics/bundle` | 诊断 zip（配置脱敏） |
 | GET | `/api/v1/audit?user=&role=&action=&result=&q=&from=&to=&limit=&cursor=` | 审计查询（倒序 + 游标） |
-| GET | `/api/v1/audit/verify` | 校验哈希链，指出第一条不一致记录 |
+| GET | `/api/v1/audit/verify` | 校验哈希链与尾部锚点，指出第一条不一致记录（附 `keyed`/`unkeyed` 计数） |
 | GET | `/api/v1/audit/stats` | 审计水位（条数/段数/字节/最后序号） |
 
 OPC UA 服务端（同一份点位表的另一个出口）：
@@ -1850,7 +1850,7 @@ OPC UA 服务端（同一份点位表的另一个出口）：
 | 配置版本/回滚/diff | ✅ | 内容哈希版本、快照、原子写、失败自动恢复、回滚缺版本返回 404 |
 | 认证与授权 | ✅ | 多身份静态 Token（`server.users`，`token` 或 `tokenSha256`）；Token 先 SHA-256 再定长比较；三角色九权限按动作划分，`viewer ⊆ operator ⊆ admin`，未知角色/权限全拒；高危命令 handler 内二次判定；凭据表整体热替换，删掉的用户下一条请求即 401 |
 | 认证的边界 | ⚠️ | 不做会话/口令/过期/自助轮换（见 ADR-0003）；不做账户锁定与失败次数限制；未配置凭据时进入 open 模式并告警，不生成默认口令 |
-| 审计 | ✅ | 写入/命令/报警确认/配置变更/越权尝试逐条落盘（写入按点位逐项）；NDJSON 分段 + SHA-256 哈希链（`seq`/`prev`/`hash`）；`/audit` 倒序游标查询、`/audit/verify` 指认第一条不一致记录、`/audit/stats` 水位；默认开启，写失败只计数不阻断业务 |
+| 审计 | ✅ | 写入/命令/报警确认/配置变更/越权尝试逐条落盘（写入按点位逐项）；NDJSON 分段 + 哈希链（默认 SHA-256，配 `UIC_AUDIT_CHAIN_KEY` 时 HMAC-SHA256 + MAC 尾部锚点，可防本地无密钥者伪造与删尾）+ `/audit` 倒序游标查询、`/audit/verify` 指认第一条不一致记录（含 `keyed`/`unkeyed` 计数）、`/audit/stats` 水位；默认开启，写失败只计数不阻断业务 |
 | 审计的边界 | ⚠️ | 不加密（能读文件即可看内容，但不含凭据）；哈希链不能自证「从第一段开始整体重写」（需外部锚点，Wave 2）；`dir`/`maxBytes`/`segmentBytes`/`maxAge` 改动需重启，其余即时生效 |
 | TLS | ✅ | `server.tls.enabled` + `certFile`/`keyFile`（CA 签发，来源可信）；或 `auto:true` 启动时生成自签证书（免证书分发、传输加密，详见 `internal/tlscert`）。**fail-closed**：`enabled` 却既无证书文件也无 `auto` 时配置期直接拒绝（`config.validateServerTLS`），不再静默回退明文——这是等保 2.0 安全通信与 NFR §8 红线的要求 |
 | `uic token` | ✅ | 生成 ≥16 字符 base64url Token + `tokenSha256` + 可直接粘贴的 `server.users` 片段（`-count` / `-json`） |

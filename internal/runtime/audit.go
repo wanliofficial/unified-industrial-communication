@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,11 +45,16 @@ func (r *Runtime) openAudit(f *config.File) error {
 	sameDir := r.audit != nil && auditDir(r.audit) == a.Dir
 	if !sameDir {
 		r.closeForwarder()
+		chainKey, err := auditChainKeyFromEnv()
+		if err != nil {
+			return httpapi.Errf(http.StatusUnprocessableEntity, "config.invalid_audit_chain_key", "%v", err)
+		}
 		store, err := audit.Open(audit.Options{
 			Dir:          a.Dir,
 			MaxBytes:     a.MaxBytes,
 			MaxAge:       a.MaxAge.Duration(),
 			SegmentBytes: a.SegmentBytes,
+			ChainKey:     chainKey,
 			Log:          r.log,
 		})
 		if err != nil {
@@ -74,6 +81,33 @@ func auditDir(s *audit.Store) string { return s.Dir() }
 // auditForwardSecretEnv 是外发 HMAC 密钥的环境变量名。密钥刻意不进配置：避免
 // 随配置快照/备份/版本库扩散，也让「拿到配置」不等于「能伪造外发流量」。
 const auditForwardSecretEnv = "UIC_AUDIT_FORWARD_SECRET"
+
+// auditChainKeyEnv 是审计链 MAC 密钥的环境变量名（hex，≥16 字节，建议 32）。
+//
+// 与配置分离的理由同外发密钥：链密钥一旦随配置快照/备份扩散，「有写权限但拿不到
+// 密钥」的攻击者假设就不成立了。未设置时保持历史的无密钥链并告警（见 audit.Open）。
+const auditChainKeyEnv = "UIC_AUDIT_CHAIN_KEY"
+
+// auditChainKeyMinBytes 是链密钥的最小长度：128 位对称强度下限。
+const auditChainKeyMinBytes = 16
+
+// auditChainKeyFromEnv 读取并校验链密钥。**显式配置了却非法**必须让配置失败：
+// 静默退回无密钥链，会让「配了密钥」的部署以为审计已防伪造，实际没有。
+func auditChainKeyFromEnv() ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv(auditChainKeyEnv))
+	if raw == "" {
+		return nil, nil
+	}
+	b, err := hex.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("audit: %s is not valid hex: %w", auditChainKeyEnv, err)
+	}
+	if len(b) < auditChainKeyMinBytes {
+		return nil, fmt.Errorf("audit: %s must be at least %d bytes, got %d",
+			auditChainKeyEnv, auditChainKeyMinBytes, len(b))
+	}
+	return b, nil
+}
 
 // startForwarder 从配置构造外发器。密钥来自环境变量；缺失时仅依赖 TLS（仍安全，
 // 但收集端无法验签）。任何构造失败都让配置失败：宁可拒绝启用，不要静默退化成

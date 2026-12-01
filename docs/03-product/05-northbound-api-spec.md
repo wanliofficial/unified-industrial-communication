@@ -1278,16 +1278,25 @@ Wave 1 的目标是「边缘网关 + 少量运维客户端」，不是面向终�
 - `seq` 连续递增，重启后从上一段尾部续号；
 - `hash = SHA-256(规范化字段 + prev)`，字段边界用「长度:内容」编码，避免
   值里塞分隔符构造碰撞；
+- **配了链密钥（环境变量 `UIC_AUDIT_CHAIN_KEY`，hex ≥16 字节）时** `hash`
+  改为 HMAC-SHA256，且每条记录带 `alg: "hmac-sha256:v1"`：无密钥者无法为重算
+  篡改内容得到合法 `hash`。历史记录（`alg` 空/`sha256`）继续按 SHA-256 校验，
+  链按 `prev` 值相连，故「先无密钥、后配密钥」的存量审计仍可逐条校验；
+- **尾部锚点** `audit.anchor.json`（0o600）记录最新一条的 `seq`/`hash`（配密钥
+  时再加 MAC）。校验要求锚点指向的记录存在且 `hash` 一致——删尾、整份删除会
+  被抓住（哈希链自身看不见删尾，因为剩下的仍是一条自洽的链）；
 - 整段淘汰（保留策略）后链仍可从新起点校验；
 - 尾部半行（掉电）不参与校验，新记录写入新段。
 
 ```
 GET /api/v1/audit/verify
-{ "status": "ok", "checked": 1024, "brokenAt": 0, "reason": "" }
+{ "status": "ok", "checked": 1024, "keyed": 1024, "unkeyed": 0, "brokenAt": 0, "reason": "" }
 ```
 
 被篡改或整条删除时 `brokenAt` 指向第一条不一致的记录，`reason` 说明是
-`hash mismatch` 还是 `seq gap`。
+`hash mismatch`、`seq gap`、锚点不符（`tail records deleted` / `anchor MAC
+mismatch`）还是「带 MAC 的记录缺链密钥无法校验」。`keyed`/`unkeyed` 如实披露
+有多少记录处在「有 MAC 保护」与「仅无密钥哈希」两档，便于判断防伪造强度。
 
 #### 4.10.3 查询
 

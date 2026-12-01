@@ -169,7 +169,7 @@
 | FR-OPS-01 | Web 控制台（登录、设备、点位、监视、日志、配置） | M | 主要流程无需改配置文件 |
 | FR-OPS-02 | 认证（多身份静态 Token） | M | 一个 Token 一个具名用户；无凭据时进入 open 模式并在启动横幅/日志明示（会话与强制改密留 Wave 2，理由见 API 规范 §4.9.1） |
 | FR-OPS-03 | RBAC（操作级） | S | 三个内置角色 `viewer`/`operator`/`admin`、九项按动作定义的权限；未知角色/权限一律拒绝 |
-| FR-OPS-04 | 审计日志（认证/授权/配置/写操作） | S | 可按时间/用户/动作/结果查询；NDJSON + SHA-256 哈希链，`/audit/verify` 指认第一条被改动的记录 |
+| FR-OPS-04 | 审计日志（认证/授权/配置/写操作） | S | 可按时间/用户/动作/结果查询；NDJSON + 哈希链（默认 SHA-256，配 `UIC_AUDIT_CHAIN_KEY` 时 HMAC-SHA256）与 MAC 尾部锚点，`/audit/verify` 指认第一条被改动的记录 |
 | FR-OPS-05 | 指标（Prometheus 文本格式） | M | 每设备/通道/协议/北向均有指标 |
 | FR-OPS-06 | 健康检查三级（live / ready / business） | M | 见 API 规范 |
 | FR-OPS-07 | 诊断包（脱敏配置 + 日志 + 指标 + 版本） | S | 一键下载 |
