@@ -39,6 +39,7 @@ internal static class EngineTests
         tests.Add(new TestCase("engine/point_interval_overrides_device_period", PointIntervalOverridesDevicePeriod));
         tests.Add(new TestCase("engine/point_interval_failure_is_scoped_to_due_bucket", PointIntervalFailureIsScoped));
         tests.Add(new TestCase("engine/due_buckets_merge_into_one_read", DueBucketsMergeIntoOneRead));
+        tests.Add(new TestCase("engine/sample_carries_three_timestamps", SampleCarriesThreeTimestamps));
     }
 
     /// <summary>
@@ -613,6 +614,134 @@ internal static class EngineTests
                     _owner.Leave();
                 }
             }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// FR-RUN-07：生产采集路径（<see cref="DeviceActor"/> → <see cref="Pipeline.Process"/>）必须把
+    /// 三个时标逐字段真实填对——<c>DeviceTime</c>（对端给的时刻，原样透传）、<c>CollectedAt</c>
+    /// （采集发生的墙钟）、<c>MonoAt</c>（同一采集的单调时刻）。此前 <c>pipeline/*</c> 全是手工构造
+    /// 的 <see cref="Sample"/>，只验证加工逻辑；驱动层用例（opcua/mqtt/bacnet）只验证 <see cref="RawSample"/>
+    /// 带对端时标。**没有一条用例走过「真实 actor 采集 → Pipeline 填三时标 → 落缓存」的完整链路**，
+    /// 所以谁把 <c>MonoAt</c> 漏填、或把 <c>DeviceTime</c> 用采集墙钟覆盖、或 <c>CollectedAt</c>
+    /// 填成常量，都无人发现。
+    ///
+    /// 断言三件事：① 驱动给的 <c>DeviceTime</c> 原样出现在样本里（不能被采集时刻顶替）；
+    /// ② <c>CollectedAt</c> 落在真实采集窗口内、逐轮不回退；③ <c>MonoAt</c> 非空，且两轮之间的
+    /// 单调 Δt 与墙钟 Δt 一致——这是「它真的是归一化的单调时间，而不是 0/常量/乱填」的最强证据：
+    /// 若把 <c>monoNow</c> 漏传（<c>MonoAt=null</c>）或填常量，Δt 会对不上。
+    /// </summary>
+    private static Task SampleCarriesThreeTimestamps(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var driver = new TimestampDriver();
+            var device = new Device
+            {
+                Id = "dev-1",
+                ChannelId = "ch-1",
+                Interval = TimeSpan.FromMilliseconds(250),
+                Points = new List<Point>
+                {
+                    new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                },
+            };
+            var channel = new Channel
+            {
+                Id = "ch-1",
+                Protocol = "timestamp",
+                Transport = "none",
+                MaxConcurrency = 1,
+                Timeout = TimeSpan.FromSeconds(2),
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+            };
+
+            var cache = new PointCache();
+            var actor = new DeviceActor(
+                device, channel, driver, cache, new ChannelGate(1),
+                NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+
+            var before = DateTimeOffset.UtcNow;
+            actor.Start();
+
+            // Seq 每轮都递增（与「值是否变化」无关），按它收集两条不同轮次的样本。
+            var seen = new SortedDictionary<ulong, Sample>();
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromSeconds(10) && seen.Count < 2)
+            {
+                var sample = cache.Get("dev-1", "a");
+                if (sample is not null) seen[sample.Seq] = sample;
+                await Task.Delay(5, t.Ct);
+            }
+
+            await actor.StopAsync();
+            var after = DateTimeOffset.UtcNow;
+
+            t.Equal(2, seen.Count, "two collection rounds were observed");
+            var first = seen.Values.First();
+            var last = seen.Values.Last();
+
+            // ① 对端时标原样透传：采集时刻不能顶替设备时刻。
+            t.Equal<DateTimeOffset?>(driver.DeviceStamp, first.DeviceTime,
+                "the driver's device time is carried into the sample");
+            t.Equal<DateTimeOffset?>(driver.DeviceStamp, last.DeviceTime,
+                "the device time is carried on every round");
+
+            // ② 采集墙钟：落在真实窗口内，逐轮不回退。
+            t.Ok(first.CollectedAt >= before && last.CollectedAt <= after,
+                $"CollectedAt falls inside the collection window (before={before:O}, first={first.CollectedAt:O}, last={last.CollectedAt:O}, after={after:O})");
+            t.Ok(last.CollectedAt >= first.CollectedAt, "CollectedAt does not go backwards");
+
+            // ③ 单调时刻：真的被填，且与墙钟测同一段真实时间。
+            t.Ok(first.MonoAt is not null, "the monotonic stamp is filled by the collection path");
+            t.Ok(last.MonoAt is not null, "the monotonic stamp is filled on every round");
+
+            var monoSeconds = (last.MonoAt!.Value - first.MonoAt!.Value) / (double)TimeSpan.TicksPerSecond;
+            var wallSeconds = (last.CollectedAt - first.CollectedAt).TotalSeconds;
+            t.Ok(monoSeconds > 0, $"the monotonic clock advances between rounds (got {monoSeconds:0.###}s)");
+            t.Ok(Math.Abs(monoSeconds - wallSeconds) < 0.1,
+                $"the monotonic delta matches the wall delta (mono={monoSeconds:0.###}s, wall={wallSeconds:0.###}s)");
+        });
+    }
+
+    /// <summary>每轮返回一个固定对端时标（<c>DeviceStamp</c>）与递增值的驱动。</summary>
+    private sealed class TimestampDriver : IDriver
+    {
+        public readonly DateTimeOffset DeviceStamp = new(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+        private long _value;
+
+        public DriverMeta Meta { get; } = new()
+        {
+            Id = "timestamp",
+            Name = "时标驱动",
+            Transports = new[] { "none" },
+            Roles = new[] { DriverRole.Master },
+        };
+
+        public IConn Open(OpenContext context) => new Conn(this);
+
+        private sealed class Conn(TimestampDriver owner) : IConn
+        {
+            public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
+
+            public Task<IReadOnlyList<RawSample>> ReadAsync(
+                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+            {
+                var value = Interlocked.Increment(ref owner._value);
+                IReadOnlyList<RawSample> samples = spans
+                    .SelectMany(s => s.Points)
+                    .Select(p => new RawSample(
+                        p.Id, DataValue.Number(p.DataType, value), Quality.Good, owner.DeviceStamp))
+                    .ToArray();
+                return Task.FromResult(samples);
+            }
+
+            public Task<IReadOnlyList<WriteResult>> WriteAsync(
+                IReadOnlyList<WriteCommand> commands, CancellationToken ct)
+                => Task.FromResult<IReadOnlyList<WriteResult>>(Array.Empty<WriteResult>());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
