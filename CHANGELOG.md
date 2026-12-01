@@ -308,11 +308,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `safeCycleCall`（包裹 `Collect`/`Probe`）与 `safeClose`（包裹 `Close`，含 `Remove`
   与调度器 `Close()` 两处），把 panic 收敛成 `ErrInternal`：计入熔断、走退避，
   反复 panic 后进入慢速探活而非每周期崩一次；同时记 `uic_driver_panics_total` 与
-  完整栈日志，不吞证据、不影响其它设备。测试 `TestCollectPanicIsContained`（端到端
+  完整栈日志，不吞证据、不影响其它设备。**写路径同样收口**（`safeWrite` 包裹
+  `SubmitWrite` 的 `fn`）：写的调用方不止 HTTP——从站主站（Modbus slave 的 writer、
+  OPC UA server）经 `Runtime.Write → SubmitWrite` 触发下游写，跑在各自的 server
+  协程里、没有 HTTP handler 的 `recover`，驱动在写里 panic 同样会崩进程，故 recover
+  落在调度器这一层对所有调用方统一生效。测试 `TestCollectPanicIsContained`（端到端
   真跑调度 goroutine）、`TestSafeCycleCallRecoversPanic`、`TestSafeCloseRecoversPanic`、
-  `TestRemoveClosePanicIsContained`、`TestSchedulerClosePanicIsContained`；5 个变异体
-  （吞掉 panic、panic 记成不计熔断的错误类、`safeClose` 吞掉、Remove/Close 接线回退
-  成裸 `Close`）均先编译通过再变红。
+  `TestRemoveClosePanicIsContained`、`TestSchedulerClosePanicIsContained`、
+  `TestSubmitWritePanicIsContained`（含写 panic 后 slot/gate 未泄漏的正对照）；7 个
+  变异体（吞掉 collect panic、panic 记成不计熔断的错误类、`safeClose` 吞掉、Remove/
+  Close 接线回退成裸 `Close`、`safeWrite` 吞掉、写路径回退成裸 `fn`）均先编译通过再变红。
 
 ## [0.1.0] - 2026-11-29
 

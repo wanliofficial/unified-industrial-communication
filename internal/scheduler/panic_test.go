@@ -213,3 +213,35 @@ func TestSchedulerClosePanicIsContained(t *testing.T) {
 		t.Fatal("close panic via scheduler Close not counted")
 	}
 }
+
+// TestSubmitWritePanicIsContained 钉住写路径的 panic 收敛。写不只来自 HTTP：
+// 从站主站（Modbus slave、OPC UA server）也经 SubmitWrite 触发下游写，且在各自
+// 的 server 协程里、没有 HTTP 的 recover——驱动在写里 panic 必须在这里被拦下。
+func TestSubmitWritePanicIsContained(t *testing.T) {
+	met := newRecMet()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(Options{Tick: 2 * time.Millisecond}, nil, met)
+	s.Start(ctx)
+	t.Cleanup(func() { cancel(); s.Close(2 * time.Second) })
+
+	tgt := &panicTarget{}
+	if err := s.Add(dev("d1", time.Hour, true), chan1(1), tgt); err != nil {
+		t.Fatal(err)
+	}
+	err := s.SubmitWrite(context.Background(), "d1", func(context.Context) error {
+		panic("boom: write parsing overflowed a register")
+	})
+	if err == nil {
+		t.Fatal("write panic must surface as an error, not nil")
+	}
+	if got := driver.KindOf(err); got != driver.ErrInternal {
+		t.Fatalf("write panic kind = %q, want internal", got)
+	}
+	if met.count("uic_driver_panics_total") < 1 {
+		t.Fatal("write panic not counted in uic_driver_panics_total")
+	}
+	// 写 panic 后 slot/gate 必须已释放：设备仍能被正常写入。
+	if err := s.SubmitWrite(context.Background(), "d1", func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("subsequent write failed (slot/gate leaked): %v", err)
+	}
+}

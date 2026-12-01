@@ -413,6 +413,27 @@ func (s *Scheduler) safeClose(d *device) {
 	_ = d.target.Close()
 }
 
+// safeWrite 执行一次驱动写操作，并把 panic 收敛成 ErrInternal。
+//
+// 写的调用方不止 HTTP：从站主站（Modbus slave 的 writer、OPC UA server）也会
+// 经 Runtime.Write → SubmitWrite 触发对下游设备的写。这些路径跑在各自的
+// server 协程里，**没有** HTTP handler 的 recover——驱动在写里 panic（对端返回
+// 畸形应答、地址计算越界）就会直接崩进程。所以 recover 必须落在调度器这一层，
+// 对所有调用方统一生效。
+func (s *Scheduler) safeWrite(d *device, ctx context.Context, fn func(context.Context) error) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.inc("uic_driver_panics_total", obs.Labels{"device": d.id, "protocol": d.ch.Protocol, "op": "write"})
+			s.log.Error("driver_panic",
+				"device", d.id, "channel", d.ch.Protocol, "op", "write",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			err = driver.E(driver.ErrInternal, "write", d.id,
+				fmt.Sprintf("driver panicked during write: %v", rec), false, nil)
+		}
+	}()
+	return fn(ctx)
+}
+
 func (s *Scheduler) finish(d *device, gen uint64, dur time.Duration, collect bool, err error) {
 	now := s.now()
 
@@ -757,7 +778,7 @@ func (s *Scheduler) SubmitWrite(ctx context.Context, id string, fn func(ctx cont
 	d.lastAttempt = s.now()
 	d.mu.Unlock()
 
-	err := fn(wctx)
+	err := s.safeWrite(d, wctx, fn)
 	if err == nil {
 		s.inc("uic_write_total", obs.Labels{"device": id, "status": "ok"})
 	} else {
