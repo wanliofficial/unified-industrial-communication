@@ -1076,6 +1076,9 @@ internal static class ContractTests
             t.Equal("supported", Cap(modbus, "bitAccess"), "modbus supports bit access");
             t.Equal("unsupported", Cap(modbus, "subscribe"), "modbus master has no subscriptions");
             t.Equal("unsupported", Cap(modbus, "browse"), "modbus has no address space to browse");
+            // FR-COL-08 要求 API 投影逐项断言全部能力四态；modbus-tcp 此前缺这两项。
+            t.Equal("unsupported", Cap(modbus, "discovery"), "modbus has no discovery");
+            t.Equal("unsupported", Cap(modbus, "structTypes"), "modbus has no structured types");
 
             t.Equal("master", modbus.GetProperty("roles")[0].GetString(), "modbus is a master");
             t.Equal("register", modbus.GetProperty("addressKinds")[0].GetString(), "modbus uses register addressing");
@@ -1090,11 +1093,19 @@ internal static class ContractTests
             t.Equal("supported", Cap(virtualDriver, "write"), "the virtual device accepts writes");
             t.Equal("supported", Cap(virtualDriver, "multiRead"), "the virtual device batches reads");
             t.Equal("supported", Cap(virtualDriver, "bitAccess"), "the virtual device supports bit access");
+            t.Equal("unsupported", Cap(virtualDriver, "structTypes"), "the virtual device has no structured types");
 
             var mqtt = byId["mqtt"];
             t.Equal("supported", Cap(mqtt, "read"), "mqtt can read from its subscription cache");
             t.Equal("unsupported", Cap(mqtt, "write"), "the mqtt southbound driver is read-only");
             t.Equal("supported", Cap(mqtt, "subscribe"), "mqtt is subscription based");
+            // 此前 mqtt 只断言了 read/write/subscribe 三项，而 FR-COL-08 声称 API 投影逐项断言
+            // 「读写/批量/位访问/订阅/浏览/发现」——剩下五项（尤其 multiRead 是 true）没有断言。
+            t.Equal("supported", Cap(mqtt, "multiRead"), "the mqtt driver batches reads from its cache");
+            t.Equal("unsupported", Cap(mqtt, "bitAccess"), "the mqtt southbound driver has no bit access");
+            t.Equal("unsupported", Cap(mqtt, "browse"), "the mqtt southbound driver has no address space to browse");
+            t.Equal("unsupported", Cap(mqtt, "discovery"), "the mqtt southbound driver has no discovery");
+            t.Equal("unsupported", Cap(mqtt, "structTypes"), "the mqtt southbound driver has no structured types");
             t.Equal("symbol", mqtt.GetProperty("addressKinds")[0].GetString(),
                 "mqtt addresses points by topic (symbol addressing)");
 
