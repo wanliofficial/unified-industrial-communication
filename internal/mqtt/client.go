@@ -204,7 +204,11 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	deadline := time.Now().Add(c.opt.ConnectTimeout)
 	_ = conn.SetDeadline(deadline)
-	if err := writeAll(conn, pkt); err != nil {
+	err = writeAll(conn, pkt)
+	// CONNECT 报文里带 Password 明文：写出去之后（无论成败）立即清零，
+	// 不让它随连接的生命周期一直驻留（等保剩余信息保护：敏感信息用后清除）。
+	wipe(pkt)
+	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("mqtt: send connect: %w", err)
 	}

@@ -35,6 +35,7 @@ import (
 	"uic/internal/model"
 	"uic/internal/mqtt"
 	"uic/internal/rbac"
+	isecret "uic/internal/secret"
 	"uic/internal/tlscert"
 )
 
@@ -1666,6 +1667,11 @@ func Open(path, dataDir string) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: read %s: %w", path, err)
 	}
+	// 配置正文用后清零：未注入 KEK 时配置文件里的通道凭据是明文（向后兼容），
+	// 注入 KEK 后是密文——两种都不该在解析完成后继续以整份字节驻留在堆上
+	// （等保剩余信息保护：敏感信息用后清除）。后续逻辑只用解析出来的 f 与
+	// 重新封装的 full，不再读 raw。
+	defer wipe(raw)
 	var f File
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("config: parse %s: %w", path, err)
@@ -1716,6 +1722,11 @@ func Open(path, dataDir string) (*Manager, error) {
 	}
 	return m, nil
 }
+
+// wipe 是包内清零的接缝。真实实现是 secret.Wipe；测试里替换为 spyWipe，
+// 用来断言「配置文件正文在解析完成后确实被清零」。清零本身不可观察，只能
+// 通过它留下的痕迹（被清空的缓冲内容）证明它发生过。
+var wipe = isecret.Wipe
 
 // Path 返回配置文件路径。
 func (m *Manager) Path() string { return m.path }
@@ -1863,7 +1874,7 @@ func (m *Manager) currentVersion() (string, error) {
 
 // Rollback 回滚到指定版本。回滚本身产生一个新版本（内容等于目标版本）。
 func (m *Manager) Rollback(version string) (ApplyResult, error) {
-	f, raw, err := m.loadVersion(version)
+	f, err := m.loadVersion(version)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -1877,7 +1888,6 @@ func (m *Manager) Rollback(version string) (ApplyResult, error) {
 	m.state.Status = "rolled_back"
 	m.state.UpdatedAt = time.Now().UTC()
 	if err := m.saveState(); err != nil {
-		_ = raw
 		m.mu.Unlock()
 		return res, err
 	}
@@ -1919,7 +1929,7 @@ func (m *Manager) Versions() []VersionInfo {
 
 // VersionConfig 读取指定版本的内容。
 func (m *Manager) VersionConfig(version string) (*File, error) {
-	f, _, err := m.loadVersion(version)
+	f, err := m.loadVersion(version)
 	return f, err
 }
 
@@ -1984,9 +1994,15 @@ func (m *Manager) Diff(from, to string) (Diff, error) {
 	return computeDiff(a, b, from, to), nil
 }
 
-func (m *Manager) loadVersion(version string) (*File, []byte, error) {
+// loadVersion 读取并校验指定版本的内容。
+//
+// 刻意不返回原始字节：快照正文里带通道凭据（未注入 KEK 时是明文），把它交给
+// 调用方只会多一份不易追踪的副本——两个调用方（Rollback / VersionConfig）都
+// 不需要它。版本哈希校验在本函数内完成后，正文缓冲立即清零（等保剩余信息
+// 保护：敏感信息用后清除）。
+func (m *Manager) loadVersion(version string) (*File, error) {
 	if version == "" {
-		return nil, nil, ErrVersionNotFound
+		return nil, ErrVersionNotFound
 	}
 	p := m.snapshotPath(version)
 	raw, err := os.ReadFile(p)
@@ -1994,26 +2010,27 @@ func (m *Manager) loadVersion(version string) (*File, []byte, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			// 「版本不存在」是客户端错误（404），不是应用失败（422）：
 			// 上层据此区分「你给错了版本号」与「配置本身有问题」。
-			return nil, nil, fmt.Errorf("%w: %s", ErrVersionNotFound, version)
+			return nil, fmt.Errorf("%w: %s", ErrVersionNotFound, version)
 		}
-		return nil, nil, fmt.Errorf("config: version %s: %w", version, err)
+		return nil, fmt.Errorf("config: version %s: %w", version, err)
 	}
+	defer wipe(raw)
 	var f File
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, nil, fmt.Errorf("config: version %s: %w", version, err)
+		return nil, fmt.Errorf("config: version %s: %w", version, err)
 	}
 	// 信封解密：快照里的通道凭据是加密的（enc:v1: 前缀），读盘后解密还原成
 	// 明文给调用方（Rollback 用）。未注入 KEK 时跳过（原样返回，明文配置）。
 	if err := m.decryptChannelSecrets(&f); err != nil {
-		return nil, nil, fmt.Errorf("config: version %s: %w", version, err)
+		return nil, fmt.Errorf("config: version %s: %w", version, err)
 	}
 	if VersionOf(raw) != version {
-		return nil, nil, fmt.Errorf("config: version %s: snapshot content hash mismatch", version)
+		return nil, fmt.Errorf("config: version %s: snapshot content hash mismatch", version)
 	}
 	if err := f.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("config: version %s invalid: %w", version, err)
+		return nil, fmt.Errorf("config: version %s invalid: %w", version, err)
 	}
-	return &f, raw, nil
+	return &f, nil
 }
 
 func (m *Manager) snapshotPath(version string) string {

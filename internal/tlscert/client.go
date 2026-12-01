@@ -49,12 +49,17 @@ func ClientConfig(o ClientOptions) (*tls.Config, error) {
 	}
 
 	if o.CAFile != "" {
-		pem, err := os.ReadFile(o.CAFile)
+		caPEM, err := os.ReadFile(o.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("tlscert: read CA %q: %w", o.CAFile, err)
 		}
 		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
+		// AppendCertsFromPEM 会把证书解析进 pool，之后这份缓冲不再被需要。
+		// 它只是公开的信任锚（不是私钥），但仍按「用后清零」的同一姿势处理：
+		// CA 文件路径由运维任意配置，指向什么内容本包无从预判。
+		ok := pool.AppendCertsFromPEM(caPEM)
+		wipe(caPEM)
+		if !ok {
 			return nil, fmt.Errorf("tlscert: CA file %q contains no valid PEM certificate", o.CAFile)
 		}
 		cfg.RootCAs = pool
@@ -64,7 +69,20 @@ func ClientConfig(o ClientOptions) (*tls.Config, error) {
 		return nil, errors.New("tlscert: client cert and key must be configured together")
 	}
 	if o.CertFile != "" {
-		pair, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
+		// 不用 tls.LoadX509KeyPair：它在库内部把私钥读进缓冲、解析完就交给 GC，
+		// 调用方没有任何句柄可以清零——那正是「剩余信息保护」要收的口子。
+		// 这里显式读取两份文件、填进 tls.Certificate、再清零私钥 PEM。
+		certPEM, err := os.ReadFile(o.CertFile)
+		if err != nil {
+			return nil, fmt.Errorf("tlscert: load client certificate: read %q: %w", o.CertFile, err)
+		}
+		keyPEM, err := os.ReadFile(o.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("tlscert: load client certificate: read key %q: %w", o.KeyFile, err)
+		}
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
+		// 失败路径同样清零：错误分支不会更安全。
+		wipe(keyPEM)
 		if err != nil {
 			return nil, fmt.Errorf("tlscert: load client certificate: %w", err)
 		}

@@ -24,7 +24,14 @@ import (
 	"math/big"
 	"net"
 	"time"
+
+	"uic/internal/secret"
 )
+
+// wipe 是包内清零的接缝。真实实现是 secret.Wipe；测试里替换为 spyWipe，
+// 用来断言「私钥 PEM/DER 缓冲在解析后确实被清零」。清零本身不可观察，只能
+// 通过它留下的痕迹（被清空的缓冲内容）证明它发生过。
+var wipe = secret.Wipe
 
 // DefaultTTL 是自动生成的自签证书默认有效期。
 //
@@ -87,6 +94,12 @@ func Generate(host string, ttl time.Duration) (tls.Certificate, error) {
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	// 私钥材料用后清零：X509KeyPair 已经把 keyPEM 解析进 pair.PrivateKey，
+	// 这两份明文缓冲（PEM 与其中的 DER）没有理由继续留在堆上——它们正是
+	// 这张证书的私钥，泄露即等于这张证书被他人冒用（等保剩余信息保护：
+	// 敏感信息用后清除）。失败路径同样要清：错误分支不会更安全。
+	wipe(keyPEM)
+	wipe(keyDER)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("tlscert: load key pair: %w", err)
 	}

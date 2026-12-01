@@ -660,13 +660,31 @@ http 与内嵌凭据），POST 成功才推进游标，失败/空洞/链重置�
 方资产，格式对任何接收方可解析）、不阻塞审计写入（外发是独立协程）。
 
 **敏感材料用后清零**：`internal/secret.Wipe` 在敏感 `[]byte` 用完后逐字节置零
-（写零汇进逃逸到全局的 blackhole 抵抗死存储消除），接进两处真实密钥——配置信封
-的 KEK（`injectConfigKEK` 在 `SetKEK` 拷出副本后清零环境变量解出的字节 / token
-派生结果）与 `release sign` 的 hex 解码私钥（签名 + 推导公钥后清零）。这是
-「纵深防御的尽力而为」，不是密码学保证：Go 的 string 不可变，命令行 hex 私钥、
-`os.Getenv` 原始字符串无法原地清零（语言层固有限制，`secret` 包注释如实声明），
-GC 拷贝 / 寄存器残留 / core dump 仍可能带出密钥，彻底消除需靠进程内存锁定 / 安全
-交换分区 / 禁 core 等 OS/部署手段。
+（写零汇进逃逸到全局的 blackhole 抵抗死存储消除），接进 7 条真实材料路径：
+
+| 路径 | 被清的材料 |
+| --- | --- |
+| `injectConfigKEK` | 环境变量解出的 KEK 字节 / 由 token 派生的 KEK |
+| `release sign` → `release.Sign` | hex 解码出的 ed25519 私钥（含真正喂给 `ed25519.Sign` 的那份） |
+| `envelope.Encrypt` / `Decrypt` | 明文 `[]byte` 副本、GCM 明文、base64 解码缓冲（失败分支也清） |
+| `tlscert.Generate` | 自签私钥的 PEM 与 DER |
+| `tlscert.ClientConfig` | 出站 mTLS 客户端私钥 PEM、CA PEM |
+| `config.Open` / `loadVersion` | 配置文件正文、版本快照正文 |
+| `mqtt.ConnectPacket` / `Client.Connect` | CONNECT 报文正文与写出后的完整报文（含明文 Password） |
+
+其中 `tlscert.ClientConfig` 特意不用 `tls.LoadX509KeyPair`：它把私钥读进库内缓冲、
+解析完就交给 GC，调用方拿不到句柄去清零——要清零只能自己读取。`config.loadVersion`
+也因此不再把原始字节返回给调用方（两个调用方都不需要）。
+
+这是「纵深防御的尽力而为」，不是密码学保证：Go 的 string 不可变，命令行 hex 私钥、
+`os.Getenv` 原始字符串、配置里解析出的 `Password` 字段、`tls.Certificate` 内已解析
+的私钥结构都无法原地清零（语言层固有限制，`secret` 包注释如实声明），GC 拷贝 /
+寄存器残留 / core dump 仍可能带出密钥，彻底消除需靠进程内存锁定 / 安全交换分区 /
+禁 core 等 OS/部署手段。
+
+另一个实现约束：Go 规范不保证 `string(b)` 复制（编译器可复用底层数组），所以
+「先转 string 再清零 b」会把返回值一起抹掉。需要先清零后使用的路径（如
+`envelope.Decrypt`）一律显式复制再清。
 
 ### 11.5 窗口聚合（`WindowStats`）
 

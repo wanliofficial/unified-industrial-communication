@@ -16,7 +16,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"uic/internal/secret"
 )
+
+// wipe 是包内清零的接缝。真实实现是 secret.Wipe；测试里替换为 spyWipe，
+// 用来断言「CONNECT 报文缓冲与报文正文在用后确实被清零」。清零本身不可观察，
+// 只能通过它留下的痕迹（被清空的缓冲内容）证明它发生过。
+var wipe = secret.Wipe
 
 // 报文类型（MQTT 3.1.1 §2.2.1）。
 const (
@@ -193,7 +200,12 @@ func ConnectPacket(o ConnectOptions) ([]byte, error) {
 
 	out := []byte{TypeConnect << 4}
 	out = appendLength(out, len(body))
-	return append(out, body...), nil
+	out = append(out, body...)
+	// body 里带着 CONNECT 的 Password 明文（MQTT 3.1.1 就是这么设计的），
+	// 它已经被复制进 out，没有理由继续留在堆上（等保剩余信息保护：敏感信息
+	// 用后清除）。out 的调用方负责在报文写完后清零（见 Client.Connect）。
+	wipe(body)
+	return out, nil
 }
 
 // validate 检查遗嘱能否出现在 CONNECT 里。

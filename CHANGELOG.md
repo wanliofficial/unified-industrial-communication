@@ -8,6 +8,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **敏感信息用后清零扩到 7 条真实材料路径**（收窄等保 2.1.6 c「剩余信息保护」
+  的缺口）：此前只有两处接入 `internal/secret.Wipe`（`injectConfigKEK` 的 KEK
+  副本、`release sign` 命令行自己解码的私钥），真正经手密钥的中间缓冲仍随 GC
+  留在堆上。本次补齐：
+  - `release.Sign`：由 `decodePrivateKey` 解出、真正喂给 `ed25519.Sign` 的私钥
+    副本签名后清零（此前只清了命令行那份，签名用的那份没人管）；
+  - `envelope.Encrypt`：明文的 `[]byte` 副本；`envelope.Decrypt`：GCM 明文与
+    base64 解码出的 raw，**失败分支用 `defer` 一并清零**——有人在喂篡改密文时
+    才是最需要清理的场景；
+  - `tlscert.Generate`：自签私钥的 PEM 与 DER；`tlscert.ClientConfig`：出站
+    mTLS 的客户端私钥 PEM 与 CA PEM。后者把 `tls.LoadX509KeyPair` 换成显式读取
+    两个文件再 `tls.X509KeyPair`——库内读盘的缓冲调用方拿不到句柄，根本无从
+    清零，这是本控制点最典型的漏点；
+  - `config.Open` / `loadVersion`：配置文件正文与版本快照正文。未注入 KEK 时
+    正文里是明文通道凭据；`loadVersion` 因此**不再把原始字节返回给调用方**
+    （`Rollback` 原本只是 `_ = raw`，`VersionConfig` 直接丢弃）；
+  - `mqtt.ConnectPacket` 的报文正文与 `Client.Connect` 写出的 CONNECT 报文：
+    MQTT 3.1.1 的 Password 是明文字段，连接可能持续数小时，不清零等于让口令在
+    整个连接生命周期里驻留。
+  测试用包级 `var wipe = secret.Wipe` 接缝替换成 spy，做**白盒**断言：「清之前
+  的快照确实含那段明文/私钥」（证明清的是真材料，不是等长无关缓冲）、「清之后
+  同一块内存全零」，同时断言返回值没被误伤——`tlscert` 的两条用例真跑一次 TLS
+  与双向 TLS 握手，`mqtt` 的用例真跑一次到 fake broker 的 CONNECT 并核对 broker
+  收到的报文里确有口令。14 个变异体（各清零点逐个移除、失败分支不清、私钥 PEM
+  只清一半、先清零后复制明文）均先编译通过再变红、还原复绿。
+  **实现陷阱记录**：Go 规范不保证 `string(b)` 复制——编译器在能证明 b 之后不再
+  被读时会复用其底层数组，因此「先转 string 再 wipe(b)」会把返回值抹成 NUL
+  （开发期 `TestRoundTrip` 真实变红过）。需要「先清零、后使用」的地方一律显式
+  复制再清。**仍如实登记的边界**：string 形态的密钥（命令行 hex、`os.Getenv`
+  原值、`model.Channel.Password`、`tls.Certificate` 内已解析的私钥结构）无法原地
+  清零，清零是纵深防御的尽力而为而非密码学保证，彻底消除依赖内存锁定 / 安全
+  交换分区 / 禁用 core 等部署手段。
 - 审计锚点升级为**双端锚定**（收窄等保 2.1.3 b「审计记录保护」里「删头本地不可
   检测」的缺口）：`audit.anchor.json` 升级到 v2 布局，除尾部最新 `seq+hash` 外，
   再记录「本存储合法保留的第一条」的 `seq+hash`（`headSeq`/`headHash`），两者

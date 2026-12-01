@@ -26,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"uic/internal/secret"
 )
 
 // Prefix 标识密文字段。Decrypt 只认带这个前缀的输入；不带前缀的视为明文。
@@ -37,6 +39,11 @@ const KEKSize = 32
 // ErrDecrypt 是解密失败的哨兵（密文被篡改、KEK 不匹配、格式错误）。
 // 调用方应 fail-closed：解不开就不返回任何明文，绝不放行「当作明文继续用」。
 var ErrDecrypt = errors.New("config/envelope: decrypt failed")
+
+// wipe 是包内清零的接缝。真实实现是 secret.Wipe；测试里替换为 spyWipe，
+// 用来断言「敏感缓冲在不再被需要之后确实被清零了」——清零本身不可观察，
+// 只能通过它留下的痕迹（被清空的缓冲内容）证明它发生过。
+var wipe = secret.Wipe
 
 // IsCiphertext 报告 s 是否是密文（带 enc:v1: 前缀）。
 func IsCiphertext(s string) bool {
@@ -74,8 +81,15 @@ func Encrypt(kek []byte, plaintext string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("config/envelope: nonce: %w", err)
 	}
+	// 明文的 []byte 副本自己持有，Seal 之后再清零：Seal 把明文加密写进
+	// dst（nonce 缓冲），不保留对 pt 的引用，因此清零是安全的。
+	pt := []byte(plaintext)
 	// Seal 把密文+认证标签接在 nonce 后，一次性打包便于存储。
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	sealed := gcm.Seal(nonce, nonce, pt, nil)
+	// 敏感材料用后清零（等保剩余信息保护：敏感信息用后清除）。Go 的 string
+	// 不可原地清零——调用方手里的 plaintext string 仍不可控，但把这条路径上
+	// 我们自建的临时 []byte 清掉是零成本的纵深防御。
+	wipe(pt)
 	return Prefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
@@ -94,6 +108,11 @@ func Decrypt(kek []byte, stored string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: base64: %v", ErrDecrypt, err)
 	}
+	// 用 defer 而不是在成功路径末尾清零：解密失败（GCM 认证不过）时提前 return，
+	// 若只在成功路径清，raw 会在失败分支上留在堆里——失败的正是最需要清理的
+	// 场景（有人在喂篡改过的密文）。raw 是 nonce+ciphertext+tag，与明文同等
+	// 敏感度处理。
+	defer wipe(raw)
 
 	block, err := aes.NewCipher([]byte(kek))
 	if err != nil {
@@ -112,5 +131,17 @@ func Decrypt(kek []byte, stored string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrDecrypt, err)
 	}
-	return string(plaintext), nil
+	// gcm.Open 生成的明文缓冲用完即清（等保剩余信息保护：敏感信息用后清除）。
+	//
+	// 必须先把明文复制进一份「不会被清零」的缓冲再转成 string：Go 规范不保证
+	// `string(b)` 一定复制——编译器在能证明 b 之后不再被读取时会直接复用其底层
+	// 数组。那意味着「先转 string 再 wipe(b)」会把返回值一起抹成 NUL。本实现
+	// 在开发期真实踩到过（TestRoundTrip 变红），所以这里显式复制：out 只被读、
+	// 永不写入，清零只作用于 plaintext。
+	out := make([]byte, len(plaintext))
+	copy(out, plaintext)
+	wipe(plaintext)
+	// 返回值是 string（不可原地清零，语言层固有限制）；调用方拿到后应尽快用掉，
+	// 不要长期留存。
+	return string(out), nil
 }

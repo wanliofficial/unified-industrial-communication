@@ -42,7 +42,14 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"uic/internal/secret"
 )
+
+// wipe 是包内清零的接缝。真实实现是 secret.Wipe；测试里替换为 spyWipe，
+// 用来断言「由 hex 解出的私钥副本在签名后被清零」。清零本身不可观察，只能
+// 通过它留下的痕迹（被清空的缓冲内容）证明它发生过。
+var wipe = secret.Wipe
 
 // Schema 是发布清单的版本标识。不匹配即拒绝解析：把一个未来版本的清单
 // 按当前语义解释，和升级包 manifest 是同一类事故。
@@ -236,12 +243,19 @@ func Open(dir string) (*Bundle, error) {
 }
 
 // Sign 对清单原文做 ed25519 签名。privKeyHex 必须恰好是私钥长度。
+//
+// 私钥在签名返回后立即清零：ed25519.Sign 不保留对 priv 的引用，返回的是签名
+// 字节，因此这份由 hex 解出的私钥副本没有理由在进程里继续驻留（等保剩余信息
+// 保护：敏感信息用后清除）。命令行传入的 privKeyHex 是 string、不可原地清零
+// （语言层固有限制），但这段 []byte 副本必须清。
 func Sign(raw []byte, privKeyHex string) ([]byte, error) {
 	priv, err := decodePrivateKey(privKeyHex)
 	if err != nil {
 		return nil, err
 	}
-	return ed25519.Sign(priv, raw), nil
+	sig := ed25519.Sign(priv, raw)
+	wipe(priv)
+	return sig, nil
 }
 
 // VerifySignature 用公钥验证清单原文的签名。pubKeyHex 必须恰好是公钥长度。
