@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- 审计锚点升级为**双端锚定**（收窄等保 2.1.3 b「审计记录保护」里「删头本地不可
+  检测」的缺口）：`audit.anchor.json` 升级到 v2 布局，除尾部最新 `seq+hash` 外，
+  再记录「本存储合法保留的第一条」的 `seq+hash`（`headSeq`/`headHash`），两者
+  一起纳入锚点 MAC。此前删掉最旧的记录/整段后，剩下的仍是一条自洽的链，
+  `Verify` 无从判断「原本从哪条开始」而返回 OK。现在：
+  - 删头（逐行删或删最旧整段）→ 现存首条 seq 大于锚点 `headSeq` → 报
+    `head anchor mismatch`（`TestHeadAnchorDetectsHeadDeletion` /
+    `TestHeadAnchorDetectsWholeSegmentDeletion`）；
+  - 删头后再改写首条记录（如清空 `prev` 伪装成新链起点）→ hash 与 `headHash`
+    不符，同样被抓；头部字段被 MAC 覆盖，裸改 `headSeq` 会先报 `anchor MAC
+    mismatch`（`TestHeadAnchorMAC`）；
+  - 合法保留淘汰会由 `dropLocked` 推进头部、`enforceLocked` 重写锚点，
+    运行期与重启后仍通过（`TestHeadAnchorAdvancesOnRetentionEviction`）；
+  - 发现删头后继续采集，头部字段**不会**被现存首条「自愈」——证据保留到运维
+    介入（`TestHeadAnchorNotHealedByNewWrites`）；
+  - 旧版 v1 锚点继续接受（MAC 按 v1 布局校验），下一次写入升级为 v2；无密钥
+    配置下锚点本身可被改写，删头仍不可检测，如实保留为边界
+    （`TestHeadAnchorUnkeyedStillBoundary`）。
+  运维手工清空审计目录时须连同 `audit.anchor.json` 一起删除——保留锚点会让
+  `Verify` 如实报「头部记录被删除」，这是设计意图而不是误报。7 个变异体（跳过
+  头部校验、MAC 不覆盖头部字段、淘汰不推进头部、用现存首条自愈、淘汰不重写锚点、
+  头部只比 seq 不比 hash、写入时无条件覆盖头部）均先编译通过再变红、还原复绿。
 - 审计链支持带密钥（HMAC-SHA256）与尾部锚点（收窄等保 2.1.3 b「审计记录保护」的
   防伪造/防删尾缺口）：配置环境变量 `UIC_AUDIT_CHAIN_KEY`（hex，≥16 字节，建议 32，
   不进配置文件、不落盘）后，新记录改 HMAC-SHA256（`Record.Alg="hmac-sha256:v1"`），
@@ -19,9 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   无密钥环境**不予校验并判失败**，绝不把「验不了」当「没问题」；非法/过短的
   `UIC_AUDIT_CHAIN_KEY` 让启动失败而非静默退回无密钥链。`/api/v1/audit/verify`
   新增 `keyed`/`unkeyed` 计数，如实披露有多少记录处在「有 MAC」与「仅无密钥哈希」
-  两档。**仍如实登记的本地边界**：删头、以及「记录+锚点一起回滚到某历史真实状态」
-  的截断攻击本地不可检测（`TestAnchorTruncationBoundary` 钉住），仍需站外集中审计
-  （Seq 游标 + append-only/只读收集端）兜底。测试：`audit_keyed_test.go` 六个用例
+  两档。**仍如实登记的本地边界**：无密钥配置下的删头、以及「记录+锚点一起回滚到
+  某历史真实状态」的截断攻击本地不可检测（`TestAnchorTruncationBoundary` 钉住），
+  仍需站外集中审计（Seq 游标 + append-only/只读收集端）兜底。测试：`audit_keyed_test.go` 六个用例
   （HMAC 链校验与计数、降级重算伪造被拒、无密钥必失败、删尾/删锚点/无 MAC/错 MAC
   锚点全红、老链升级、锚点权限与无残留临时文件）+ `runtime/audit_chain_test.go`
   （env 解析四种形态、非法密钥拒绝启动、接线后 Verify 报 Keyed>0）。5 个变异体

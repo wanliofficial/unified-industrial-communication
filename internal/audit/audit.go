@@ -248,6 +248,10 @@ type Store struct {
 	// chainKey 非空时新记录用 HMAC-SHA256；anchorPath 是锚点文件位置。
 	chainKey   []byte
 	anchorPath string
+	// headSeq/headHash 是「本存储合法保留的第一条记录」的 seq 与哈希，写进
+	// 锚点的头部字段。保留策略淘汰段时推进；重启时以锚点为准（见 initHead）。
+	headSeq  uint64
+	headHash string
 
 	appended    uint64
 	evicted     uint64
@@ -304,11 +308,58 @@ func Open(o Options) (*Store, error) {
 	if err := s.resumeChain(); err != nil {
 		return nil, err
 	}
+	s.initHead()
 	if err := s.openActive(); err != nil {
 		return nil, err
 	}
 	s.enforceLocked()
 	return s, nil
+}
+
+// initHead 决定「本存储合法保留的第一条」应当是哪一条，写入 s.headSeq/headHash。
+//
+// 优先信任锚点里的头部字段（v2）：如果现存首条比它新，说明头部记录被删了。
+// 此时**绝不能**用现存首条自愈——正常写入会把锚点改写一遍，等于替攻击者抹掉
+// 证据；保留旧头，让 Verify 持续报「head records deleted or rewritten」直到运维
+// 介入（这与尾部锚点被抓后的行为一致）。
+//
+// 只有在没有可用的头部锚点时（首次部署、从 v1 升级、全部记录已被合法淘汰），
+// 才采纳现存首条作为基准。
+func (s *Store) initHead() {
+	anc, ok, err := readAnchor(s.anchorPath)
+	if err != nil {
+		// 锚点损坏不让存储打不开：Verify 会把解码错误如实报出来，这里的职责
+		// 只是别把「读不出来」变成「整个审计不可用」。
+		s.log.Warn("audit_anchor_read_failed", "path", s.anchorPath, "error", err.Error())
+	}
+	if ok && anc.V >= anchorV && anc.HeadSeq > 0 {
+		s.headSeq, s.headHash = anc.HeadSeq, anc.HeadHash
+		rec, hasRec := s.firstRetained()
+		switch {
+		case !hasRec:
+			s.log.Error("audit_head_missing",
+				"expect_seq", anc.HeadSeq,
+				"detail", "锚点记录的头部记录全部不存在：审计段被删除（或整体回滚），Verify 将持续失败")
+		case rec.Seq != s.headSeq || rec.Hash != s.headHash:
+			s.log.Error("audit_head_mismatch",
+				"expect_seq", anc.HeadSeq, "actual_seq", rec.Seq,
+				"detail", "现存首条与锚点记录的头部不一致：最旧的审计段被删除或被改写（Verify 将持续失败）")
+		}
+		return
+	}
+	if rec, ok := s.firstRetained(); ok {
+		s.headSeq, s.headHash = rec.Seq, rec.Hash
+	}
+}
+
+// firstRetained 取当前现存的第一条记录。段按起点升序，故取第一段的头。
+func (s *Store) firstRetained() (Record, bool) {
+	for _, seg := range s.segs {
+		if rec, ok := firstRecord(seg.path); ok {
+			return rec, true
+		}
+	}
+	return Record{}, false
 }
 
 // scan 读取目录里已有的段。首行取起点，大小取文件信息，记录条数则要读
@@ -414,6 +465,30 @@ func firstRecordSeq(path string) uint64 {
 		return 0
 	}
 	return rec.Seq
+}
+
+// firstRecord 取一段里第一条完整记录。与 firstRecordSeq 的区别是它返回整条
+// 记录（头部锚定需要 hash，不只需要 seq）。最多试探 4 行：掉电可能留下半行
+// 或空行，只读一行就放弃会把「段里有记录」误判成空段。
+func firstRecord(path string) (Record, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Record{}, false
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 64<<10)
+	for i := 0; i < 4; i++ {
+		line, err := br.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			if rec, derr := decodeRecord(line); derr == nil {
+				return rec, true
+			}
+		}
+		if err != nil {
+			return Record{}, false
+		}
+	}
+	return Record{}, false
 }
 
 func firstRecordTime(path string) (time.Time, bool) {
@@ -588,6 +663,20 @@ func (s *Store) Append(r Record) (Record, error) {
 	s.lastHash = r.Hash
 	s.count++
 	s.appended++
+	// 头部锚定：本存储的第一条记录就是「合法保留的头部」。只在当前没有头部时
+	// 设置——若头部已经存在（重启后从锚点恢复、或发现删头后保留的旧头），
+	// 绝不用新记录覆盖它，否则删头证据会在下一次写入时被抹掉。
+	//
+	// 头部为 0 有两种来源：全新库，或「全部记录被淘汰/首段已损坏」后重新开始。
+	// 后者不能直接拿本次记录当头部——它前面可能还有能解析的记录，把最新一条
+	// 记成「合法头部」会让 Verify 把那些更早的记录误判成「头部被改写」。
+	if s.headSeq == 0 {
+		if first, ok := s.firstRetained(); ok {
+			s.headSeq, s.headHash = first.Seq, first.Hash
+		} else {
+			s.headSeq, s.headHash = r.Seq, r.Hash
+		}
+	}
 	// 锚点：把「最新一条」的 seq/hash（配了密钥时再加 MAC）写到独立文件。
 	// 逐条写是为了让「删尾」在 Verify 里立刻暴露——锚点比链尾超前或对不上
 	// 任何一条现存记录，就说明尾部记录被删了。写失败只告警不失败（记录已经
@@ -613,6 +702,7 @@ func (s *Store) rotateLocked() error {
 // enforceLocked 执行保留策略：先按年龄删整段，再按总字节数删最旧的段。
 // 永远保留至少一段，否则「刚写的记录立刻被自己删掉」。
 func (s *Store) enforceLocked() {
+	before := s.evicted
 	if s.maxAge > 0 {
 		cut := s.now().UTC().Add(-s.maxAge)
 		for len(s.segs) > 1 {
@@ -629,6 +719,27 @@ func (s *Store) enforceLocked() {
 			break
 		}
 		s.dropLocked(seg)
+	}
+	// 头部变了（淘汰了段）就必须把新头写进锚点：否则重启时锚点里的旧头会让
+	// 一次合法的保留淘汰看起来像「删头」。写失败只告警：记录没有因此丢失，
+	// 但下一次 Verify 会如实报不一致（宁可报可疑，也不假装完整）。
+	//
+	// 尾部沿用内存状态；若内存尾部不可信（resumeChain 因掉电截断把 seq 归零），
+	// 则**保留锚点里已有的尾部**、只推进头部。绝不在这里「猜」一个尾部：
+	// 把锚点改指向最后一个能解析的记录，会把一次真实的尾部截断洗白成正常。
+	if s.evicted != before {
+		seq, hash := s.seq, s.lastHash
+		if seq == 0 {
+			if anc, ok, err := readAnchor(s.anchorPath); err == nil && ok {
+				seq, hash = anc.Seq, anc.Hash
+			}
+		}
+		if seq > 0 {
+			if err := s.writeAnchorStateLocked(seq, hash); err != nil {
+				s.writeErrors++
+				s.log.Warn("audit_anchor_write_failed", "path", s.anchorPath, "error", err.Error())
+			}
+		}
 	}
 }
 
@@ -657,6 +768,14 @@ func (s *Store) dropLocked(seg *segment) {
 		}
 	}
 	s.evicted++
+	// 头部锚定跟着实际首条走：淘汰之后「合法保留的第一条」就是新首段的头。
+	// 取不到（空段）就把头部归零，Verify 此时以尾部锚点为准。
+	s.headSeq, s.headHash = 0, ""
+	if len(s.segs) > 0 {
+		if rec, ok := firstRecord(s.segs[0].path); ok {
+			s.headSeq, s.headHash = rec.Seq, rec.Hash
+		}
+	}
 }
 
 // Query 执行一次查询。Items 按时间倒序返回，游标是不透明的偏移量。
@@ -817,7 +936,9 @@ func match(r Record, f Filter) bool {
 //   - 每条按自己的 Alg 重算：无密钥记录用 SHA-256，带 MAC 记录用 HMAC-SHA256；
 //     带 MAC 记录在本进程没有密钥时**无法校验**，直接判失败（绝不假装通过）；
 //   - 锚点存在时，锚点 seq 必须存在且 hash 一致（发现删尾）；锚点带 MAC 时必须
-//     校验通过（发现伪造）；链里有带 MAC 的记录却没有锚点 → 判失败（锚点被删）。
+//     校验通过（发现伪造）；链里有带 MAC 的记录却没有锚点 → 判失败（锚点被删）；
+//   - 锚点带 MAC 且记录了头部（v2）时，现存首条的 seq/hash 必须与头部一致
+//     （发现删头——否则剩下的仍是一条自洽的链）。
 func (s *Store) Verify() (VerifyResult, error) {
 	s.mu.Lock()
 	segs := append([]*segment(nil), s.segs...)
@@ -834,6 +955,8 @@ func (s *Store) Verify() (VerifyResult, error) {
 	var prevHash string
 	var prevSeq uint64
 	var maxSeq uint64
+	var firstSeq uint64
+	var firstHash string
 	anchorSeen := false
 	first := true
 	fail := func(seq uint64, reason string) (VerifyResult, error) {
@@ -860,8 +983,12 @@ func (s *Store) Verify() (VerifyResult, error) {
 				return fail(rec.Seq, "unknown chain algorithm "+strconv.Quote(rec.Alg))
 			}
 			// 链的起点：seq 必须为 1，或（被淘汰过时）Prev 为空但 seq>1。
+			// 首条不做 Prev 校验是必要的（合法淘汰后它指向已删记录），但
+			// 「起点是哪一条」不能由现存文件自己说了算——那正是删头攻击
+			// 要制造的假象。头部锚点负责钉住它（见锚点核对）。
 			if first {
 				first = false
+				firstSeq, firstHash = rec.Seq, rec.Hash
 			} else {
 				if rec.Seq != prevSeq+1 {
 					return fail(rec.Seq,
@@ -905,8 +1032,21 @@ func (s *Store) Verify() (VerifyResult, error) {
 			if len(key) == 0 {
 				return fail(anc.Seq, "anchor is MAC-signed but no chain key is configured")
 			}
-			if anchorMAC(anchor{Seq: anc.Seq, Hash: anc.Hash}, key) != anc.MAC {
+			// anchorMAC 按锚点自己的版本选择布局：v1 只覆盖尾部，v2 连头部
+			// 一起覆盖。剥掉 v 字段冒充 v1 会让 MAC 校验对不上（除非攻击者
+			// 有密钥），因此这个版本号本身也被认证。
+			if anchorMAC(anc, key) != anc.MAC {
 				return fail(anc.Seq, "anchor MAC mismatch (anchor forged or tampered)")
+			}
+			// 头部锚定：只有带密钥（MAC 已验证）时才是可信事实。记录被删头后
+			// 首条 seq 会大于锚点 HeadSeq；若攻击者改写首条记录伪装成新的链
+			// 起点，hash 会与 HeadHash 不符。两种情况都必须失败。
+			if anc.V >= anchorV && anc.HeadSeq > 0 {
+				if firstSeq != anc.HeadSeq || firstHash != anc.HeadHash {
+					return fail(firstSeq, fmt.Sprintf(
+						"head anchor mismatch: chain starts at seq %d but anchor expects seq %d (head records deleted or rewritten)",
+						firstSeq, anc.HeadSeq))
+				}
 			}
 		}
 		if anc.Seq > maxSeq {
@@ -1060,25 +1200,63 @@ func chainDigest(r Record, key []byte) string {
 // 整段删掉之后，剩下的仍是一条完全自洽的链，Verify 会返回 OK——这是无密钥
 // 链（甚至带密钥链）在本地视角的固有盲区，因为本机不知道「原本应该有多少条」。
 //
-// 锚点文件记录「最新一条的 seq + hash」，配了密钥时再加 HMAC。Verify 要求
-// 「锚点指向的 seq 必须存在，且该条记录的 hash 与锚点一致」：
-//   - 删掉尾部记录而锚点未动 → 锚点 seq 超过现存最大 seq，或该 seq 记录的
-//     hash 不符 → 立刻暴露；
-//   - 连锚点一起伪造 → 没有密钥算不出合法 MAC（带密钥时）；
-//   - 把「记录 + 锚点」一起回滚到某个更早的、历史真实状态 → **本地仍不可
-//     检测**（经典截断/回滚攻击）。这一层只能靠站外集中审计的 Seq 游标兜底，
-//     已如实写进对照表。
+// 锚点文件记录两端：
+//   - 尾部（Seq/Hash）：最新一条的 seq + hash。删掉尾部记录而锚点未动 → 锚点
+//     seq 超过现存最大 seq，或该 seq 记录的 hash 不符 → 立刻暴露；
+//   - 头部（HeadSeq/HeadHash，v2 起）：本存储在保留策略下**合法保留的第一条**
+//     的 seq + hash。没有它时，删掉最旧的若干段后剩下的仍是一条自洽的链，
+//     本机无从判断「原本从哪一条开始」——「删头」因此不可检测。
+//     有了头部锚定：删头后首条的 seq 会大于锚点记录的 HeadSeq，直接暴露；
+//     若攻击者进一步改写首条记录（例如把 Prev 清空、伪装成新的链起点），
+//     hash 会改变，同样与 HeadHash 对不上。
+//
+// 两条只对**带密钥**配置成立：锚点的 MAC 才让「头部应从哪里开始」成为不可
+// 伪造的事实；无密钥时锚点文件本身可被改写，有写权限者可以顺带把头部锚定
+// 一起改掉（与「无密钥链可整条重算」是同一个边界，不虚标成已解决）。
+//
+// 仍不可检测的边界：把「记录 + 锚点」一起回滚到某个更早的、历史真实状态
+// （经典截断/回滚攻击），以及把全部段与锚点整体降级重写为无密钥链。这两层
+// 只能靠站外集中审计的 Seq 游标与收集端 append-only 存储兜底。
+
+// anchorV 是锚点布局版本。v1 只锚定尾部（MAC 覆盖 seq|hash）；v2 增加头部
+// 锚定（MAC 覆盖 seq|hash|headSeq|headHash）。
+//
+// 版本号必须显式写在文件里，而不是「有 headSeq 就是 v2」：v2 锚点在全部记录
+// 被保留策略淘汰后 HeadSeq 会是 0，靠字段是否存在无法区分「v2 空头」与
+// 「v1 老锚点」，会让 MAC 按错的布局计算，把一个正常状态报成「锚点被伪造」。
+const anchorV = 2
 
 // anchor 是锚点文件内容。
 type anchor struct {
+	// V 是布局版本（0 表示升级前的 v1 文件）。
+	V    int    `json:"v,omitempty"`
 	Seq  uint64 `json:"seq"`
 	Hash string `json:"hash"`
-	MAC  string `json:"mac,omitempty"`
+	// HeadSeq/HeadHash 是本存储合法保留的第一条记录（保留策略淘汰后由
+	// dropLocked 推进；重启时以锚点里的值为准，绝不用现存首条「自愈」——
+	// 那会把删头证据抹掉）。
+	HeadSeq  uint64 `json:"headSeq,omitempty"`
+	HeadHash string `json:"headHash,omitempty"`
+	MAC      string `json:"mac,omitempty"`
 }
 
 // anchorMAC 计算锚点的 MAC（域标签分隔，避免与记录哈希互为伪造材料）。
+//
+// v2 把头部字段也纳入 MAC：只锚定尾部内容、让头部成为「无认证的建议值」，
+// 等于给攻击者留一个「改 HeadSeq 让删头看起来合法」的口子。
 func anchorMAC(a anchor, key []byte) string {
 	m := hmac.New(sha256.New, key)
+	if a.V >= anchorV {
+		_, _ = m.Write([]byte("uic:audit:anchor:v2|"))
+		_, _ = m.Write([]byte(strconv.FormatUint(a.Seq, 10)))
+		_, _ = m.Write([]byte("|"))
+		_, _ = m.Write([]byte(a.Hash))
+		_, _ = m.Write([]byte("|"))
+		_, _ = m.Write([]byte(strconv.FormatUint(a.HeadSeq, 10)))
+		_, _ = m.Write([]byte("|"))
+		_, _ = m.Write([]byte(a.HeadHash))
+		return hex.EncodeToString(m.Sum(nil))
+	}
 	_, _ = m.Write([]byte("uic:audit:anchor:v1|"))
 	_, _ = m.Write([]byte(strconv.FormatUint(a.Seq, 10)))
 	_, _ = m.Write([]byte("|"))
@@ -1088,7 +1266,17 @@ func anchorMAC(a anchor, key []byte) string {
 
 // writeAnchorLocked 原子写锚点（先写临时文件再 rename，掉电不会留下半截）。
 func (s *Store) writeAnchorLocked(r Record) error {
-	a := anchor{Seq: r.Seq, Hash: r.Hash}
+	return s.writeAnchorStateLocked(r.Seq, r.Hash)
+}
+
+// writeAnchorStateLocked 用给定的尾部状态 + 当前头部状态写锚点。
+//
+// 独立出来是因为「保留策略淘汰段」也必须重写锚点：头部锚定一旦落后于实际
+// 首条，重启后就会把一次合法的保留淘汰误报成「删头」。淘汰不产生新记录，
+// 所以尾部沿用内存里的 s.seq/s.lastHash。
+func (s *Store) writeAnchorStateLocked(seq uint64, hash string) error {
+	a := anchor{V: anchorV, Seq: seq, Hash: hash,
+		HeadSeq: s.headSeq, HeadHash: s.headHash}
 	if len(s.chainKey) > 0 {
 		a.MAC = anchorMAC(a, s.chainKey)
 	}

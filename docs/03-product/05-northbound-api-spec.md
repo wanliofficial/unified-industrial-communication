@@ -1285,7 +1285,14 @@ Wave 1 的目标是「边缘网关 + 少量运维客户端」，不是面向终�
 - **尾部锚点** `audit.anchor.json`（0o600）记录最新一条的 `seq`/`hash`（配密钥
   时再加 MAC）。校验要求锚点指向的记录存在且 `hash` 一致——删尾、整份删除会
   被抓住（哈希链自身看不见删尾，因为剩下的仍是一条自洽的链）；
-- 整段淘汰（保留策略）后链仍可从新起点校验；
+- **头部锚点**（同一文件的 v2 字段 `headSeq`/`headHash`）记录本存储合法保留的
+  第一条的 `seq`/`hash`，配密钥时与尾部一起纳入 MAC。删头后现存首条 seq 大于
+  `headSeq`，或首条被改写导致 hash 不符，校验报 `head anchor mismatch`——
+  这正是「删头后剩下的仍是一条自洽链」的盲区。保留策略淘汰段时锚点自动推进；
+  重启后发现不一致会保留旧头，不会因后续写入把证据抹掉（此时须由运维处理，
+  而非删锚点绕过）；
+- 整段淘汰（保留策略）后链仍可从新起点校验；手工清空审计目录时须连同
+  `audit.anchor.json` 一起删除，否则校验会报头部/尾部被删除；
 - 尾部半行（掉电）不参与校验，新记录写入新段。
 
 ```
@@ -1294,9 +1301,10 @@ GET /api/v1/audit/verify
 ```
 
 被篡改或整条删除时 `brokenAt` 指向第一条不一致的记录，`reason` 说明是
-`hash mismatch`、`seq gap`、锚点不符（`tail records deleted` / `anchor MAC
-mismatch`）还是「带 MAC 的记录缺链密钥无法校验」。`keyed`/`unkeyed` 如实披露
-有多少记录处在「有 MAC 保护」与「仅无密钥哈希」两档，便于判断防伪造强度。
+`hash mismatch`、`seq gap`、锚点不符（`tail records deleted` /
+`head anchor mismatch` / `anchor MAC mismatch`）还是「带 MAC 的记录缺链密钥
+无法校验」。`keyed`/`unkeyed` 如实披露有多少记录处在「有 MAC 保护」与「仅
+无密钥哈希」两档，便于判断防伪造强度。
 
 #### 4.10.3 查询
 
