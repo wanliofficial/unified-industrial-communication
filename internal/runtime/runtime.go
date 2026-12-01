@@ -518,6 +518,7 @@ func (r *Runtime) declareMetrics() {
 	d("uic_scheduler_tick_age_seconds", "gauge", "采集调度最近一次 tick 距今的秒数")
 	d("uic_driver_connect_total", "counter", "驱动建链次数与结果")
 	d("uic_write_total", "counter", "写入次数与结果")
+	d("uic_driver_panics_total", "counter", "驱动在采集/探测/关闭中 panic 的次数（已收敛，进程不退出）")
 	d("uic_outbox_pending", "gauge", "Outbox 待投递条数")
 	d("uic_outbox_pending_bytes", "gauge", "Outbox 待投递字节数")
 	d("uic_outbox_dropped_total", "counter", "Outbox 丢弃条数")

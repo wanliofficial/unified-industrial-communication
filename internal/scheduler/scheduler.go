@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -360,13 +361,56 @@ func (s *Scheduler) runCycle(d *device, probe bool) {
 	}
 	d.mu.Unlock()
 
-	var err error
-	if probe {
-		err = d.target.Probe(ctx, lease)
-	} else {
-		err = d.target.Collect(ctx, lease)
-	}
+	// 驱动出现 panic 时收敛在设备内（见 safeCycleCall），交给 finish 走
+	// 退避/熔断，而不是让整个进程退出。
+	err := s.safeCycleCall(ctx, d, lease, probe)
 	s.finish(d, gen, s.now().Sub(start), !probe, err)
+}
+
+// safeCycleCall 调用驱动的 Collect/Probe，并把 panic 收敛成一个 ErrInternal。
+//
+// 驱动的输入是来自网络的不可信字节：一个畸形帧（越界切片、空指针、类型断言）
+// 完全可能在驱动里 panic。如果不拦，panic 会从采集协程冒到进程顶层，**同时
+// 带走所有设备与北向 API**——一台坏设备让整个网关停摆，正是边缘网关最不该
+// 发生的失效模式。
+//
+// 直接忽略 panic 同样不对：那是真实缺陷，必须留下完整栈，并计入熔断（ErrInternal
+// 会计入 CountsTowardBreaker），让这台设备走退避、反复 panic 后进入慢速探活，
+// 而不是每个采集周期崩一次。其余设备不受影响。
+func (s *Scheduler) safeCycleCall(ctx context.Context, d *device, lease *Lease, probe bool) (err error) {
+	op := "collect"
+	if probe {
+		op = "probe"
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.inc("uic_driver_panics_total", obs.Labels{"device": d.id, "protocol": d.ch.Protocol, "op": op})
+			s.log.Error("driver_panic",
+				"device", d.id, "channel", d.ch.Protocol, "op", op,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			err = driver.E(driver.ErrInternal, op, d.id,
+				fmt.Sprintf("driver panicked during %s: %v", op, rec), false, nil)
+		}
+	}()
+	if probe {
+		return d.target.Probe(ctx, lease)
+	}
+	return d.target.Collect(ctx, lease)
+}
+
+// safeClose 关闭驱动连接并拦住 Close 期间的 panic。Close 也可能在拆连接时
+// panic（半开连接、已释放的底层 socket），而它跑在独立协程里（Remove）或
+// 关闭流程里（Close），同样不该升级为进程退出。
+func (s *Scheduler) safeClose(d *device) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.inc("uic_driver_panics_total", obs.Labels{"device": d.id, "protocol": d.ch.Protocol, "op": "close"})
+			s.log.Error("driver_panic",
+				"device", d.id, "channel", d.ch.Protocol, "op", "close",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	_ = d.target.Close()
 }
 
 func (s *Scheduler) finish(d *device, gen uint64, dur time.Duration, collect bool, err error) {
@@ -603,7 +647,7 @@ func (s *Scheduler) Remove(id string) bool {
 		s.set("uic_device_state", 0, obs.Labels{"device": id, "state": string(st)})
 	}
 	// Close 可能等待在飞请求结束，不阻塞调用方（可能是 HTTP handler）。
-	go func() { _ = d.target.Close() }()
+	go s.safeClose(d)
 	return true
 }
 
@@ -820,7 +864,7 @@ func (s *Scheduler) Close(timeout time.Duration) error {
 	copy(list, s.order)
 	s.mu.Unlock()
 	for _, d := range list {
-		_ = d.target.Close()
+		s.safeClose(d)
 	}
 	return nil
 }

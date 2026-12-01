@@ -300,6 +300,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1.6 c 剩余信息保护）。测试 `TestJournalFileMode`（FS 不保留权限位时 skip）；
   1 个变异体（0o600→0o644）先编译通过再变红。
 
+### Fixed
+- **驱动 panic 收敛在设备内，不再拖垮整个进程**：采集跑在每设备一个的独立协程里，
+  驱动解析的是来自网络的不可信字节，一个畸形帧（越界切片、空指针、类型断言）完全
+  可能在驱动里 panic。此前 panic 会从采集协程冒到进程顶层，**同时带走所有设备与
+  北向 API**——一台坏设备让整个网关停摆。`internal/scheduler` 新增
+  `safeCycleCall`（包裹 `Collect`/`Probe`）与 `safeClose`（包裹 `Close`，含 `Remove`
+  与调度器 `Close()` 两处），把 panic 收敛成 `ErrInternal`：计入熔断、走退避，
+  反复 panic 后进入慢速探活而非每周期崩一次；同时记 `uic_driver_panics_total` 与
+  完整栈日志，不吞证据、不影响其它设备。测试 `TestCollectPanicIsContained`（端到端
+  真跑调度 goroutine）、`TestSafeCycleCallRecoversPanic`、`TestSafeCloseRecoversPanic`、
+  `TestRemoveClosePanicIsContained`、`TestSchedulerClosePanicIsContained`；5 个变异体
+  （吞掉 panic、panic 记成不计熔断的错误类、`safeClose` 吞掉、Remove/Close 接线回退
+  成裸 `Close`）均先编译通过再变红。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
