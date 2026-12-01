@@ -394,6 +394,17 @@ internal static class BacnetLoopbackTests
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.MultiRead,
             "each point needs its own request, so multi-read is not claimed");
 
+        // 其余五项也要逐一钉住：FR-COL-08 声称八个内置驱动「逐字段钉住」，而本用例此前只
+        // 断言了 Read/Write/MultiRead 三项。最危险的是 Subscribe——FR-COL-12 明确「BACnet 的
+        // COV 没做，Capabilities.Subscribe 声明为 unsupported，驱动不会假装订阅成功」，
+        // 这条边界此前没有任何断言，把它悄悄翻成 Supported 会让前端以为能接收推送。
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Subscribe,
+            "COV/订阅没做，必须声明 unsupported，不能让前端以为能订阅推送");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Browse, "不做节点浏览");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Discovery, "不做对象/属性发现");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.BitAccess, "BACnet 不按字节内位寻址");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.StructTypes, "不做结构化类型");
+
         // 三个点位字段必须与编解码层实际读取的字段一致，否则前端生成的表单填了不生效。
         var fields = meta.PointFields.Select(f => f.Name).ToArray();
         foreach (var required in new[] { "address.objectType", "address.instance", "address.property" })

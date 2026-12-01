@@ -624,6 +624,9 @@ internal static class OpcUaClientTests
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.BitAccess,
             "OPC UA 不按字节内位寻址，位访问 unsupported");
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Browse, "不支持节点浏览");
+        // FR-COL-08 要求八项能力声明逐字段钉住；本用例此前缺 Discovery 与 StructTypes。
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Discovery, "不做能力/节点发现");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.StructTypes, "不支持结构化类型");
 
         // 控制台表单按这些字段生成输入项；缺一个，用户就填不了对应的配置。
         var configFieldNames = meta.ConfigFields.Select(f => f.Name).ToArray();

@@ -522,6 +522,8 @@ internal static class S7LoopbackTests
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Subscribe, "S7 没有订阅，轮询采集");
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Browse, "不支持节点浏览");
         t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.StructTypes, "不支持结构化类型");
+        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Discovery,
+            "不支持能力/节点发现——FR-COL-08 要求八项能力声明逐字段钉住，此前 Discovery 没断言");
 
         // 控制台表单按这些字段生成输入项；缺一个，用户就填不了对应的配置。
         var channelFields = meta.ConfigFields.Where(f => f.Scope == "channel").Select(f => f.Name).ToArray();
