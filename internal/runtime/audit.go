@@ -38,6 +38,7 @@ func (r *Runtime) openAudit(f *config.File) error {
 			_ = r.audit.Close()
 			r.audit = nil
 		}
+		r.auditReady.Store(false)
 		return nil
 	}
 	// 审计目录换了就重开存储并重建外发器（游标按新目录重新起步，绝不拿旧站点游标
@@ -64,6 +65,7 @@ func (r *Runtime) openAudit(f *config.File) error {
 			_ = r.audit.Close()
 		}
 		r.audit = store
+		r.auditReady.Store(true)
 	}
 	if a.Forward.Enabled {
 		if err := r.startForwarder(a.Forward); err != nil {
@@ -232,10 +234,12 @@ func boolToFloat(b bool) float64 {
 
 func (r *Runtime) closeAudit() error {
 	if r.audit == nil {
+		r.auditReady.Store(false)
 		return nil
 	}
 	err := r.audit.Close()
 	r.audit = nil
+	r.auditReady.Store(false)
 	return err
 }
 
@@ -294,14 +298,19 @@ func (r *Runtime) AuthStore() *auth.Store {
 // 审计写入
 // ---------------------------------------------------------------------------
 
-// Audit 是审计写入的唯一入口。
+// Audit 是审计写入的唯一入口（fire-and-forget）。
 //
 // 它刻意**不返回错误**：审计失败不能让业务动作失败，否则一次磁盘满会让整条
 // 产线停摆。但失败必须计数并打日志——「静默失败」才是审计系统真正不可接受
 // 的状态。
-func (r *Runtime) Audit(rec audit.Record) {
+func (r *Runtime) Audit(rec audit.Record) { r.auditWrite(rec) }
+
+// auditWrite 写入一条审计记录并报告是否落盘。Audit 的失败语义与它一致，只把
+// 「成功/失败」留给需要它的调用方（例如 storage.audit.required 下要据此改写
+// 本次请求的响应）。
+func (r *Runtime) auditWrite(rec audit.Record) bool {
 	if r.audit == nil {
-		return
+		return false
 	}
 	out, err := r.audit.Append(rec)
 	if err != nil {
@@ -310,27 +319,96 @@ func (r *Runtime) Audit(rec audit.Record) {
 		r.log.Error("audit_append_failed", "action", rec.Action, "error", errText(err),
 			"consecutive", n)
 		r.metrics.Inc("uic_audit_write_errors_total", nil)
-		if n == auditFailThreshold {
+		if n == auditFailThresholdFor(r.auditRequired()) {
 			// 只在「刚跨过阈值」时打一条醒目日志（避免每条失败刷屏）。
 			r.log.Error("audit_write_failing",
 				"detail", "审计连续写失败：这段时间的动作没有留痕，健康检查已置 degraded；请立即检查磁盘/权限/挂载",
 				"consecutive", n)
 			r.metrics.Set("uic_audit_write_failing", 1, nil)
 		}
-		return
+		return false
 	}
-	if prev := r.auditFailStreak.Swap(0); prev >= auditFailThreshold {
+	if prev := r.auditFailStreak.Swap(0); prev >= auditFailThresholdFor(r.auditRequired()) {
 		r.log.Info("audit_write_recovered", "previousConsecutiveFailures", prev)
 		r.metrics.Set("uic_audit_write_failing", 0, nil)
 	}
 	r.metrics.Inc("uic_audit_records_total", nil)
 	r.metrics.Set("uic_audit_last_seq", float64(out.Seq), nil)
+	return true
 }
 
 // auditFailThreshold 是「连续写失败」升级为健康问题的阈值。取 3 与设备故障
 // 防抖同口径：一次瞬时失败（例如与另一个进程争抢短暂锁）不该让整站 health
 // 闪红，但连续 3 次失败已经足以说明「审计确实写不进去了」。
 const auditFailThreshold = 3
+
+// auditFailThresholdFor 返回升级阈值。默认仍是 auditFailThreshold；显式要求
+// 审计必需（storage.audit.required）时是 1——「一条都不能丢」的语义下没有
+// 理由先放行两条无痕写入再关闸。
+func auditFailThresholdFor(required bool) int64 {
+	if required {
+		return 1
+	}
+	return auditFailThreshold
+}
+
+// auditRequired 报告当前配置是否要求「审计不可用即拒绝变更类写操作」。
+func (r *Runtime) auditRequired() bool {
+	return r.cfg.Current().Storage.Audit.Required
+}
+
+// AuditState 报告审计可用性对北向 API 的投影（httpapi.Backend 的实现）。
+func (r *Runtime) AuditState() httpapi.AuditState {
+	if !r.auditRequired() {
+		return httpapi.AuditState{}
+	}
+	return httpapi.AuditState{
+		Required: true,
+		// 存储没打开（正常配置下不会发生：required 要求 enabled，打开失败会
+		// 让启动/应用失败）也算不可用——门控宁可误关，不可漏放。
+		Blocked: !r.auditReady.Load() || r.auditFails() >= auditFailThresholdFor(true),
+	}
+}
+
+// auditProbeInterval 是门控关闭后两次恢复探测之间的最小间隔。探测是一次真实
+// 审计写入，失败会打 ERROR；没有限流会在磁盘满时被每个被拒请求刷成日志风暴。
+const auditProbeInterval = 5 * time.Second
+
+// AuditProbe 在写入门控关闭时探测审计是否恢复：写一条 system 记录，成功则
+// 正常路径会把连续失败计数清零（门控随之重新打开）并返回 true。
+//
+// 为什么需要它：门控关闭后所有变更类请求都被拒，而审计写入只由业务动作产生
+// ——没有探测就形成死锁：磁盘修好了，但没有任何写入来证明它好了，服务会一直
+// 拒绝到重启。这也是熔断器的 half-open 语义。
+func (r *Runtime) AuditProbe() bool {
+	if !r.auditRequired() || !r.AuditState().Blocked {
+		return false
+	}
+	now := time.Now().UnixNano()
+	last := r.auditLastProbe.Load()
+	if now-last < int64(auditProbeInterval) {
+		return false // 限流：刚探测过，不重复写
+	}
+	if !r.auditLastProbe.CompareAndSwap(last, now) {
+		return false // 另一个请求正在探测
+	}
+	return r.auditWrite(audit.Record{
+		User: "system", Role: string(rbac.RoleAdmin),
+		Action: "audit.probe", Target: "storage.audit", Result: "ok",
+		Code:    "audit.probe",
+		Message: "audit write gate probe: storage accepted a write, reopening the gate for mutating requests",
+		Detail:  map[string]string{"via": "gate-probe"},
+	})
+}
+
+// auditDegraded 报告审计是否已到「必须让运维看见」的程度：默认是连续 3 次
+// 写失败；required 模式下门控一关就算（阈值 1）。
+func (r *Runtime) auditDegraded() bool {
+	if r.auditRequired() {
+		return r.AuditState().Blocked
+	}
+	return r.auditFails() >= auditFailThreshold
+}
 
 // sourceCtxKey 标记写入来源。审计要能回答「这条写是谁发起的」——同一条
 // setpoint 写入可能来自 REST、从站主站或 OPC UA 客户端，事后追责时这个
@@ -366,12 +444,16 @@ func (r *Runtime) auditFrom(ctx context.Context, action, target, result, code, m
 			detail["via"] = sourceOf(ctx)
 		}
 	}
-	r.Audit(rec)
+	if !r.auditWrite(rec) {
+		// 只在 required 模式下 ctx 上有标记（httpapi 为变更类请求挂的），
+		// 其余情况是空操作：这条写失败已经由日志与指标记录。
+		httpapi.MarkAuditFailure(ctx)
+	}
 }
 
 // AuditHTTP 是 httpapi.Auditor 的实现：HTTP 层把「已发生的事实」传进来，
 // 这里负责落到审计存储。它同样不返回错误——认证失败不能让请求处理链崩溃。
-func (r *Runtime) AuditHTTP(ev httpapi.AuditEvent) {
+func (r *Runtime) AuditHTTP(ctx context.Context, ev httpapi.AuditEvent) {
 	rec := audit.Record{
 		Action: ev.Action, Target: ev.Target, Result: ev.Result,
 		Code: ev.Code, Message: ev.Message, Detail: ev.Detail,
@@ -380,7 +462,9 @@ func (r *Runtime) AuditHTTP(ev httpapi.AuditEvent) {
 	if rec.User == "" {
 		rec.User = "anonymous"
 	}
-	r.Audit(rec)
+	if !r.auditWrite(rec) {
+		httpapi.MarkAuditFailure(ctx)
+	}
 }
 
 // auditSystem 是给调度器、从站、OPC UA 这类没有 HTTP 身份的内部写入用的。

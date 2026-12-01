@@ -71,6 +71,11 @@ type fakeBackend struct {
 
 	auditLog []audit.Record
 	auditOff bool
+	// auditState 是 required 模式门控的可控状态；auditProbe 控制探测结果。
+	auditState AuditState
+	auditProbe bool
+	// probeCalls 记录 AuditProbe 被调用的次数（断言限流/半开语义）。
+	probeCalls int
 
 	alarms      []alarm.Status
 	alarmCounts alarm.Counts
@@ -314,6 +319,18 @@ func (f *fakeBackend) Probe(ctx context.Context, q ProbeQuery) (ProbeReport, err
 		return ProbeReport{}, f.probeErr
 	}
 	return f.probeReport, nil
+}
+
+func (f *fakeBackend) AuditState() AuditState { return f.auditState }
+
+func (f *fakeBackend) AuditProbe() bool {
+	f.probeCalls++
+	if !f.auditProbe {
+		return false
+	}
+	// 探测成功等价于「审计恢复」：门控随之打开。
+	f.auditState.Blocked = false
+	return true
 }
 
 func (f *fakeBackend) AuditQuery(fl audit.Filter) (audit.Result, error) {

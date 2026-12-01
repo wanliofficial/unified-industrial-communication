@@ -24,7 +24,7 @@ type recAuditor struct {
 	evs []AuditEvent
 }
 
-func (a *recAuditor) AuditHTTP(ev AuditEvent) {
+func (a *recAuditor) AuditHTTP(_ context.Context, ev AuditEvent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.evs = append(a.evs, ev)

@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **审计 fail-closed 模式**（`storage.audit.required`，收窄等保 2.1.3 c「审计中断，
+  确保日志记录受到保护」）：默认行为不变（审计写失败只让 `/healthz` 降级，
+  不阻断业务）；显式打开 `required` 后，审计**第一次**写失败即关门，变更类请求
+  返回 `503 audit.unavailable` + `Retry-After: 5`，业务处理器根本不执行：
+  - 读请求与只读语义的 POST（`/api/v1/config/validate`）不受影响——审计故障时
+    更需要看清状态、校验配置；
+  - 门控不止在 HTTP 层：`Runtime.Write` 同样挡一次，从站主站（Modbus / OPC UA
+    server）的写不经过北向 API，但同样是会被审计的事实；
+  - HTTP 层缓冲变更类响应并给请求挂审计标记：若**这个请求自己的**审计写失败，
+    原本的 2xx 会被改写成 503，消息明确写「操作可能已执行但未留痕，重试前请先
+    核对现场状态」；已经返回 4xx 的请求保持原错误，不被 503 掩盖；
+  - 门是熔断器而不是永久开关：关门期间每个变更类请求触发一次限流（5s）的探测
+    写入，成功即清掉失败计数、门重新打开。没有探测会死锁——门关后没有业务
+    写入，磁盘修好了也永远证明不了它好了；
+  - `required` 必须与 `enabled=true` 同时成立：拒绝所有写却又不记审计，只会把
+    服务变成一台什么都不做的机器，配置期直接拒绝。
+  `/api/v1/audit/stats` 增加 `required`/`blocked` 两个字段，便于运维直接确认
+  「为什么写请求都被拒」。测试：`internal/config/audit_required_test.go`、
+  `internal/runtime/audit_gate_test.go`、`internal/northbound/httpapi/audit_gate_test.go`；
+  18 个变异体（阈值不降、永不 Blocked、失败不计数、健康不降级、探测永远失败 /
+  不限流、白名单失效、门控恒放行、不改写 2xx、连 4xx 也改写、缓冲丢响应头、
+  标记不生效、`Runtime.Write` 不挡）均先编译通过再变红、还原复绿。
+  **仍如实登记的边界**：进程内审计库无法阻止有 OS 权限者 `kill -9` 或改目录权限；
+  失败那一条审计记录仍会丢（只能在响应里说明，不做两阶段提交——那会引入设备侧
+  双写不一致）；内部定时任务（报警状态机、`outbox` 重投）不在门控范围，它们不
+  改变现场设备状态。
 - **敏感信息用后清零扩到 7 条真实材料路径**（收窄等保 2.1.6 c「剩余信息保护」
   的缺口）：此前只有两处接入 `internal/secret.Wipe`（`injectConfigKEK` 的 KEK
   副本、`release sign` 命令行自己解码的私钥），真正经手密钥的中间缓冲仍随 GC

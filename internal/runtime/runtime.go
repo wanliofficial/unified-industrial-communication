@@ -170,6 +170,14 @@ type Runtime struct {
 	fwdMu       sync.Mutex // 保护 forwarder：热重建与后台循环并发读写
 	auth        *auth.Reloadable
 	auditErrors atomic.Uint64
+	// auditReady 报告审计存储当前是否已打开。用原子布尔而不是直接读 r.audit：
+	// 热更新会在持锁路径里替换指针，而门控判断来自并发的 HTTP 请求，读指针
+	// 会构成数据竞争。
+	auditReady atomic.Bool
+	// auditLastProbe 是上次「门控关闭后探测审计是否恢复」的时刻（UnixNano）。
+	// 探测本身是一次真实写入，失败会打 ERROR 日志；没有限流会在磁盘满时被每个
+	// 被拒请求刷成日志风暴。
+	auditLastProbe atomic.Int64
 	// auditFailStreak 是「连续」审计写失败次数（成功即归零）。单次失败只计数
 	// 与打日志；连续失败达 auditFailThreshold 时升级为健康问题——审计被静默
 	// 中断（目录被改权限、磁盘满、被删）必须让 /healthz 与告警看见，而不是埋在
@@ -1440,7 +1448,7 @@ func (r *Runtime) healthAt(now time.Time) httpapi.Health {
 		// 采集中枢卡死是最高级别的故障：设备态可能仍显示 collecting，
 		// 但实际已不再被调度。放在最前面，避免被 devices/points 的「看似正常」掩盖。
 		h.Status = "stalled"
-	case r.auditFails() >= auditFailThreshold:
+	case r.auditDegraded():
 		// 审计连续写失败：业务可能一切正常，但「谁做了什么」正在丢失。
 		// 放进 status 而不是只留指标，是因为「审计被静默中断」正是等保 1.3 c)
 		// 要防的事——它必须是运维一眼可见、能接进告警的事实。
@@ -1459,11 +1467,16 @@ func (r *Runtime) healthAt(now time.Time) httpapi.Health {
 	// 一段真实存在的窗口：status=degraded、points.bad=7、problems=[]。
 	// 运维看到的是一个「说自己有病但说不出哪里疼」的健康检查——这类响应
 	// 最后一定会被接进告警系统，然后变成没人看的一行绿字。
-	if n := r.auditFails(); n >= auditFailThreshold {
+	if n := r.auditFails(); r.auditDegraded() {
+		reason := fmt.Sprintf(
+			"audit writes are failing: %d consecutive failures — actions during this window are not recorded (check disk space/permissions/mount)", n)
+		if st := r.AuditState(); st.Required {
+			reason = fmt.Sprintf(
+				"audit writes are failing: %d consecutive failures — storage.audit.required=true, mutating API requests are rejected until audit recovers (check disk space/permissions/mount)", n)
+		}
 		h.Problems = append(h.Problems, httpapi.Problem{
-			State: "audit-write-failing",
-			Reason: fmt.Sprintf(
-				"audit writes are failing: %d consecutive failures — actions during this window are not recorded (check disk space/permissions/mount)", n),
+			State:  "audit-write-failing",
+			Reason: reason,
 		})
 	}
 	if h.Status == "degraded" && len(h.Problems) == 0 {
@@ -1761,6 +1774,18 @@ func (r *Runtime) Point(device, point string) (model.Sample, bool) {
 func (r *Runtime) Write(ctx context.Context, device string, items []httpapi.WriteItem) ([]httpapi.WriteResult, error) {
 	if err := r.requireLeader(); err != nil {
 		return nil, err
+	}
+	// 审计 fail-closed（storage.audit.required）：审计已知不可用时拒绝一切点位
+	// 写入。门控必须放在这里而不只是北向 HTTP 层——从站主站（Modbus/OPC UA
+	// server）的写不经过 HTTP，但同样会产生「没有留痕的写」，而「谁在什么时候
+	// 把阀门改成了多少」正是审计最不能缺的那类事实。
+	if r.auditRequired() && r.AuditState().Blocked {
+		// 半开探测：写一条审计探测记录，成功会清掉连续失败计数、门控重新
+		// 打开；仍失败则明确拒绝本次写入。
+		if !r.AuditProbe() || r.AuditState().Blocked {
+			return nil, httpapi.Errf(http.StatusServiceUnavailable, "audit.unavailable",
+				"audit storage is unavailable and storage.audit.required=true: point writes are rejected")
+		}
 	}
 	dev, _, ok := r.deviceConfig(device)
 	if !ok {

@@ -247,6 +247,15 @@ type Audit struct {
 	MaxBytes     int64          `json:"maxBytes,omitempty"`
 	MaxAge       model.Duration `json:"maxAge,omitempty"`
 	SegmentBytes int64          `json:"segmentBytes,omitempty"`
+	// Required 让「审计写不进去」变成 fail-closed：为 true 时，北向 API 在
+	// 审计已知不可用期间拒绝一切变更类请求（503 audit.unavailable），而不是
+	// 继续执行「不会留痕」的写操作。
+	//
+	// 默认 false（可用性优先）：审计是业务发生之后的证据，默认不因证据链
+	// 断裂而停采集/停写点位。是否「无痕就不写」是部署方的合规取舍，必须由
+	// 配置显式声明，不能替用户默认选。Required 要求审计本身开启——拒绝写入
+	// 却不写审计，只会把服务变成一台什么都不做的机器。
+	Required bool `json:"required,omitempty"`
 	// Forward 是集中审计外发（推到站外 HTTPS 收集端）。
 	Forward AuditForward `json:"forward,omitempty"`
 }
@@ -853,6 +862,9 @@ func (f *File) validateClusterTLS(c *Cluster) error {
 // validateAudit 校验审计保留策略。
 func (f *File) validateAudit() error {
 	a := f.Storage.Audit
+	if a.Required && (a.Enabled == nil || !*a.Enabled) {
+		return errors.New("storage.audit.required requires storage.audit.enabled: fail-closed against a log that is turned off would reject every write without keeping evidence of it")
+	}
 	if a.Forward.Enabled && (a.Enabled == nil || !*a.Enabled) {
 		return errors.New("storage.audit.forward.enabled requires storage.audit (forwarding a log that is not being written is a silent blind spot)")
 	}

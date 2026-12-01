@@ -6,6 +6,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -76,7 +77,9 @@ type Credentials interface {
 // 接口只有一个方法，参数是「已发生的事实」而不是业务对象：HTTP 层不该
 // 知道审计日志怎么存、存在哪、怎么分片。
 type Auditor interface {
-	AuditHTTP(ev AuditEvent)
+	// ctx 是本次请求的 context：runtime 用它给「审计写失败」打请求内标记，
+	// 让 required 模式能把一个「其实没留痕的成功」改写成 503（见 MarkAuditFailure）。
+	AuditHTTP(ctx context.Context, ev AuditEvent)
 }
 
 // AuditEvent 是一条 HTTP 侧审计事实。
@@ -91,6 +94,46 @@ type AuditEvent struct {
 	Remote    string
 	RequestID string
 	Detail    map[string]string
+}
+
+// AuditState 是审计可用性对北向 API 的投影（Backend.AuditState 的返回值）。
+//
+// 它把「要不要因为审计而拒绝写」这个决策留在 runtime：HTTP 层不该知道审计
+// 存储为什么写不进去，只需要知道「现在还能不能保证留痕」。
+type AuditState struct {
+	// Required 表示 storage.audit.required=true：审计不可用时拒绝变更类请求。
+	Required bool `json:"required"`
+	// Blocked 表示审计当前已知不可用（存储未打开，或连续写失败达到阈值）。
+	Blocked bool `json:"blocked"`
+}
+
+// AuditMark 是「本次请求的审计写失败了吗」的请求内标记。
+//
+// 存在的理由：required 模式下，一个请求可能在审计已经写不进去时仍然完成了
+// 业务动作（失败是在这个请求的审计写入时才暴露的）。此时若照原样返回 2xx，
+// 响应就在撒谎——「操作已生效且已留痕」不成立。HTTP 层用缓冲响应把这种 2xx
+// 改写成 503，并如实说明「操作可能已执行但未留痕」。
+type AuditMark struct {
+	failed atomic.Bool
+}
+
+// Failed 报告本次请求期间是否发生过审计写失败。
+func (m *AuditMark) Failed() bool { return m.failed.Load() }
+
+type auditMarkKey struct{}
+
+// WithAuditMark 在 ctx 上挂一个审计标记，返回新 ctx 与查询句柄。
+func WithAuditMark(ctx context.Context) (context.Context, *AuditMark) {
+	m := &AuditMark{}
+	return context.WithValue(ctx, auditMarkKey{}, m), m
+}
+
+// MarkAuditFailure 由后端在「这条请求的审计写失败」时调用。ctx 上没有标记
+// （非 required 模式、内部调用、或 auth 拒绝发生在门控之前）时是空操作。
+func MarkAuditFailure(ctx context.Context) {
+	if m, ok := ctx.Value(auditMarkKey{}).(*AuditMark); ok {
+		m.failed.Store(true)
+	}
 }
 
 func (o Options) withDefaults() Options {
@@ -550,6 +593,12 @@ type Backend interface {
 	AuditQuery(f audit.Filter) (audit.Result, error)
 	AuditVerify() (audit.VerifyResult, error)
 	AuditStats() (audit.Stats, bool)
+	// AuditState 报告「审计是否必需、当前是否可用」，HTTP 层据此对变更类
+	// 请求做 fail-closed 门控（storage.audit.required）。
+	AuditState() AuditState
+	// AuditProbe 在门控关闭时探测审计是否恢复（成功即清掉连续失败计数，
+	// 门控重新打开）；未启用 required 或门控未关闭时返回 false。
+	AuditProbe() bool
 
 	RecordHTTP(path string, code int, d time.Duration)
 }
@@ -730,7 +779,7 @@ func (s *Server) auditDenied(r *http.Request, a Actor, code string, status int, 
 	}
 	// Action 记「发生了哪类拒绝」，Target 记「当时要的权限」：
 	// 事后最常问的两个问题是「有没有人一直在试」与「他缺的是哪个权限」。
-	s.opt.Audit.AuditHTTP(AuditEvent{
+	s.opt.Audit.AuditHTTP(r.Context(), AuditEvent{
 		User:      actorName(a),
 		Role:      string(a.Role),
 		Action:    code,
@@ -838,7 +887,7 @@ func (s *Server) authRevoke(w http.ResponseWriter, r *http.Request) error {
 	actor, _ := ActorFrom(r.Context())
 	n := s.opt.Auth.RevokeUser(req.User)
 	if s.opt.Audit != nil {
-		s.opt.Audit.AuditHTTP(AuditEvent{
+		s.opt.Audit.AuditHTTP(r.Context(), AuditEvent{
 			User:      actorName(actor),
 			Role:      string(actor.Role),
 			Action:    "auth.revoke",
@@ -872,7 +921,7 @@ func (s *Server) authRevokeAll(w http.ResponseWriter, r *http.Request) error {
 	}
 	n := s.opt.Auth.RevokeAll(except)
 	if s.opt.Audit != nil {
-		s.opt.Audit.AuditHTTP(AuditEvent{
+		s.opt.Audit.AuditHTTP(r.Context(), AuditEvent{
 			User:      actorName(actor),
 			Role:      string(actor.Role),
 			Action:    "auth.revoke_all",
@@ -1036,7 +1085,117 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.record(r, ww.status(), start)
 	}()
 
+	// 审计 fail-closed 门控（storage.audit.required）。只对变更类请求生效：
+	// 读请求不产生需要留痕的事实，审计故障时把它们也拒掉，只会让运维连
+	// 「现在什么状态」都看不到。
+	if s.isMutating(r, path) && !s.auditGate(ww, r) {
+		return
+	}
+
 	s.mux.ServeHTTP(ww, r)
+}
+
+// readOnlyPOST 是「用 POST 但语义只读」的路径白名单。门控关的是「不会留痕
+// 的写」；校验一份配置不改变任何状态，审计故障时反而更需要它可用——否则连
+// 「这份配置改完合不合法」都问不了。
+var readOnlyPOST = map[string]bool{
+	"/api/v1/config/validate": true,
+}
+
+// isMutating 报告请求是否可能改变服务端状态。未知方法按变更处理（宁可多拦）：
+// 漏拦一个写方法等于在 required 模式下放行一条无痕写入，误拦一个只读方法
+// 只是多一次 503。
+func (s *Server) isMutating(r *http.Request, path string) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	case http.MethodPost:
+		return !readOnlyPOST[path]
+	}
+	return true
+}
+
+// auditGate 在 required 模式下对变更类请求做门控，返回 false 表示请求已经被
+// 处理完（拒绝，或已按四缓冲后的结果写过响应），调用方不应再进 mux。
+func (s *Server) auditGate(ww *statusWriter, r *http.Request) bool {
+	if s.be == nil {
+		return true
+	}
+	st := s.be.AuditState()
+	if !st.Required {
+		return true
+	}
+	if st.Blocked {
+		// 熔断器的 half-open：先探测一次审计是否恢复。探测是一次真实写入，
+		// 成功会清掉连续失败计数、门控随之打开；失败则本次请求明确拒绝。
+		if !s.be.AuditProbe() {
+			s.auditBlocked(ww, r, "audit storage is unavailable and storage.audit.required=true: mutating requests are rejected until audit writes recover")
+			return false
+		}
+		if s.be.AuditState().Blocked {
+			s.auditBlocked(ww, r, "audit storage is still unavailable: mutating requests are rejected")
+			return false
+		}
+	}
+	// required 且当前可用：给请求挂审计标记并缓冲响应。若这个请求自己的审计
+	// 写失败了，原样返回 2xx 就是一句谎话（「已生效且已留痕」不成立），改为
+	// 如实说「操作可能已执行但未留痕」。
+	ctx, mark := WithAuditMark(r.Context())
+	buf := &responseBuffer{header: make(http.Header)}
+	s.mux.ServeHTTP(buf, r.WithContext(ctx))
+	if mark.Failed() && buf.status() >= 200 && buf.status() < 300 {
+		s.auditBlocked(ww, r, "audit write failed while handling this request: the operation may have been applied but was not recorded — verify the resulting state before retrying")
+		return false
+	}
+	buf.flush(ww)
+	return false
+}
+
+// auditBlocked 写出「审计不可用，写操作被拒」的 503。带上 Retry-After 让
+// 客户端/网关知道这是可恢复的暂时性失败，而不是重试也没用的 4xx。
+func (s *Server) auditBlocked(ww *statusWriter, r *http.Request, msg string) {
+	ww.Header().Set("Retry-After", "5")
+	s.fail(ww, r, Errf(http.StatusServiceUnavailable, "audit.unavailable", "%s", msg))
+}
+
+// responseBuffer 是 required 模式下的响应缓冲：先接住 handler 的输出，等
+// 审计结果确定后再决定「照发」还是改写为 503。只用于变更类请求（JSON、小
+// 响应），不涉及 SSE 流。
+type responseBuffer struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (b *responseBuffer) Header() http.Header { return b.header }
+
+func (b *responseBuffer) WriteHeader(code int) {
+	if b.code == 0 {
+		b.code = code
+	}
+}
+
+func (b *responseBuffer) Write(p []byte) (int, error) {
+	if b.code == 0 {
+		b.code = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+func (b *responseBuffer) status() int {
+	if b.code == 0 {
+		return http.StatusOK
+	}
+	return b.code
+}
+
+// flush 把缓冲的响应原样写给真实 writer（会经过 statusWriter，指标照常记录）。
+func (b *responseBuffer) flush(dst http.ResponseWriter) {
+	for k, vs := range b.header {
+		dst.Header()[k] = append([]string(nil), vs...)
+	}
+	dst.WriteHeader(b.status())
+	_, _ = dst.Write(b.body.Bytes())
 }
 
 func (s *Server) record(r *http.Request, code int, start time.Time) {
@@ -2422,8 +2581,11 @@ func (s *Server) auditStats(w http.ResponseWriter, _ *http.Request) error {
 		writeOK(w, map[string]any{"enabled": false})
 		return nil
 	}
+	state := s.be.AuditState()
 	writeOK(w, map[string]any{
 		"enabled":     true,
+		"required":    state.Required,
+		"blocked":     state.Blocked,
 		"records":     st.Records,
 		"bytes":       st.Bytes,
 		"maxBytes":    st.MaxBytes,

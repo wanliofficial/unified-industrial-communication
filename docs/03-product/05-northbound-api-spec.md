@@ -1328,6 +1328,7 @@ GET /api/v1/audit?user=ops&action=point.write&result=error&from=...&to=...&q=set
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `storage.audit.enabled` | `true` | 显式 `false` 才关闭 |
+| `storage.audit.required` | `false` | `true` 时审计不可用即拒绝变更类请求（fail-closed，见 4.10.6） |
 | `storage.audit.dir` | `<storage.dir>/audit` | 与历史库分开目录 |
 | `storage.audit.maxBytes` | 64 MiB | 总量上限，整段淘汰 |
 | `storage.audit.segmentBytes` | 8 MiB | 单段上限 |
@@ -1337,7 +1338,8 @@ GET /api/v1/audit?user=ops&action=point.write&result=error&from=...&to=...&q=set
 
 ```http
 GET /api/v1/audit/stats
-{ "enabled": true, "records": 1024, "appended": 12, "evicted": 3, "bytes": 20480,
+{ "enabled": true, "required": false, "blocked": false,
+  "records": 1024, "appended": 12, "evicted": 3, "bytes": 20480,
   "maxBytes": 67108864, "segments": 1, "lastSeq": 1024,
   "oldest": "…", "newest": "…", "writeErrors": 0 }
 ```
@@ -1349,17 +1351,49 @@ GET /api/v1/audit/stats
 | `evicted` | 本进程淘汰的整段数 |
 | `lastSeq` | 最后一条记录的序号；重启后从磁盘续号 |
 | `writeErrors` | 本进程写入失败次数（对应 `uic_audit_write_errors_total`） |
+| `required` | `storage.audit.required`：审计不可用时是否拒绝变更类请求 |
+| `blocked` | 审计当前是否已知不可用（存储未打开，或连续写失败达到阈值） |
 
 区分「审计停了」和「刚重启」要看这两个字段的配合：`records` 是磁盘上的
 存量事实（重启后不归零），`appended` 才是本次进程的活动量。判断是否停摆应
 盯 `appended` / `writeErrors` 是否还在变化，而不是 `records` 的绝对值。
 
-**审计写入失败不阻断业务**：写不进去时记 ERROR 日志并累加
-`uic_audit_write_errors_total`，接口照常返回。反过来（因为磁盘满而拒绝写
-点位）会让产线停摆——这是明确的取舍，指标与告警负责让人发现。
+**审计写入失败默认不阻断业务**：写不进去时记 ERROR 日志并累加
+`uic_audit_write_errors_total`，接口照常返回；连续 3 次失败会让 `/healthz`
+变成 `degraded` 并挂 `problems[state=audit-write-failing]`。反过来（默认就因为
+磁盘满而拒绝写点位）会让产线停摆——这是明确的取舍，指标与告警负责让人发现。
 
 审计关闭时 `/api/v1/audit*` 返回 `409 audit.disabled`，而不是空列表：空列表
 会让调用方以为「查过了，没有记录」。
+
+#### 4.10.6 fail-closed 模式（`storage.audit.required=true`）
+
+默认取舍是「可用性优先」；需要「无痕就不写」的合规场景可以显式打开
+`storage.audit.required`。打开后语义变为：
+
+1. 审计**第一次**写失败即关门（默认档的阈值是 3 次）。
+2. 变更类请求（`POST`/`PUT`/`PATCH`/`DELETE`，但 `/api/v1/config/validate`
+   这类只读语义的 POST 除外）在关门期间返回：
+
+   ```http
+   HTTP/1.1 503 Service Unavailable
+   Retry-After: 5
+   { "error": { "code": "audit.unavailable", "message": "audit storage is unavailable and storage.audit.required=true: mutating requests are rejected until audit writes recover" } }
+   ```
+
+   处理器**不会执行**——不会出现「响应说失败、设备其实动了」。
+3. 读请求与 `/api/v1/config/validate` 照常可用：审计故障时更需要看清状态。
+4. 门是**熔断器**而不是永久开关：每个被拒的变更类请求会触发一次限流（5s）
+   的探测写入；探测成功即清掉失败计数、门重新打开。`blocked` 字段可直接
+   观察当前状态。
+5. 若某个请求在**执行之后**才发现自己的审计写失败（失败是在这条记录上才
+   暴露的），响应会被改写成 503，消息明确写
+   `the operation may have been applied but was not recorded`：操作可能已生效，
+   重试前请先核对现场状态。已经返回 4xx 的请求保持原错误，不被 503 掩盖。
+6. 从站主站（Modbus/OPC UA server）的点位写入走同一条 `Runtime.Write`，
+   同样受门控——「REST 写被拒、SCADA 写照旧」会留下无痕写入。
+
+`required=true` 必须同时开启审计（`enabled=false` 在配置期被拒绝）。
 
 ---
 
