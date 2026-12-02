@@ -310,6 +310,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
+  会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
+  收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
+  覆盖**之外**：`openSerial` 任何未预见的意外 panic 都会从这个裸协程冒到进程顶层、带走
+  整个网关——而「串口断线」恰恰是现场最常见、最需要从站自愈的时刻。新增
+  `reopenSerialSafely`，把重开 panic 转成 error（计 `uic_slave_panics_total{slave}`、
+  记 `slave_serial_reopen_panic` 含栈），交回 `serveSerial` 照常记日志、退避、下一轮
+  再试，而不是让一次重开意外把整个从站（进而整个网关）带走。测试
+  `TestReopenSerialSafelyContainsPanic`（注入必 panic 的 `openSerial`）与
+  `TestServeSerialWiresSafeReopen`（走真实 `serveSerial` 循环钉住接线）覆盖直接调用与
+  真实循环两条路径；5 个变异体（去掉 recover、`recover()` 换 `any(nil)`、不计数、
+  不记日志、接线改回裸 `reopenSerial`）均先编译通过再变红、还原复绿。
 - **集群循环的 panic 收敛**：`clusterLoop` 跑在裸后台协程里，每 500ms 推进角色判定、
   灰度/采集启停、指标、ack 台账重放与成员对账，并调用共识层（raft 角色/任期/提交位）。
   任何一处对 raft 状态或配置的假设被打破，panic 都会从这个裸协程冒到进程顶层、带走

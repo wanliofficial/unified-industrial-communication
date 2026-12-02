@@ -119,7 +119,7 @@ func (s *Server) serveSerial() {
 		if backoff < 30*time.Second {
 			backoff *= 2
 		}
-		if err := s.reopenSerial(); err != nil {
+		if err := s.reopenSerialSafely(); err != nil {
 			s.log.Error("slave_serial_reopen_failed", "slave", s.id,
 				"endpoint", s.addr, "error", err.Error())
 			continue
@@ -187,6 +187,31 @@ func (s *Server) reopenSerial() error {
 	s.st = st
 	s.mu.Unlock()
 	return nil
+}
+
+// reopenSerialSafely 把 reopenSerial 的 panic 关在本函数内。
+//
+// 帧处理 panic 已由 serveSerialOnce 收口（转 error 走重开+退避）。但 reopenSerial
+// 自身跑在 serveSerial 主循环里、在 serveSerialOnce 的 recover 覆盖之外：它要关旧
+// 句柄、按配置重开端口（openSerial），任何一个未预见的意外 panic 都会从这个裸协程
+// 冒到进程顶层、带走整个网关——而「串口断线」恰恰是现场最常见、最需要从站自愈的
+// 时刻。这里把 panic 转成 error：serveSerial 会照常记日志、退避、下一轮再试，
+// 而不是让一次重开意外把整个从站（进而整个网关）带走。
+func (s *Server) reopenSerialSafely() (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.badFrames.Add(1)
+			if s.met != nil {
+				s.met.Inc("uic_slave_panics_total", obs.Labels{"slave": s.id})
+			}
+			if s.log != nil {
+				s.log.Error("slave_serial_reopen_panic", "slave", s.id, "endpoint", s.addr,
+					"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			}
+			err = fmt.Errorf("slave %q: panic reopening serial: %v", s.id, rec)
+		}
+	}()
+	return s.reopenSerial()
 }
 
 // sleep 是可被 Close 打断的等待，返回 false 表示已经关闭。
