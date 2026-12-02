@@ -825,9 +825,27 @@ func (e *Engine) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.Sweep()
+			e.safeSweep()
 		}
 	}
+}
+
+// safeSweep 跑一次 Sweep，并把 panic 关在**这一轮**内。
+//
+// Sweep 里的 per-rule recover（evaluateLocked）只覆盖单条规则的求值；Sweep 自身
+// 还持有 e.mu、调用 e.now()——这一层若 panic（例如一次异常的时间源实现），会从
+// 引擎的定时协程冒到进程顶层、带走整个网关；即使协程只是带着 panic 退出，后果也
+// 是**报警引擎永久静默停摆**：到点延时不再生效、输入变坏也不再被看到，外部看到的
+// 是「报警永远停在旧值」，比崩溃更难发现。这里把 panic 关在这一轮内：记日志（含
+// 完整栈，不吞证据）后继续下一轮，让引擎的自愈能力（下一 tick 重新求值）仍然成立。
+func (e *Engine) safeSweep() {
+	defer func() {
+		if rec := recover(); rec != nil {
+			e.log.Error("alarm_loop_panic",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	e.Sweep()
 }
 
 // Sweep 重新评估全部启用规则。它负责两件事：

@@ -310,6 +310,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **报警引擎定时协程的 panic 收敛**：`alarm.Engine.loop` 每 `sweep` 周期调 `Sweep`。
+  per-rule recover（`evaluateLocked`）只覆盖单条规则的求值，`Sweep` 自身还持有 `e.mu`、
+  调用 `e.now()`——这一层若 panic（例如一次异常的时间源实现），会从引擎定时协程冒到
+  进程顶层、带走整个网关；即使协程只是带着 panic 退出，后果也是**报警引擎永久静默
+  停摆**：到点延时不再生效、输入变坏也不再被看到，外部看到的是「报警永远停在旧值」，
+  比崩溃更难发现。新增 `safeSweep` 把 panic 关在**这一轮**内（记 `alarm_loop_panic`
+  含完整栈、不吞证据），下一 tick 照常重新求值。测试
+  `TestEngineLoopContainsSweepPanic` 用「武装后第一次调用即 panic、之后正常」的时间源
+  走真实 `loop`（`Start`），断言 panic 未冒到调用方、日志含栈、循环仍活着（后续 tick
+  继续调用时间源）；4 个变异体（去掉 recover、`recover()` 换 `any(nil)`、不记日志、
+  接线改回裸 `Sweep()`）均先编译通过再变红、还原复绿。
 - **北向 OPC UA 服务端的并发连接上限（远程 DoS 防护）**：`opcuaserver.acceptLoop` 此前
   每接受一条 TCP 连接就起一个协程解析不可信字节，**没有上限**——任何能连上 4840 端口的
   人都能开成千上万条连接，把 goroutine/内存吃光。现新增 `northbound.opcua.maxClients`
