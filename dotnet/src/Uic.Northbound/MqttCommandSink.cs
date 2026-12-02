@@ -30,16 +30,6 @@ public sealed class MqttCommandSink : IAsyncDisposable
 
     private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(20);
 
-    /// <summary>在没有用户身份的 MQTT 通道上允许执行的动作。集合外的动作会得到 command.forbidden。</summary>
-    public static IReadOnlyList<string> AllowedActions { get; } = new[]
-    {
-        "driver.restart",
-        "device.selftest",
-        "outbox.flush",
-        "log.level",
-        "diag.bundle",
-    };
-
     private readonly MqttClient _client;
     private readonly IGatewayControl _control;
     private readonly ILogger _log;

@@ -28,6 +28,7 @@ internal static class MqttCommandTests
         tests.Add(new TestCase("mqtt/command_resubscribes_after_reconnect", ResubscribesAfterReconnect));
         tests.Add(new TestCase("mqtt/command_outbox_flush_forwards_sink", OutboxFlushForwardsSink));
         tests.Add(new TestCase("mqtt/command_diag_bundle_is_whitelisted", DiagBundleIsWhitelisted));
+        tests.Add(new TestCase("mqtt/command_log_level_is_whitelisted", LogLevelIsWhitelisted));
         tests.Add(new TestCase("mqtt/command_dedup_ignores_clock_jump", DedupIgnoresClockJump));
     }
 
@@ -404,6 +405,39 @@ internal static class MqttCommandTests
         t.Contains(result["detail"]!.GetValue<string>(), "uic-diagnostics", "the detail names the written file");
     }
 
+    /// <summary>
+    /// `log.level` 是 MQTT 通道明确放行的五个动作之一（§3.2 白名单：driver.restart /
+    /// device.selftest / outbox.flush / log.level / diag.bundle），但此前端到端零断言——
+    /// stub 的 `SetLogLevel` 甚至直接抛「not used by this test」。这条钉住两件事：level
+    /// 参数原样透传到控制面（不是被丢掉或写死），且它在匿名通道上仍被放行而不是被挡成
+    /// `command.forbidden`——后者才是运维真正会踩的坑：有人给它加一道提权守卫，远程改
+    /// 日志级别就悄悄失效，这套用例要立刻发现。
+    /// </summary>
+    private static async Task LogLevelIsWhitelisted(TestContext t)
+    {
+        await using var broker = new FakeMqttBroker();
+        var options = Options(broker.Port);
+
+        await using var sink = new MqttSink(options, "site-a", NullLogger.Instance);
+        var control = new StubControl();
+        await using var commands = new MqttCommandSink(
+            sink.Client, options, "site-a", control, NullLogger.Instance);
+
+        sink.Start();
+        await WaitUntil(t, () => broker.Subscriptions.Any(s => s.Topic == commands.Topic),
+            "the command topic is subscribed");
+
+        await broker.PublishToClientAsync(commands.Topic,
+            Payload("level-1", "log.level", new { level = "Debug" }));
+
+        var result = await AwaitResult(t, broker, commands.ResultTopic);
+
+        t.Equal(true, result["ok"]!.GetValue<bool>(), "log.level is allowed on the command channel");
+        t.Equal("Debug", control.LastLogLevel,
+            "the level parameter is forwarded to the control plane verbatim, not dropped or hardcoded");
+        t.Contains(result["detail"]!.GetValue<string>(), "Debug", "the detail names the level that was set");
+    }
+
     /// <summary>只统计被调用的控制面动作，用来证明「没有第二次执行」。</summary>
     private sealed class StubControl : IGatewayControl
     {
@@ -460,6 +494,8 @@ internal static class MqttCommandTests
             return Task.FromResult("/tmp/uic-diagnostics-test.zip");
         }
 
-        public void SetLogLevel(string level) => throw new NotSupportedException("not used by this test");
+        public string? LastLogLevel { get; private set; }
+
+        public void SetLogLevel(string level) => LastLogLevel = level;
     }
 }
