@@ -261,6 +261,14 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 // 它是推送模型的核心。Read 从这里取「最新一帧」，绝不自己读链路——否则安静时
 // Read 会阻塞到超时，把正常设备误判为断链。
 func (c *conn) pump() {
+	defer func() {
+		if rec := recover(); rec != nil {
+			// 衡器发来的是不可信字节：读帧/解析里任何一处未预见的 panic 都不该
+			// 崩掉整个网关。收敛成一次链路错误（setLinkErr），与正常非超时读
+			// 错误同路径，由上层重连/观测。
+			c.setLinkErr(fmt.Errorf("toledo: pump panic: %v", rec))
+		}
+	}()
 	r := toledocodec.NewReader(c.link)
 	for {
 		c.link.SetDeadline(time.Now().Add(c.readTimeout))

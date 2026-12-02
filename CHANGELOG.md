@@ -301,6 +301,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **Toledo 秤驱动收帧泵的 panic 收敛**：toledo 的 `pump` 跑在后台协程里，读的是衡器（不可信）
+  发来的字节并解析成读数。任何未预见的 panic 此前会从泵协程冒到进程顶层、带走整个网关。新增
+  `recover`，把 panic 收敛成一次链路错误（`setLinkErr`），与正常非超时读错误同路径、由上层重连/
+  观测。测试 `TestPumpContainsPanic`（`ReadFull` 即 panic 的 link，断言不冒到调用方、`linkErr`
+  记录）；3 个变异体（去掉 recover、中和 recover、只吞掉不 setLinkErr）均先编译通过再变红、还原复绿。
 - **CoAP 观察泵的 panic 收敛**：coap 驱动的 `pump` 跑在后台协程里，读的是设备（不可信）推来的
   CoAP 通知，再由 `handleMessage` 处理。任何未预见的 panic 此前会从泵协程冒到进程顶层、带走整个
   网关。新增 `safeHandleMessage` 把 panic 关在**这一条通知**内：计 `uic_coap_observe_panics_total`、
