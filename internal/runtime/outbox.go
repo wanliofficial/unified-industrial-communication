@@ -96,6 +96,9 @@ func (r *Runtime) openSinks(f *config.File) error {
 		if sp, ok := sink.(*sparkplugSink); ok {
 			sp.log = r.log
 		}
+		if mjson != nil {
+			mjson.log = r.log
+		}
 		r.mqttSink = sink
 		sinks["mqtt"] = sink.deliver
 		// json 双发：为 v2 lane 再注册一条，用 v2 主题模板。Sparkplug 自带

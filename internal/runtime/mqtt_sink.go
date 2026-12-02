@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +86,10 @@ type mqttSink struct {
 	// closing 在 close() 期间置位：压掉「补发死亡消息时顺带重连触发的
 	// republish」，否则停机瞬间会先发一条 birth 再发 death。
 	closing atomic.Bool
+
+	// log 只用于记录「被 recover 的 panic」这类必须留下证据的异常；
+	// nil 时退回 slog.Default()。
+	log *slog.Logger
 }
 
 type sinkState struct {
@@ -344,6 +350,20 @@ func (m *mqttSink) publishStateID(ctx context.Context, device string, payload []
 
 // republish 在（重）连成功后补发 birth 与已知设备状态。
 func (m *mqttSink) republish(ctx context.Context) {
+	// 补发会序列化设备/报警快照并写 Broker。快照来自设备采样（不可信字节
+	// 解码而来），json 编码或 topic 派生里任何未预见的 panic 都不该带走整个
+	// 网关。republish 有两个入口：MQTT 连接的 OnConnect（同步，跑在客户端的
+	// 连接路径上）与升主时的独立协程——两处 panic 都会冒到进程顶层，所以把
+	// recover 放在函数自身，而不是依赖某个调用点。收敛成「这次补发失败」：
+	// 记日志与完整栈、计 republish_panic；本地快照保留，下一次 onState/重连
+	// 仍会重发，不会让 Broker 上的状态永久停在旧值。
+	defer func() {
+		if rec := recover(); rec != nil {
+			m.logger().Error("mqtt_republish_panic",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			m.count("republish_panic")
+		}
+	}()
 	if m.closing.Load() || !m.active.Load() {
 		return
 	}
@@ -397,6 +417,14 @@ func (m *mqttSink) republish(ctx context.Context) {
 	// 报警状态同样要补：Broker 重启会丢掉 retained，而「网关重连后看板上
 	// 的报警全部消失」比没有报警更危险。
 	m.resendAlarms(ctx)
+}
+
+// logger 返回注入的日志器，缺省退回进程默认（不吞证据）。
+func (m *mqttSink) logger() *slog.Logger {
+	if m.log != nil {
+		return m.log
+	}
+	return slog.Default()
 }
 
 func (m *mqttSink) count(result string) {

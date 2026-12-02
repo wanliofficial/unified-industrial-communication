@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **MQTT json 北向补发快照的 panic 收敛**：`republish` 会序列化设备/报警快照并写 Broker，快照来自
+  设备采样（不可信字节解码而来）。它有两个入口：MQTT 连接的 `OnConnect`（同步，跑在客户端连接
+  路径上）与升主时的独立协程（`setActive`）——两处 panic 此前都会冒到进程顶层、带走整个网关。
+  recover 放在 `republish` 函数自身（而不是依赖某个调用点），把 panic 收敛成「这次补发失败」：
+  记 `mqtt_republish_panic` 日志（含完整栈）、计 `uic_mqtt_publish_total{result="republish_panic"}`；
+  本地快照保留，下一次 `onState`/重连仍会重发，Broker 上的状态不会永久停在旧值。日志器由 runtime
+  注入（`mqttSink.log`）。测试 `TestRepublishPanicIsContained` 走真实的 `setActive` 协程入口，用
+  `client=nil` 制造确定性 panic（`m.client.Publish` 的 nil 接收者必炸），断言 panic 被关住、计数 +1、
+  日志含栈、快照未被误清；4 个变异体（去掉 recover、中和 recover、不记日志、不计数）均先编译通过
+  再变红、还原复绿。
 - **Sparkplug B 重生命令的 panic 收敛**：`Rebirth` 由 Broker 上的 NCMD/DCMD 触发，内容来自网络、
   不可信；`handleCommand` 在 MQTT 读循环里只做解析，真正的发布放到独立协程。那个协程里的 panic
   此前会冒到进程顶层、带走整个网关——一条畸形命令就能停掉所有南向与北向。新增 `safeRebirth`，
