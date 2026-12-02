@@ -29,6 +29,7 @@ internal static class MqttCommandTests
         tests.Add(new TestCase("mqtt/command_outbox_flush_forwards_sink", OutboxFlushForwardsSink));
         tests.Add(new TestCase("mqtt/command_diag_bundle_is_whitelisted", DiagBundleIsWhitelisted));
         tests.Add(new TestCase("mqtt/command_log_level_is_whitelisted", LogLevelIsWhitelisted));
+        tests.Add(new TestCase("mqtt/command_selftest_reports_the_result", SelfTestReportsTheResult));
         tests.Add(new TestCase("mqtt/command_dedup_ignores_clock_jump", DedupIgnoresClockJump));
     }
 
@@ -438,6 +439,43 @@ internal static class MqttCommandTests
         t.Contains(result["detail"]!.GetValue<string>(), "Debug", "the detail names the level that was set");
     }
 
+    /// <summary>
+    /// `device.selftest` 是 MQTT 通道放行的五个动作之一，但此前只被当成去重用例里的
+    /// filler 用——`SelfTestAsync` 的返回值从不被断言。这条钉住它真正的语义：
+    /// `SelfTestAsync` 返回 true → 结果 `ok:true`、detail 说 passed；返回 false →
+    /// 结果 `ok:false`、detail 说 failed。失败必须如实回 false，不能凭空写成成功——
+    /// 否则一台自检不过的设备在结果主题上显示「通过」，值班的人就被骗过去了。
+    /// </summary>
+    private static async Task SelfTestReportsTheResult(TestContext t)
+    {
+        await using var broker = new FakeMqttBroker();
+        var options = Options(broker.Port);
+
+        await using var sink = new MqttSink(options, "site-a", NullLogger.Instance);
+        var control = new StubControl();
+        await using var commands = new MqttCommandSink(
+            sink.Client, options, "site-a", control, NullLogger.Instance);
+
+        sink.Start();
+        await WaitUntil(t, () => broker.Subscriptions.Any(s => s.Topic == commands.Topic),
+            "the command topic is subscribed");
+
+        await broker.PublishToClientAsync(commands.Topic,
+            Payload("st-1", "device.selftest", new { device = "d1" }));
+        var pass = await AwaitResult(t, broker, commands.ResultTopic);
+
+        t.Equal(true, pass["ok"]!.GetValue<bool>(), "a passing self test reports ok");
+        t.Equal("d1", control.LastSelfTestDevice, "the device id is forwarded, not dropped");
+
+        await broker.PublishToClientAsync(commands.Topic,
+            Payload("st-2", "device.selftest", new { device = "broken" }));
+        var fail = await AwaitResult(t, broker, commands.ResultTopic, count: 2);
+
+        t.Equal(false, fail["ok"]!.GetValue<bool>(),
+            "a failing self test reports ok:false, not a fabricated success");
+        t.Contains(fail["detail"]!.GetValue<string>(), "failed", "the detail says the self test failed");
+    }
+
     /// <summary>只统计被调用的控制面动作，用来证明「没有第二次执行」。</summary>
     private sealed class StubControl : IGatewayControl
     {
@@ -455,6 +493,7 @@ internal static class MqttCommandTests
 
         public string? LastFlushSink { get; private set; }
         public string? LastRestartDevice { get; private set; }
+        public string? LastSelfTestDevice { get; private set; }
 
         public ConfigDocument CurrentConfig { get; } = new();
         public string ConfigVersion => "stub-1";
@@ -477,8 +516,9 @@ internal static class MqttCommandTests
 
         public Task<bool> SelfTestAsync(string deviceId, CancellationToken ct)
         {
+            LastSelfTestDevice = deviceId;
             Interlocked.Increment(ref _selfTests);
-            return Task.FromResult(true);
+            return Task.FromResult(deviceId != "broken");
         }
 
         public Task FlushOutboxAsync(string? sink, CancellationToken ct)
