@@ -25,6 +25,7 @@ internal static class S7CodecTests
         tests.Add(new TestCase("s7/read_response_decodes_values", ReadResponseDecodesValues));
         tests.Add(new TestCase("s7/read_response_length_is_in_bits", ReadResponseLengthIsInBits));
         tests.Add(new TestCase("s7/read_response_error_code_keeps_other_items", ReadResponseErrorKeepsOthers));
+        tests.Add(new TestCase("s7/return_code_maps_to_quality", ReturnCodeMapsToQuality));
         tests.Add(new TestCase("s7/write_request_frame", WriteRequestFrame));
         tests.Add(new TestCase("s7/write_response_returns_codes", WriteResponseReturnsCodes));
         tests.Add(new TestCase("s7/bit_frames", BitFrames));
@@ -183,6 +184,37 @@ internal static class S7CodecTests
         t.Equal(Quality.AddressError, S7Write.QualityFor(items[0].ReturnCode), "0x05 maps to address_error");
         t.Ok(items[1].Ok, "second item still decoded");
         t.Equal("002A", Hex(items[1].Data), "second item's 2 bytes");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// S7 返回码 → 质量码的四条映射，逐条钉住。
+    ///
+    /// 为什么单列一条、且不并进 read_response_error_code_keeps_other_items：那条用例只证明
+    /// 「一项失败不拖死整包」，顺带断言了 0x05→address_error。但返回码到质量码的映射是一个
+    /// 四处分支的 switch（protocol-status.md §2.3「返回码」行写得很清楚：0x05/0x0A→address_error、
+    /// 0x03→disabled、其余→bad），这三处分野是上层「要不要熔断」的依据：address_error 是点表写错
+    /// （不熔断），disabled 是 CPU 保护，bad 才是链路故障。把它们塌成一条，等于删掉两处分支也没人红。
+    /// 这里直接调 QualityFor 逐码断言，比走帧解析更贴 switch 本身。
+    /// </summary>
+    private static Task ReturnCodeMapsToQuality(TestContext t)
+    {
+        t.Equal(Quality.Good, S7Write.QualityFor(S7Constants.ReturnOk),
+            "0xFF success is good");
+
+        t.Equal(Quality.AddressError, S7Write.QualityFor(S7Constants.ReturnAddressOutOfRange),
+            "0x05 address out of range is address_error (a point-table mistake, not a comm fault)");
+        t.Equal(Quality.AddressError, S7Write.QualityFor(S7Constants.ReturnObjectNotExist),
+            "0x0A object does not exist is address_error, not a generic bad");
+
+        t.Equal(Quality.Disabled, S7Write.QualityFor(S7Constants.ReturnNotAllowed),
+            "0x03 accessing the object is not allowed (CPU protection) is disabled");
+
+        // 兜底：任何没单独列出的返回码都落成 bad（链路/设备级故障，参与熔断判断）。
+        // 0x01 是 S7 里一个真实存在的错误码（硬件错误），它不该被误判成 address_error 或 disabled。
+        t.Equal(Quality.Bad, S7Write.QualityFor(0x01),
+            "an unlisted return code falls back to bad (a comm/device-level fault)");
 
         return Task.CompletedTask;
     }

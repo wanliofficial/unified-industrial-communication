@@ -138,7 +138,8 @@
 S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计数，M0.0 放运行状态）。
 
 测试证据：`s7/*`（17 条黄金帧与地址解析 + 14 条主站↔从站回环，共 31 条，含 PDU 切片、
-位写只清一位、越界落 `address_error`、沉默 PLC 超时、断线重连）。
+位写只清一位、越界落 `address_error`、沉默 PLC 超时、断线重连），另有 `metadata_declares_capabilities`、
+`label_out_of_range_is_rejected`、`return_code_maps_to_quality`（返回码→质量码四条映射逐码钉住）等纯函数与元数据用例。
 
 ## 2.4 BACnet/IP 主站（核心闭环）
 
