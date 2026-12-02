@@ -301,6 +301,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **DNP3 驱动读循环的 panic 收敛**：dnp3 的 `readLoop` 跑在后台协程里，解码从站（不可信）发来的
+  字节并 `handleFrame`。任何未预见的 panic 此前会从读循环冒到进程顶层、带走整个网关——对任何能
+  连上从站端口的人就是远程 DoS。新增 `recover`，把 panic 收敛成一次链路错误（`failOn` 记
+  `linkErr`），与正常读错误同路径、由上层重连。测试 `TestReadLoopContainsPanic`（`Read` 即 panic
+  的 `net.Conn`，断言不冒到调用方、`linkErr` 记录）；3 个变异体（去掉 recover、中和 recover、只
+  吞掉不 failOn）均先编译通过再变红、还原复绿。
 - **IEC 104 驱动读循环的 panic 收敛**：iec104 的 `readLoop` 跑在后台协程里，解析从站（不可信）
   发来的字节并 dispatch 成样本。任何未预见的 panic 此前会从读循环冒到进程顶层、带走整个网关
   （南向、北向、所有连接一起退出）——对任何能连上从站端口的人就是远程 DoS。新增 `recover`，

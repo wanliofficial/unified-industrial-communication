@@ -494,6 +494,16 @@ func (c *conn) setLink(nc net.Conn) {
 }
 
 func (c *conn) readLoop(nc net.Conn) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			// 从站发来的是不可信字节：解码与 handleFrame 里任何一处未预见的
+			// 越界 panic 都不该崩掉整个网关。收敛成一次链路错误（failOn 记
+			// linkErr），与正常读错误同路径，由上层重连。
+			if !c.isClosed() {
+				c.failOn(nc, fmt.Errorf("dnp3: read loop panic: %v", rec))
+			}
+		}
+	}()
 	var dec dnp3codec.Decoder
 	var re dnp3codec.Reassembler
 	buf := make([]byte, 4096)
