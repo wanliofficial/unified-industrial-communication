@@ -292,9 +292,30 @@ func (s *Server) pushLoop(ctx context.Context) {
 			}
 			// 质量迁移事件同样要推：只推值变化会让「设备断了」在 SCADA 上
 			// 表现为「值不动了」——两者在画面上完全一样，含义完全不同。
-			s.publish(ev.Sample)
+			s.safePublish(ev.Sample)
 		}
 	}
+}
+
+// safePublish 把单条样本的推送 panic 关在这次推送内。
+//
+// pushLoop 跑在后台协程里，输入是各驱动采上来的样本；样本值终究来自现场
+// 设备的不可信字节，值类型/形态没有穷尽时，编码或地址空间更新仍可能 panic。
+// 若 panic 从 pushLoop 冒到进程顶层，会带走整个网关（所有连接、南向、北向
+// 一起退出）——一条异常样本就能做到。收敛在这一条样本上：记日志、计数，
+// 循环继续处理下一条；不像「整循环 recover 后退出」那样让后续所有点静默停更
+// （那比崩溃更难发现）。
+func (s *Server) safePublish(sample model.Sample) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if s.metrics != nil {
+				s.metrics.Inc("uic_opcua_push_panics_total", obs.Labels{"site": s.site})
+			}
+			s.log.Error("opcua_push_panic",
+				"device", sample.DeviceID, "point", sample.PointID, "panic", rec)
+		}
+	}()
+	s.publish(sample)
 }
 
 func (s *Server) publish(sample model.Sample) {

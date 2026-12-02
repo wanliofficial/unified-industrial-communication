@@ -549,6 +549,7 @@ func (r *Runtime) declareMetrics() {
 	d("uic_history_window_total", "counter", "历史窗口聚合查询次数与结果（ok/empty/unavailable）")
 	d("uic_opcua_server_up", "gauge", "北向 OPC UA 服务端是否在监听")
 	d("uic_opcua_server_writes_total", "counter", "北向 OPC UA 写入次数与结果")
+	d("uic_opcua_push_panics_total", "counter", "北向 OPC UA 推送样本时被 recover 的 panic 次数")
 	d("uic_audit_records_total", "counter", "写入审计日志的记录数")
 	d("uic_audit_write_errors_total", "counter", "审计写入失败次数（不等于业务失败）")
 	d("uic_audit_last_seq", "gauge", "审计链最后一条记录的序号")

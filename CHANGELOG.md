@@ -301,6 +301,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **北向 OPC UA 推送后台协程的 panic 收敛**：北向 OPC UA 服务端的 `pushLoop` 跑在后台协程里，
+  每条样本都来自南向驱动采上来的设备字节；样本值形态没有穷尽时，编码或地址空间更新仍可能 panic。
+  此前 `pushLoop` 无 `recover`，一条异常样本 panic 就会从后台协程冒到进程顶层、带走整个网关
+  （所有连接、南向、北向一起退出）。现在把 panic 关在**这一条样本**内：`safePublish` 包一层
+  `recover`，记日志、计 `uic_opcua_push_panics_total`，循环继续处理下一条——不像「整循环 recover
+  后退出」那样让后续所有点静默停更（那比崩溃更难发现）。测试 `TestSafePublishContainsPanic`
+  （`srv` 为 nil 制造确定性 panic，断言不冒到调用方、计数 +1、记了日志，并有一条「未知点位不
+  计数」的正对照）；3 个变异体（去掉 recover、中和 recover、去掉计数）均先编译通过再变红、还原复绿。
 - **配置版本号读前格式校验，杜绝路径穿越**：`GET /api/v1/config/versions/{id}`
   以及配置下发/回滚 body 里的版本号是外部输入，最终拼进快照文件路径
   （`snapshotPath` 的 `"v-"+id+".json"`）。`filepath.Join` 会 Clean 掉 `v-` 段与
