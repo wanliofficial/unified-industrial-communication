@@ -41,6 +41,7 @@ internal static class LoopbackTests
         tests.Add(new TestCase("loopback/fragmented_response_is_reassembled", FragmentedResponseIsReassembled));
         tests.Add(new TestCase("loopback/wrong_transaction_is_rejected", WrongTransactionIsRejected));
         tests.Add(new TestCase("loopback/file_record_read_and_write_round_trip", FileRecordRoundTrip));
+        tests.Add(new TestCase("loopback/file_record_write_past_length_is_rejected", FileRecordWritePastLengthIsRejected));
         tests.Add(new TestCase("loopback/missing_file_record_maps_to_address_error", MissingFileRecordMapsToAddressError));
         tests.Add(new TestCase("loopback/file_offset_is_rejected", FileOffsetIsRejected));
     }
@@ -747,6 +748,52 @@ internal static class LoopbackTests
             var again = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
             t.Equal(7d, again[0].Value!.NumberAt(0), "read-back matches what was written");
             t.Equal(8d, again[0].Value!.NumberAt(1), "read-back matches what was written");
+        });
+    }
+
+    /// <summary>
+    /// 文件记录的长度在**首次写入时定型**：之后只能更新已有长度的前一段，超出长度必须
+    /// 被从站以异常码 02（非法数据地址）拒绝。
+    ///
+    /// 为什么这条必须单独钉住：允许「写多长就长多长」的话，同一个文件号/记录号在不同时刻
+    /// 会有不同的记录长度，回读时按点位声明的长度取到的就是错位的一段——值看起来是合法数字，
+    /// 实际是「上一次写短、这一次写长」造成的静默错位，比直接失败难查得多。§2.2 明写这条
+    /// 冻结规则，但既有的 `file_record_read_and_write_round_trip` 只写记录**内部**的前两段
+    /// （长度足够），从不越过定型长度，所以「超出 → 02」这半条分支此前零断言：
+    /// 把 `TryWriteFileRecord` 里 `values.Length > existing.Length` 那道判断删掉，写入
+    /// 会被静默接受、用例照常全绿。四条断言各钉一件事（被拒 / 归 address_error / 长度不变 / 原值未改），
+    /// 可分别扰动证明。
+    /// </summary>
+    private static Task FileRecordWritePastLengthIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new ModbusSlaveModel();
+            // 记录定型为 2 个寄存器（第一次 SeedFileRecord 即定型）。
+            model.SeedFileRecord(1, 0, 100, 200);
+
+            await using var server = await StartSlaveAsync(t, model);
+            var (channel, device) = Setup(server.Port);
+
+            // 点位声明 4 个寄存器：比从站记录已有的 2 个还长，越过了定型长度。
+            var point = FileU16("overlong", 1, 0, registers: 4);
+
+            await using var conn = Open(channel, device);
+            var write = await conn.WriteAsync(new[]
+            {
+                new WriteCommand(point, DataValue.Numbers(DataType.UInt16, new double[] { 7, 8, 9, 10 })),
+            }, t.Ct);
+
+            // 从站回异常码 02 → 驱动折成逐点失败，而不是抛异常（写入不能「部分成功」）。
+            t.Ok(!write[0].Ok, $"a write past the record length is not ok: {write[0].Error}");
+
+            // 02 是「非法数据地址」：走写路径的异常码映射，折成 address_error（不参与熔断）。
+            t.Equal(Quality.AddressError, write[0].Quality, "writing past the record length is an address error");
+
+            // 关键：被拒绝的写入既不能把记录「撑长」，也不能改掉已有寄存器的值。
+            var record = model.GetFileRecord(1, 0)!;
+            t.Equal(2, record.Length, "the record length is frozen at its first write");
+            t.Equal((ushort)100, record[0], "a rejected over-length write leaves the record untouched");
         });
     }
 

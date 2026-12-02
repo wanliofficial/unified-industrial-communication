@@ -94,6 +94,7 @@
 文件记录的帧形状与解码拒绝坏帧见 `codec/file_record_read_frame_shape`、
 `codec/file_record_write_frame_shape`、`codec/file_record_decode_rejects_bad_frames`，
 主从回环与 RTU 链路见 `loopback/file_record_read_and_write_round_trip`、
+`loopback/file_record_write_past_length_is_rejected`（FC21 超出定型长度回 02、记录不被撑长或改值）、
 `loopback/missing_file_record_maps_to_address_error`、`serial/rtu_file_record_round_trip`。
 
 ### 2.2 从站（仿真）
