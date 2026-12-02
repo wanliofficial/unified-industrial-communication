@@ -235,7 +235,7 @@ MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南�
 | 安全 | 仅匿名 + `SecurityPolicy.None`；配置成其它策略、关闭匿名读、或端点不是 `opc.tcp://host:port` 都直接拒绝启动（`OpcUaServerOptions.FromConfig`）。端点集合也只声明一条 None + 一个匿名令牌——由 `opcua/server_options_are_anonymous_and_none_only` 与 `opcua/server_endpoint_advertises_only_none_and_anonymous` 断言，而不是靠「匿名客户端连得上」间接推断 |
 | 地址空间 | `UIC/<site>/<device>/<point>`，设备节点带类型定义，点位是 `BaseDataVariableState` |
 | 读 | 标准浏览 + 读；值来自 `PointCache` |
-| 写 | 点位可写时开放 `CurrentWrite`；写入走 `Scheduler.WriteAsync`，与 REST 写入同一条路径 |
+| 写 | 点位可写时开放 `CurrentWrite`（`point.Writable && AllowAnonymousWrite` 决定 `UserAccessLevel`，这也是 `Write` 的放行闸门——不含就回 `BadNotWritable`，由 `opcua/anonymous_session_read_write_subscribe` 读可写/只读两点的 `UserAccessLevel` 钉住）；写入走 `Scheduler.WriteAsync`，与 REST 写入同一条路径 |
 | 订阅 | 由标准服务端栈提供 MonitoredItem/Subscription |
 | 审计 | 写入次数/失败次数计入服务端指标 |
 

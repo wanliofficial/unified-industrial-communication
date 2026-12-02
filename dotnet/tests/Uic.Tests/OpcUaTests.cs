@@ -98,6 +98,21 @@ internal static class OpcUaTests
             t.Close(55, Convert.ToDouble(value.Value, System.Globalization.CultureInfo.InvariantCulture),
                 1e-6, "value comes from the const waveform");
 
+            // ---- 可写性只在点位可写时才开放 CurrentWrite ----
+            // 这是 OPC UA 写路径的闸门：node manager 的 Write 只有在 UserAccessLevel 含
+            // CurrentWrite 时才放行，否则回 BadNotWritable。而 UserAccessLevel 又由
+            // point.Writable && AllowAnonymousWrite 决定——「可写点报 CurrentWrite、只读点不报」
+            // 是这条闸门的正反面，此前零断言：把三元表达式写死成恒「读写」，写只读点会真的被写进去。
+            var roId = new NodeId($"{site}.v1.ro", uicNode.NamespaceIndex);
+
+            var tempAccess = ReadUserAccessLevel(session, temperatureId);
+            t.Ok((tempAccess & AccessLevels.CurrentWrite) != 0,
+                $"a writable point advertises CurrentWrite (got 0x{tempAccess:x2})");
+
+            var roAccess = ReadUserAccessLevel(session, roId);
+            t.Ok((roAccess & AccessLevels.CurrentWrite) == 0,
+                $"a read-only point must NOT advertise CurrentWrite, else the UA write path could write it (got 0x{roAccess:x2})");
+
             // ---- 写 ----
             var write = new WriteValue
             {
@@ -200,6 +215,19 @@ internal static class OpcUaTests
         {
             await runtime.DisposeAsync();
         }
+    }
+
+    /// <summary>读某个节点的 <c>UserAccessLevel</c> 属性（OPC UA 写路径据此判断可否写）。</summary>
+    private static byte ReadUserAccessLevel(Session session, NodeId id)
+    {
+        var readIds = new ReadValueIdCollection
+        {
+            new ReadValueId { NodeId = id, AttributeId = Attributes.UserAccessLevel },
+        };
+
+        var results = new DataValueCollection();
+        session.Read(null, 0, TimestampsToReturn.Neither, readIds, out results, out _);
+        return Convert.ToByte(results[0].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static Opc.Ua.DataValue ReadEventually(
@@ -375,6 +403,15 @@ internal static class OpcUaTests
                         Name = "采集时间戳",
                         Address = Address.Register("holding", 10),
                         DataType = DataType.DateTime,
+                    },
+                    new()
+                    {
+                        Id = "ro",
+                        Name = "只读测点",
+                        Address = Address.Register("holding", 20),
+                        DataType = DataType.UInt16,
+                        // 显式只读：验收「可写性只在点位可写时才开放 CurrentWrite」这条闸门。
+                        Writable = false,
                     },
                 },
             },
