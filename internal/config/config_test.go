@@ -2153,3 +2153,40 @@ func TestOPCUAMaxClients(t *testing.T) {
 		t.Fatalf("out-of-range maxClients must be rejected, got: %v", err)
 	}
 }
+
+func TestHTTPServerMaxConnections(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, 1024},      // 未配置 → 默认
+		{-5, 1024},     // 负值 → 默认
+		{1, 1},         // 下界
+		{512, 512},     // 区间内
+		{16384, 16384}, // 上界
+		{99999, 16384}, // 超上限 → 夹到上界
+	}
+	for _, c := range cases {
+		if got := (Server{MaxConnections: c.in}).EffectiveMaxConnections(); got != c.want {
+			t.Fatalf("EffectiveMaxConnections(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+
+	// 配置期拒绝越界值：0 是「未配置」合法值；<0 或 >16384 必须被拒绝。
+	registerDrivers(t)
+	for _, bad := range []int{-1, 16385, 100000} {
+		f := baseFile()
+		f.Server.MaxConnections = bad
+		if err := f.Validate(); err == nil || !strings.Contains(err.Error(), "maxConnections") {
+			t.Fatalf("out-of-range maxConnections %d must be rejected, got: %v", bad, err)
+		}
+	}
+	// 边界值 1 与 16384 合法，必须被接受。
+	for _, ok := range []int{1, 16384} {
+		f := baseFile()
+		f.Server.MaxConnections = ok
+		if err := f.Validate(); err != nil {
+			t.Fatalf("in-range maxConnections %d must be accepted, got: %v", ok, err)
+		}
+	}
+}

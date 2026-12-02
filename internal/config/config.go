@@ -59,6 +59,25 @@ type Server struct {
 	// 使用等保基线默认值（5 次失败锁定 15 分钟 / 全局熔断 20 次/5 分钟 /
 	// 闲置超时 30 分钟）并启用策略。
 	Auth *AuthPolicy `json:"auth,omitempty"`
+	// MaxConnections 是并发连接的硬上限。== 0 用默认 1024；取值 1..16384。
+	//
+	// 为什么要有上限：net/http 每接受一条连接就在一个 goroutine 上跑，没有上限
+	// 时任何人都能开成千上万条 TCP 连接，把 goroutine/内存吃光——对能连上
+	// 管理端口的人就是远程 DoS。ReadHeaderTimeout/IdleTimeout 挡的是「慢」和
+	// 「挂死」，挡不住「数量」。超限的新连接在 StateNew 即被关闭（不影响已建
+	// 连、也不影响正常突发）。
+	MaxConnections int `json:"maxConnections,omitempty"`
+}
+
+// EffectiveMaxConnections 返回生效的并发连接上限（默认 1024，范围 1..16384）。
+func (s Server) EffectiveMaxConnections() int {
+	if s.MaxConnections <= 0 {
+		return 1024
+	}
+	if s.MaxConnections > 16384 {
+		return 16384
+	}
+	return s.MaxConnections
 }
 
 // User 是一条北向凭据。
@@ -685,6 +704,9 @@ func (f *File) Validate() error {
 func (f *File) validateServer() error {
 	if err := f.validateServerTLS(); err != nil {
 		return err
+	}
+	if f.Server.MaxConnections != 0 && (f.Server.MaxConnections < 1 || f.Server.MaxConnections > 16384) {
+		return fmt.Errorf("server.maxConnections %d out of range 1..16384", f.Server.MaxConnections)
 	}
 	seenUser := map[string]bool{}
 	seenToken := map[string]bool{}

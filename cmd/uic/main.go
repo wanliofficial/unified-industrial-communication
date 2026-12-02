@@ -66,6 +66,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -387,6 +388,35 @@ func validateWatchdogFlags(stallAfter, heartbeat time.Duration) error {
 	return nil
 }
 
+// newHTTPConnLimiter 返回 http.Server.ConnState 回调，用来给管理 HTTP 服务端
+// 加并发连接硬上限（防远程 DoS）。
+//
+// 语义：
+//   - StateNew：计数 +1；若超过 max，立刻回退计数、关连接并记一条
+//     http_conn_rejected 日志（不排队、不排队等待）。正常突发不受影响——只有
+//     真的超过 max 的那部分新连接被拒。
+//   - StateClosed / StateHijacked：计数 -1（连接生命周期结束，释放名额）。
+//
+// 计数用 atomic，回调在 net/http 的多个 goroutine 上被并发调用。max 由配置
+// 期校验过、运行期恒 >= 1。
+func newHTTPConnLimiter(max int, log *slog.Logger) func(net.Conn, http.ConnState) {
+	var open atomic.Int64
+	limit := int64(max)
+	return func(c net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			if open.Add(1) > limit {
+				open.Add(-1)
+				log.Warn("http_conn_rejected", "reason", "max_connections",
+					"limit", max, "remote", c.RemoteAddr())
+				_ = c.Close()
+			}
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+}
+
 // runCmd 启动完整服务。
 func runCmd(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -464,6 +494,14 @@ func runCmd(args []string) {
 	// certFile/keyFile 分支由 ServeTLS 在启动时装载证书，auto 分支在下面
 	// 换成 tlscert.ServerConfig(pair)。
 	srv.TLSConfig = tlscert.ServerConfig()
+
+	// 并发连接上限：net/http 每接受一条连接就在一个 goroutine 上跑、没有上限，
+	// 任何能连上管理端口的人开成千上万条 TCP 连接就能把 goroutine/内存吃光
+	// （远程 DoS）。ReadHeaderTimeout/IdleTimeout 挡的是「慢」和「挂死」，挡不
+	// 住「数量」。用 ConnState 在 StateNew 计数、StateClosed/StateHijacked 递减，
+	// 超限的新连接直接关闭（不动监听器/TLS 装配，对明文与 TLS 三条启动分支一
+	// 致生效）。逻辑抽成 newHTTPConnLimiter 以便直接单测回调语义。
+	srv.ConnState = newHTTPConnLimiter(cfg.Server.EffectiveMaxConnections(), log)
 
 	errCh := make(chan error, 1)
 	go func() {

@@ -332,6 +332,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   槽位、第二条被立刻关闭且记录、释放后新连接又被接受）、`TestOPCUAMaxClients`（默认/负值/
   上下界/夹取 + 配置期越界拒绝）；5 个变异体（去掉上限、不释放槽位、不记拒绝日志、
   默认值改 0、去掉越界校验）均先编译通过再变红、还原复绿。
+- **主 HTTP API 服务端的并发连接上限（远程 DoS 防护，补齐最后一个无上限的生产监听器）**：
+  `cmd/uic/main.go` 里 `&http.Server{...}` 此前只设了 `ReadHeaderTimeout`(10s)/
+  `IdleTimeout`(120s)/`MaxHeaderBytes`(1MiB)，但 `net/http` 每接受一条连接就在一个
+  goroutine 上跑、**没有数量上限**——能连上管理端口的人开成千上万条 TCP 连接即可把
+  goroutine/内存吃光。超时挡的是「慢」和「挂死」，挡不住「数量」。现新增
+  `server.maxConnections`（默认 1024、范围 1..16384，配置期拒绝越界值），通过
+  `http.Server.ConnState` 计数：`StateNew` 时 +1，超过上限立即回退计数、关闭该连接并记
+  `http_conn_rejected`（含对端地址），`StateClosed`/`StateHijacked` 时 -1 归还名额。
+  只拒绝**超限的那部分新连接**、不影响已建连与正常突发，也不动监听器/TLS 三条启动分支
+  （明文 / certFile / auto），逻辑抽成 `newHTTPConnLimiter` 便于直接单测回调语义。测试：
+  `TestHTTPServerMaxConnections`（`EffectiveMaxConnections` 默认/负值/上下界/夹取 +
+  配置期越界拒绝）、`TestHTTPConnLimiterRejectsBeyondMax`（上限内放行、超限关闭并记日志、
+  `StateClosed`/`StateHijacked` 归还名额后可复用）、`TestHTTPConnLimiterMaxOne`（max=1
+  时第二条即被拒）；6 个变异体（不拒绝、不记日志、关闭/劫持不归还名额、默认值改 512、
+  上界改 99999、去掉配置期校验）均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
