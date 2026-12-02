@@ -754,6 +754,17 @@ func (c *Client) readLoop(conn net.Conn) {
 // 都不会让本地 socket 报错——写进内核缓冲就返回成功。表现为「连接标志一直
 // 是已连接，但一条数据都收不到」，这是订阅型接入最典型的静默故障。
 func (c *Client) keepaliveLoop(conn net.Conn) {
+	// 保活跑在独立协程里：写 PINGREQ/判超时期间任何未预见的 panic（畸形
+	// conn 包装、并发状态异常）都会从这个裸协程冒到进程顶层、带走整个网关。
+	// 与 readLoop 同口径收敛成「连接协议异常」：记入 Stats().LastError、
+	// 断链（上层重连），而不是让保活协程带着 panic 静默消失——那会表现为
+	// 「一直显示已连接但再也发不出数据」。
+	defer func() {
+		if rec := recover(); rec != nil {
+			c.setErr(fmt.Errorf("mqtt: keepalive panic: %v", rec))
+			c.dropConn(conn)
+		}
+	}()
 	interval := c.opt.KeepAlive / 2
 	if interval < time.Second {
 		interval = time.Second

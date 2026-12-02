@@ -301,6 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **MQTT 保活协程的 panic 收敛**：`keepaliveLoop` 由 `Connect` 起在独立协程里，定期写
+  PINGREQ 并等 PINGRESP。它持有底层 `net.Conn`（可能是 TLS/自定义包装），任何未预见
+  的 panic 都会从这个裸协程冒到进程顶层、带走整个网关；即使协程带着 panic 退出，
+  连接标志仍停在「已连接」，外部看到的是「一直显示在线但再也发不出数据」。现在保活
+  协程自带 `recover`，把 panic 收敛成「连接协议异常」：记入 `Stats().LastError`、断链
+  （`dropConn`，上层重连），与 `readLoop` 同口径。测试 `TestKeepaliveLoopContainsPanic`
+  用写截止时间必 panic 的 conn 精确触发该路径，断言 panic 未冒到进程、`LastError`
+  含 `keepalive panic`、连接被摘除；4 个变异体（去掉 recover、`recover()` 换
+  `any(nil)`、不记错误、不断链）均先编译通过再变红、还原复绿。
 - **Sparkplug 重连补出生的 panic 收敛**：`resync` 由 MQTT 客户端的 `OnConnect` 裸协程
   调用（每次 `CONNECT/CONNACK` 成功，含重连），负责编码 NBIRTH/DBIRTH 并写 Broker。
   它正好发生在「刚连上」的时刻，任何一处未预见的 panic 都会从这个裸协程冒到进程
