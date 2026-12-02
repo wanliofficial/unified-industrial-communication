@@ -337,6 +337,12 @@ internal static class CodecTests
             () => codec.DecodeWrite(single, Convert.FromHexString("06006404D3")), "FC06 value echo differs");
         t.Equal(ErrorKind.Protocol, valueMismatch.Kind, "a wrong value echo is a protocol error, not an address error");
 
+        // 只让地址对不上、值完全一致：驱动必须靠地址字节发现，而不是只看值。
+        // 回显比较是一段共享的「重新编码请求再逐字节比对」，FC05/06/16 都走这一条；
+        // 这里钉住其中的地址分量，否则「写 100 却回显 101 的值」会被当成写成功。
+        t.Throws<DriverException>(
+            () => codec.DecodeWrite(single, Convert.FromHexString("06006504D2")), "FC06 address echo differs");
+
         var coil = new PointRef("p", Address.Register("coil", 3), DataType.Bool, ByteOrder.ABCD, 1);
         codec.DecodeWrite(new WriteCommand(coil, DataValue.Boolean(true)), Convert.FromHexString("050003FF00"));
         t.Throws<DriverException>(
