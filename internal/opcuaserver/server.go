@@ -474,6 +474,12 @@ func (s *Server) handleConn(conn net.Conn) {
 			return
 		}
 		body := make([]byte, int(h.Size)-8)
+		// 正文必须在有限时间内到齐：头部已到、却宣称一段（最大 8MB）正文后
+		// 永不发完/drip 的连接，会白占一条连接槽 + 至多 8MB 缓冲，且**激活后
+		// 头部读取刻意不设超时**（让 Publish 长轮询的合法静默期成立），正文
+		// 若也不设超时，一个已激活客户端就能无限期占住名额与内存（MaxClients
+		// 条连接 → 数 GB）。这里给正文单独设一个读取上限，超时即断开。
+		_ = conn.SetReadDeadline(time.Now().Add(hs))
 		if _, err := readFull(conn, body); err != nil {
 			return
 		}

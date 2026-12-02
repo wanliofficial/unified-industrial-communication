@@ -408,6 +408,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （0x80DB0000）及 `String()` 名称。测试 `TestSubscriptionLimitPerSession`（建满后再建被
   拒且不增长）、`TestMonitoredItemLimitPerSubscription`（建满后逐项报错且数量不超限）；
   3 个变异体（去掉订阅上限、订阅上限差一、去掉监视项上限）均先编译通过再变红、还原复绿。
+- **北向 OPC UA 服务端补「消息正文读取超时」**：会话激活后头部读取刻意不设超时（让
+  Publish 长轮询的合法静默期成立），但此前**正文读取也没有超时**——一个已激活客户端只要
+  发一个「宣称有正文」的 8 字节头、随后永不发完 / 滴灌，就能无限期占住一条连接槽与至多
+  8MB 正文缓冲，`MaxClients` 条连接即可放大成数 GB 内存占用（连接上限兜不住「单条连接
+  永久占用」）。现正文读取独立设上限（复用 `HandshakeTimeout`）：头到之后正文必须在
+  该窗口内到齐，超时即断开，与「头部不设超时」的意图不冲突（Publish 等的是头部，不是
+  正文）。测试 `TestBodyReadTimeoutReapsActivatedStall`（激活后只发头不发正文，服务端在
+  200ms 内主动断开，读到 EOF）；2 个变异体（去掉正文超时、超时置零）均先编译通过再变红、
+  还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
