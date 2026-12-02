@@ -55,8 +55,8 @@ func TestHandshakeTimeoutDefault(t *testing.T) {
 		t.Fatalf("start server: %v", err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
-	if got := srv.handshakeTimeout(); got != defaultHandshakeTimeout {
-		t.Fatalf("handshakeTimeout() = %v, want %v", got, defaultHandshakeTimeout)
+	if got := srv.handshakeTimeout(); got != 30*time.Second {
+		t.Fatalf("handshakeTimeout() = %v, want 30s", got)
 	}
 }
 

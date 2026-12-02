@@ -361,6 +361,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `!activated` 条件取反、默认值改 1s）均先编译通过再变红、还原复绿。**仍如实的边界**：
   已激活但长期空闲的连接不设超时（合法场景），其数量由 `MaxClients` 兜住；彻底按空闲
   回收需要把「客户端可任意指定的 keepalive 周期」也纳入服务端修订，取舍后不做。
+- **北向 OPC UA 服务端补「写超时」，防只连不读的客户端阻塞写回**：上面两项分别堵住了
+  「连接太多」与「连上不发」，但还有一条对称的泄漏——客户端完成握手后若**停止读取**
+  （只连不读），内核发送缓冲会被填满，随后服务端的每一次 `Write` 都会**永久阻塞**，
+  一个协程和它占的 `MaxClients` 名额就此泄漏，开满同样让真客户端连不进。Modbus TCP
+  从站早已对每次写设 `SetWriteDeadline(now+10s)`，OPC UA 服务端此前所有写（`respond`、
+  OpenSecureChannel 响应、ACK、错误报文）都没有。现新增 `Config.WriteTimeout`（默认
+  10s），所有写统一走 `session.write`，每次写前重设写截止时间（`SetWriteDeadline` 持久
+  生效，必须每次重设，否则一次慢写后所有写都会被旧的过期截止时间打回）；`writeTimeout<=0`
+  回退默认值，即使某处忘记注入也不会退化成「没有超时」。测试：
+  `TestSessionWriteTimesOutWhenPeerStalls`（`net.Pipe` 对端不读，写必须在超时后返回
+  超时错误而非永久阻塞）、`TestSessionWriteSucceeds`（正对照：对端正常读时写成功）、
+  `TestWriteTimeoutDefault`（默认 10s）；3 个变异体（去掉超时、截止时间设成当前时刻、
+  默认值改 1s）均先编译通过再变红、还原复绿。（`net.Pipe` 的同步语义让「对端不读」可
+  确定性复现，不依赖真实 socket 缓冲大小。）
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover

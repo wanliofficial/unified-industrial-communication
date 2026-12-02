@@ -104,16 +104,32 @@ type Config struct {
 	// 真客户端」。**激活后不设读取超时**：订阅 Publish 长轮询的合法静默期由
 	// 客户端 keepalive 决定、可能很长，不能被误关。
 	HandshakeTimeout time.Duration
+
+	// WriteTimeout 是单次写回客户端的超时，<=0 用默认 10s。客户端完成握手后
+	// 若停止读取（只连不读），内核发送缓冲会被填满，随后服务端的 Write 会**永久
+	// 阻塞**——一个协程和它占的 MaxClients 名额就此泄漏，开满即可让真客户端连
+	// 不进。给每次写加超时，读不动的客户端会被断开、名额归还。
+	WriteTimeout time.Duration
 }
 
 // defaultHandshakeTimeout 见 Config.HandshakeTimeout。
 const defaultHandshakeTimeout = 30 * time.Second
+
+// defaultWriteTimeout 见 Config.WriteTimeout（与 Modbus TCP 从站的写超时一致）。
+const defaultWriteTimeout = 10 * time.Second
 
 func (s *Server) handshakeTimeout() time.Duration {
 	if s.cfg.HandshakeTimeout > 0 {
 		return s.cfg.HandshakeTimeout
 	}
 	return defaultHandshakeTimeout
+}
+
+func (s *Server) writeTimeout() time.Duration {
+	if s.cfg.WriteTimeout > 0 {
+		return s.cfg.WriteTimeout
+	}
+	return defaultWriteTimeout
 }
 
 // Server 是 OPC UA 服务端。
@@ -391,13 +407,30 @@ type session struct {
 	writeMu sync.Mutex
 	// done 在本连接结束时关闭，用来唤醒阻塞中的 Publish。
 	done chan struct{}
+	// writeTimeout 是单次写回的超时；见 Config.WriteTimeout。通过 write 统一
+	// 设置写截止时间，避免「客户端只连不读 → Write 永久阻塞 → 协程与名额泄漏」。
+	writeTimeout time.Duration
+}
+
+// write 在每次写前设置写截止时间，读不动的客户端会被断开而不是无限阻塞。
+// 注意：SetWriteDeadline 会持久生效，故每次写都要重设（用当前时刻 + 超时），
+// 不能用「设一次就够」——否则一次慢写之后的所有写都会被同一个已过期的截止
+// 时间立刻打回。sess.writeTimeout<=0 时回退到默认值：即使某处忘记注入超时，
+// 也不能退化成「没有超时」（那正是本函数要防的远程 DoS）。
+func (sess *session) write(b []byte) (int, error) {
+	wt := sess.writeTimeout
+	if wt <= 0 {
+		wt = defaultWriteTimeout
+	}
+	_ = sess.conn.SetWriteDeadline(time.Now().Add(wt))
+	return sess.conn.Write(b)
 }
 
 func (sess *session) respond(requestID, serviceID uint32, body []byte) bool {
 	sess.writeMu.Lock()
 	defer sess.writeMu.Unlock()
 	sess.seq++
-	_, err := sess.conn.Write(ua.EncodeSecureMessage(ua.MsgMessage,
+	_, err := sess.write(ua.EncodeSecureMessage(ua.MsgMessage,
 		sess.channelID, sess.tokenID,
 		ua.SequenceHeader{Number: sess.seq, RequestID: requestID},
 		serviceID, body))
@@ -405,7 +438,7 @@ func (sess *session) respond(requestID, serviceID uint32, body []byte) bool {
 }
 
 func (s *Server) handleConn(conn net.Conn) {
-	sess := &session{conn: conn, done: make(chan struct{})}
+	sess := &session{conn: conn, done: make(chan struct{}), writeTimeout: s.writeTimeout()}
 	defer func() {
 		// 先唤醒 Publish 再清订阅：反过来的话，阻塞中的 Publish 会先把
 		// 「订阅不存在」的错误写回一条已经关掉的连接。
@@ -433,11 +466,11 @@ func (s *Server) handleConn(conn net.Conn) {
 		}
 		h, err := ua.DecodeConnHeader(buf)
 		if err != nil {
-			s.sendError(conn, ua.StatusBadCommunicationError, err.Error())
+			s.sendError(sess, ua.StatusBadCommunicationError, err.Error())
 			return
 		}
 		if int(h.Size) < 8 || h.Size > 8<<20 {
-			s.sendError(conn, ua.StatusBadCommunicationError, "invalid message size")
+			s.sendError(sess, ua.StatusBadCommunicationError, "invalid message size")
 			return
 		}
 		body := make([]byte, int(h.Size)-8)
@@ -449,11 +482,11 @@ func (s *Server) handleConn(conn net.Conn) {
 		case ua.MsgHello:
 			hello, derr := ua.DecodeHello(body)
 			if derr != nil {
-				s.sendError(conn, ua.StatusBadCommunicationError, derr.Error())
+				s.sendError(sess, ua.StatusBadCommunicationError, derr.Error())
 				return
 			}
 			_ = hello
-			if _, err := conn.Write(ua.EncodeAcknowledge(ua.Acknowledge{
+			if _, err := sess.write(ua.EncodeAcknowledge(ua.Acknowledge{
 				Version: 0, ReceiveBufSize: 65535, SendBufSize: 65535,
 				MaxMessageSize: 0, MaxChunkCount: 0,
 			})); err != nil {
@@ -463,7 +496,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			raw := append(buf, body...)
 			m, derr := ua.DecodeSecureMessage(raw)
 			if derr != nil {
-				s.sendError(conn, ua.StatusBadCommunicationError, derr.Error())
+				s.sendError(sess, ua.StatusBadCommunicationError, derr.Error())
 				return
 			}
 			if !s.dispatch(sess, m) {
@@ -472,7 +505,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		case ua.MsgError:
 			return
 		default:
-			s.sendError(conn, ua.StatusBadCommunicationError,
+			s.sendError(sess, ua.StatusBadCommunicationError,
 				fmt.Sprintf("unexpected message type %q", h.Type))
 			return
 		}
@@ -491,8 +524,8 @@ func readFull(c net.Conn, b []byte) (int, error) {
 	return n, nil
 }
 
-func (s *Server) sendError(c net.Conn, code ua.StatusCode, reason string) {
-	_, _ = c.Write(ua.EncodeErrorMessage(ua.ErrorMessage{Code: code, Reason: reason}))
+func (s *Server) sendError(sess *session, code ua.StatusCode, reason string) {
+	_, _ = sess.write(ua.EncodeErrorMessage(ua.ErrorMessage{Code: code, Reason: reason}))
 }
 
 // dispatch 处理一条安全报文；返回 false 表示连接应当关闭。
@@ -503,7 +536,7 @@ func (s *Server) dispatch(sess *session, m ua.SecureMessage) bool {
 		sess.writeMu.Lock()
 		defer sess.writeMu.Unlock()
 		sess.seq++
-		_, err := sess.conn.Write(ua.EncodeOpenMessage(sess.channelID,
+		_, err := sess.write(ua.EncodeOpenMessage(sess.channelID,
 			ua.AsymmetricSecurityHeader{PolicyURI: ua.PolicyNone},
 			ua.SequenceHeader{Number: sess.seq, RequestID: m.Seq.RequestID},
 			ua.SvcOpenSecureChannelResponse, resp))
