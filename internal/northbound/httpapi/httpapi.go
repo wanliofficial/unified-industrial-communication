@@ -621,6 +621,12 @@ type Server struct {
 	mux     *http.ServeMux
 	reqSeq  atomic.Uint64
 	sseLive atomic.Int64
+
+	// staticPaths 是注册在 mux 上的**固定**路由集合（不含 {参数} 段）。用它把
+	// 指标标签限制在有限集合内：未命中的任意路径（404、扫描器、垃圾 URL）统一
+	// 折叠成一个哨兵标签，避免 Prometheus 式注册表被「每条随机路径一个新标签」
+	// 撑爆内存。routes() 注册时自动填充，新增静态路由无需再手改这里。
+	staticPaths map[string]bool
 }
 
 // ---------------------------------------------------------------------------
@@ -954,7 +960,7 @@ func New(opt Options, be Backend, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{opt: opt.withDefaults(), be: be, log: log, mux: http.NewServeMux()}
+	s := &Server{opt: opt.withDefaults(), be: be, log: log, mux: http.NewServeMux(), staticPaths: map[string]bool{}}
 	s.routes()
 	return s
 }
@@ -964,24 +970,41 @@ func (s *Server) SSEClients() int64 { return s.sseLive.Load() }
 
 func (s *Server) routes() {
 	h := s.handle
+	// register 统一登记路由：固定路径（不含 {参数}）记进 staticPaths，供
+	// metricPath 把指标标签收敛到有限集合。所有路由都必须走这里，漏记只会
+	// 让该路由的指标退化成哨兵标签（仍然有界），不会重新打开基数爆炸的口子。
+	register := func(pattern string, handler http.HandlerFunc) {
+		p := pattern
+		if i := strings.IndexByte(p, ' '); i >= 0 {
+			p = strings.TrimSpace(p[i+1:])
+		}
+		if p != "" && !strings.ContainsAny(p, "{}") {
+			s.staticPaths[p] = true
+		}
+		s.mux.HandleFunc(pattern, handler)
+	}
 	// route 把「路径模式 + 所需权限」绑在一起。权限写在路由旁边而不是
 	// 集中在一张表里，是因为新增路由时最容易被忘掉的就是权限——写在这里，
 	// 漏掉就是编译期可见的（route 的第二个参数不能省）。
 	route := func(pattern string, perm rbac.Permission, fn func(http.ResponseWriter, *http.Request) error) {
-		s.mux.HandleFunc(pattern, s.guard(perm, h(fn)))
+		register(pattern, s.guard(perm, h(fn)))
 	}
 	// public 是无需任何权限的端点：健康探针与版本号必须能被负载均衡与
 	// 监控系统直接访问，否则「服务是否活着」本身也要凭据才能回答。
 	public := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
-		s.mux.HandleFunc(pattern, h(fn))
+		register(pattern, h(fn))
+	}
+	// guardRead 是需要读权限、但登录态可匿名探测的端点（健康/选主/指标）。
+	guardRead := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
+		register(pattern, s.guardReadPublic(h(fn)))
 	}
 
 	public("GET /healthz", s.healthz)
 	public("GET /readyz", s.readyz)
 	public("GET /api/v1/version", s.version)
-	s.mux.HandleFunc("GET /api/v1/health", s.guardReadPublic(h(s.health)))
-	s.mux.HandleFunc("GET /api/v1/leader", s.guardReadPublic(h(s.leader)))
-	s.mux.HandleFunc("GET /api/v1/metrics", s.guardReadPublic(h(s.metrics)))
+	guardRead("GET /api/v1/health", s.health)
+	guardRead("GET /api/v1/leader", s.leader)
+	guardRead("GET /api/v1/metrics", s.metrics)
 	public("GET /api/v1/auth/me", s.whoami)
 
 	route("GET /api/v1/devices", rbac.PermRead, s.devices)
@@ -1218,22 +1241,33 @@ func (b *responseBuffer) flush(dst http.ResponseWriter) {
 
 func (s *Server) record(r *http.Request, code int, start time.Time) {
 	if s.be != nil {
-		s.be.RecordHTTP(metricPath(r.URL.Path), code, s.opt.Now().Sub(start))
+		s.be.RecordHTTP(s.metricPath(r.URL.Path), code, s.opt.Now().Sub(start))
 	}
 }
 
-// metricPath 把路径参数替换为占位符，避免设备/点位 ID 造成指标基数爆炸。
+// metricPathOther 是所有「未命中任何已知路由」的路径统一折叠成的哨兵标签。
+const metricPathOther = "/:other"
+
+// metricPath 把请求路径归一化成有限的指标标签集合。
 // 这是指标标签的第一条纪律：标签值必须来自有限集合。Prometheus 风格的注册表
 // 从不回收标签集合，每出现一个新的标签组合就多占一份内存且永不释放——一个
 // 客户端（或误配置的探针）只要反复请求带不同路径参数的 URL，就能把 /metrics
-// 撑爆。因此这里不仅归一化已知路由，还必须把每一类前缀下的**任意**子路径
-// （包括不存在、返回 404 的那一段）都折叠到有限集合，否则 404 就成了绕过
-// 归一化的缺口。
-func metricPath(p string) string {
+// 撑爆。因此：
+//   - 固定路由（staticPaths，由 routes() 自动登记）原样返回；
+//   - 带 {参数} 的动态路由按前缀归一化成 :device/:point/:id/:artifact 占位符；
+//   - **其余一切**（404、扫描器、任意垃圾路径）折叠成 metricPathOther。
+//
+// 之前的实现对这些其它路径直接 `return p`，于是 /random-1、/random-2 …… 每条
+// 都能成为新标签，把「归一化」这道防线从 404 缺口绕了过去。
+func (s *Server) metricPath(p string) string {
+	if s.staticPaths[p] {
+		return p
+	}
 	const dev = "/api/v1/devices/"
 	const pts = "/api/v1/points/"
 	const ver = "/api/v1/config/versions/"
 	const alm = "/api/v1/alarms/"
+	const diag = "/api/v1/diagnostics/"
 	switch {
 	case strings.HasPrefix(p, dev):
 		// seg[0] 是设备号，一律归一化为占位符；其后只保留固定的 "points"
@@ -1268,8 +1302,12 @@ func metricPath(p string) string {
 			return alm + ":id/ack"
 		}
 		return alm + ":id"
+	case strings.HasPrefix(p, diag):
+		// /diagnostics/{artifact} 是动态路由（/bundle、/probe 已在 staticPaths
+		// 命中、走不到这里）。任意 artifact 名归一化为占位符。
+		return diag + ":artifact"
 	}
-	return p
+	return metricPathOther
 }
 
 // authorized 是 ServeHTTP 入口的轻量放行判定：它回答「这个请求是否可能

@@ -942,6 +942,7 @@ func TestBasePath(t *testing.T) {
 }
 
 func TestMetricPathNormalization(t *testing.T) {
+	s, _ := newServer(t, Options{})
 	cases := map[string]string{
 		"/api/v1/health":                     "/api/v1/health",
 		"/api/v1/devices/d1":                 "/api/v1/devices/:device",
@@ -951,6 +952,10 @@ func TestMetricPathNormalization(t *testing.T) {
 		"/api/v1/points/d1/write":            "/api/v1/points/:device/write",
 		"/api/v1/config/versions/sha256:abc": "/api/v1/config/versions/:id",
 		"/api/v1/stream":                     "/api/v1/stream",
+		// 固定诊断路由原样保留，动态 artifact 归一化。
+		"/api/v1/diagnostics/bundle": "/api/v1/diagnostics/bundle",
+		"/api/v1/diagnostics/probe":  "/api/v1/diagnostics/probe",
+		"/api/v1/diagnostics/x.tar":  "/api/v1/diagnostics/:artifact",
 		// 报警单条与确认带动态 id，且查不到会 404：必须归一化，否则任意 id
 		// 都会成为新的指标标签、撑爆基数。
 		"/api/v1/alarms/rule-high-temp":    "/api/v1/alarms/:id",
@@ -959,9 +964,14 @@ func TestMetricPathNormalization(t *testing.T) {
 		"/api/v1/devices/d1/whatever":     "/api/v1/devices/:device",
 		"/api/v1/devices/d1/points/extra": "/api/v1/devices/:device/points",
 		"/api/v1/points/d1/p1/extra":      "/api/v1/points/:device/:point",
+		// 未命中任何已知路由的任意路径一律折叠成哨兵，不进标签。
+		"/random-1":           metricPathOther,
+		"/api/v1/nonexistent": metricPathOther,
+		"/a/b/c/d/e":          metricPathOther,
+		"/":                   metricPathOther,
 	}
 	for in, want := range cases {
-		if got := metricPath(in); got != want {
+		if got := s.metricPath(in); got != want {
 			t.Fatalf("metricPath(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -969,8 +979,11 @@ func TestMetricPathNormalization(t *testing.T) {
 
 // TestMetricPathBoundedCardinality 是上面那条的性质化版本：同一类前缀下无论
 // 出现多少个不同的路径参数，归一化后的标签集合都必须有限。这正是 metricPath
-// 存在的理由——Prometheus 风格注册表从不回收标签组合。
+// 存在的理由——Prometheus 风格注册表从不回收标签组合。特别地，未命中任何已知
+// 路由的任意路径（扫描器、404）必须全部折叠成同一个哨兵标签，否则随机 URL 就
+// 能绕过归一化、无界增长标签集合。
 func TestMetricPathBoundedCardinality(t *testing.T) {
+	s, _ := newServer(t, Options{})
 	ids := []string{"AAAA", "BBBB", "rule-x", "0", "../../../etc", "带空格"}
 	templates := []string{
 		"/api/v1/alarms/%s",
@@ -982,18 +995,23 @@ func TestMetricPathBoundedCardinality(t *testing.T) {
 		"/api/v1/points/%s/p1",
 		"/api/v1/points/d1/%s",
 		"/api/v1/points/%s/p1/extra",
+		"/api/v1/diagnostics/%s",
+		// 任意未命中路由：这些是最容易被忽略的基数爆炸入口。
+		"/%s",
+		"/random/%s",
+		"/anything/%s/deeper/%s",
 	}
 	seen := map[string]bool{}
 	for _, tpl := range templates {
 		for _, id := range ids {
-			got := metricPath(fmt.Sprintf(tpl, id))
+			got := s.metricPath(fmt.Sprintf(tpl, id, id))
 			if strings.Contains(got, id) {
 				t.Fatalf("metricPath(%q) = %q 仍含原始路径参数 %q", tpl, got, id)
 			}
 			seen[got] = true
 		}
 	}
-	// 9 个模板 × 6 个 id，但归一化后远少于 54 个标签，且全部不含原始 id。
+	// 13 个模板 × 6 个 id，但归一化后远少于 78 个标签，且全部不含原始 id。
 	if len(seen) == 0 {
 		t.Fatal("no labels produced")
 	}
@@ -1011,6 +1029,26 @@ func TestRecordsMetricPath(t *testing.T) {
 	}
 	if be.recorded[0] != "/api/v1/devices/:device" {
 		t.Fatalf("recorded path = %q", be.recorded[0])
+	}
+}
+
+// TestRecordsUnknownPathsCollapsed 验证未命中任何路由的任意路径（404、扫描器）
+// 经 ServeHTTP 记录指标时都折叠成同一个哨兵标签——随机 URL 不得让标签集合
+// 无界增长。这是 metricPath 那道防线在真实请求路径上的端到端守护。
+func TestRecordsUnknownPathsCollapsed(t *testing.T) {
+	s, be := newServer(t, Options{})
+	for _, p := range []string{"/random-1", "/random-2", "/x/y/z", "/scan/aaa", "/scan/bbb"} {
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, p, nil))
+	}
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if len(be.recorded) != 5 {
+		t.Fatalf("recorded = %d, want 5", len(be.recorded))
+	}
+	for i, got := range be.recorded {
+		if got != metricPathOther {
+			t.Fatalf("recorded[%d] = %q, want sentinel %q", i, got, metricPathOther)
+		}
 	}
 }
 

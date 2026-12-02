@@ -417,6 +417,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   正文）。测试 `TestBodyReadTimeoutReapsActivatedStall`（激活后只发头不发正文，服务端在
   200ms 内主动断开，读到 EOF）；2 个变异体（去掉正文超时、超时置零）均先编译通过再变红、
   还原复绿。
+- **北向 HTTP 指标路径归一化补齐「未命中路由」缺口，堵住标签基数爆炸 DoS**：`metricPath`
+  的注释声称要把每类前缀下**任意**子路径（含 404）折叠到有限集合，但实现对未匹配已知前缀
+  的路径直接 `return p`——于是请求 `/random-1`、`/random-2` …… 每条都成为
+  `uic_http_requests_total{path=...}` 的新标签；Prometheus 式注册表从不回收标签组合，
+  任意随机 URL 即可把 `/metrics` 的内存无界撑大（远程 DoS）。另外动态路由
+  `/api/v1/diagnostics/{artifact}` 也未归一化。现改为：`routes()` 注册路由时自动登记
+  **固定路由**集合（`staticPaths`，不含 `{}`），`metricPath` 命中固定路由原样返回、动态
+  前缀（devices/points/versions/alarms/**diagnostics**）归一化为占位符、**其余一切**统一
+  折叠成哨兵 `/:other`——保证标签集合有限且新增静态路由无需手改（漏登记只会退化成哨兵，
+  仍是有界）。测试 `TestMetricPathNormalization`（新增 diagnostics 与任意路径 → 哨兵）、
+  `TestMetricPathBoundedCardinality`（13 类模板含任意 `/random/%s`、`/anything/%s/...`
+  × 6 个 id 折叠到 6 个标签）、`TestRecordsUnknownPathsCollapsed`（经 `ServeHTTP` 请求 5
+  条随机路径，指标全部记为同一哨兵）；3 个变异体（恢复 raw 回退、去掉 diagnostics 归一化、
+  不登记固定路由）均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
