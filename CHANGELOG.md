@@ -445,6 +445,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestManagementServerLongWriteSurvivesReadTimeout`（超过 ReadTimeout 的两段式写全部
   送达，证明 SSE 不被误伤）；3 个变异体（去掉 ReadTimeout、常量改 0、误加 WriteTimeout）
   均先编译通过再变红、还原复绿。
+- **raft 入站连接补「握手截止时间」，堵住「只连不握手」的半开连接耗尽**：raft 的
+  inbound `handleConn` 全程不设任何 I/O 截止，而 `tls.Listener.Accept` 惰性返回
+  连接（服务端握手推迟到首次 I/O 才发生）。于是对端只要 TCP 连上 consensus 端口
+  却不发（或发不全）TLS ClientHello，handleConn 分配 256KB 读缓冲后的首读就
+  永久阻塞——一条半开连接白占一个处理协程 + 256KB，`maxConn` 条即可把节点间
+  传输拖成内存耗尽；mTLS 在此挡不住（握手尚未开始，对端无需出示证书）。Dial 侧
+  早已用同一 timeout 约束握手，缺的是入站侧。现 `Accept` 返回的每条连接包一层
+  `handshakeDeadlineConn`：首次读（触发服务端握手）前设 `serverHandshakeTimeout`
+  （默认 10s）的读/写截止，首读返回即清成零值，恢复连接原有（无逐 I/O 截止）
+  行为，不误伤正常长连接。测试 `TestHandshakeDeadlineConnClearsAfterFirstRead`
+  （首读后清截止）、`TestHandshakeDeadlineConnTimesOutSilentPeer`（net.Pipe 对端
+  不发数据，首读被截止唤醒）、`TestAcceptReapsSilentPeer`（端到端：只 TCP 连上
+  不发 ClientHello，Accept 侧首读超时回收）；3 个变异体（不设截止、清截止改成
+  未来时刻、Accept 退回裸连接）均先编译通过再变红、还原复绿。
 - **SSE 每次写入设写截止时间，让「只看不读」的客户端连接及时被回收**：管理 HTTP 刻意
   不设全局 `WriteTimeout`（SSE 要能持续写数小时），于是 SSE 写入没有「整体超时」保护。
   客户端打开流后停止读取、又不主动断开时，服务端写会随内核发送缓冲区填满而阻塞，

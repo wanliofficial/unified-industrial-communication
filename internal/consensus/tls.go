@@ -53,9 +53,56 @@ func newTLSStreamLayer(bindAddr string, config *tls.Config) (*tlsStreamLayer, er
 	}, nil
 }
 
+// Accept 接受一条入站 TLS 连接。tls.Listener 惰性返回连接（服务端握手推迟到
+// 首次 I/O 才发生），因此 raft 收到连接后在 handleConn 里分配 256KB 读缓冲、再
+// 读首字节——而 raft 的 inbound handleConn 全程不设任何截止。于是对端只要 TCP
+// 连上却不发（或发不全）TLS ClientHello，那次首读就会永久阻塞：一条半开连接
+// 白占一个处理协程 + 256KB 缓冲，maxConn 条即可把节点间传输拖成内存耗尽（mTLS
+// 在这里挡不住——握手尚未开始，对端连证书都不用出示）。
+//
+// 因此这里给首次 I/O 包一层带「握手截止时间」的包装：首读（触发服务端握手）前
+// 设一个截止，对端迟迟不握手时首读会被及时唤醒、该连接随即结束，而不是无限期
+// 占住资源。握手在首次 I/O 内完成后即清掉截止，后续读写交回 raft 的传输超时
+// 管理（inbound handleConn 本就不设逐 RPC 截止，保持原行为不变）。
+//
+// 截止值做成可变变量，便于测试注入更短的值。
+var serverHandshakeTimeout = 10 * time.Second
+
 // Accept 接受一个已完成服务端 TLS 握手的连接。tls.Listener 在 Accept 内部完成
 // 握手，失败（如对端无客户端证书、证书不受 ClientCAs 信任）会以 error 返回。
-func (s *tlsStreamLayer) Accept() (net.Conn, error) { return s.listener.Accept() }
+func (s *tlsStreamLayer) Accept() (net.Conn, error) {
+	c, err := s.listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &handshakeDeadlineConn{Conn: c}, nil
+}
+
+// handshakeDeadlineConn 在首次 I/O 前设一个握手截止时间，之后透传底层连接。
+// 只对「触发服务端握手的首次读」生效：TLS 服务端在写出 ServerHello 前必先读到
+// ClientHello，故握手一定由首读触发；首读返回即代表握手已完成（或已因超时/
+// 对端关闭而失败），此时清掉截止，恢复连接的原始（无逐 I/O 截止）行为。
+type handshakeDeadlineConn struct {
+	net.Conn
+	armed   bool // 是否已设过握手截止（只设一次）
+	cleared bool // 是否已清掉握手截止（只清一次）
+}
+
+func (h *handshakeDeadlineConn) Read(p []byte) (int, error) {
+	if !h.armed {
+		h.armed = true
+		dl := time.Now().Add(serverHandshakeTimeout)
+		_ = h.Conn.SetReadDeadline(dl)
+		_ = h.Conn.SetWriteDeadline(dl)
+	}
+	n, err := h.Conn.Read(p)
+	if !h.cleared {
+		h.cleared = true
+		_ = h.Conn.SetReadDeadline(time.Time{})
+		_ = h.Conn.SetWriteDeadline(time.Time{})
+	}
+	return n, err
+}
 
 // Close 关闭底层 listener（并随之拒绝后续连接）。
 func (s *tlsStreamLayer) Close() error { return s.listener.Close() }
