@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -172,7 +173,23 @@ func (r *Runtime) closeForwarder() {
 // auditForwardLoop 是外发器的后台驱动。每轮通过 getForwarder 取当前实例并 Flush，
 // 因此热重建（改 URL/周期）与运行时启停都能被这个常驻循环接住，无需重启。外发器
 // 为 nil（未启用/被关闭）时本轮空转，循环本身随 r.ctx 退出。
+//
+// 循环本身是裸协程：flushForward -> Forwarder.Flush 会做 HMAC 签名、HTTP 外发，
+// 并通过 Observe 回调写指标。任何一处未预见的 panic 都会从这个裸协程冒到进程顶层、
+// 带走整个网关——审计外发恰恰是「best-effort」，绝不该让它的异常拖垮采集、北向 API
+// 或所有其它连接。这里把 panic 关在**整个循环**内：它一旦触发就退出本轮（不会继续
+// 空转，那样会静默停更），记日志（含完整栈，不吞证据）与计数，留给运维看到并重启。
 func (r *Runtime) auditForwardLoop(ctx context.Context) {
+	defer r.wg.Done()
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_audit_forward_panics_total", nil)
+			}
+			r.log.Error("audit_forward_loop_panic",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
 	r.flushForward(ctx)
 	for {
 		f := r.getForwarder()

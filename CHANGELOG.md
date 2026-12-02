@@ -310,6 +310,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **审计外发循环的 panic 收敛**：`auditForwardLoop` 是裸后台协程，`flushForward` →
+  `Forwarder.Flush` 会做 HMAC 签名、HTTP 外发，并通过 `ForwardOptions.Observe` 回调写
+  指标。任何一处未预见的 panic 都会从这个裸协程冒到进程顶层、带走整个网关——而审计
+  外发是 best-effort，绝不该拖垮采集、北向 API 或其它连接。现在循环自带一层整体
+  `recover`：panic 一旦触发就结束本轮并退出（不继续空转，以免静默停更），记
+  `audit_forward_loop_panic` 日志（含完整栈，不吞证据）、计
+  `uic_audit_forward_panics_total`，留给运维看到并重启。测试
+  `TestAuditForwardLoopContainsPanic` 走真实 `auditForwardLoop`：用一个真实
+  `audit.Forwarder`（收集端不可达、`Observe` 必 panic、store 里有一条待发记录）让
+  首帧 `flushForward → Flush → post 失败 → notify → Observe` panic，断言 panic 未冒到
+  进程、计数 +1、日志含栈；4 个变异体（去掉 recover、`recover()` 换 `any(nil)`、
+  不计数、不记日志）均先编译通过再变红、还原复绿。
 - **MQTT 保活协程的 panic 收敛**：`keepaliveLoop` 由 `Connect` 起在独立协程里，定期写
   PINGREQ 并等 PINGRESP。它持有底层 `net.Conn`（可能是 TLS/自定义包装），任何未预见
   的 panic 都会从这个裸协程冒到进程顶层、带走整个网关；即使协程带着 panic 退出，
