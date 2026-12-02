@@ -12,7 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**480 条**（带 `--opcua` 全量；本轮**不新增用例**，只**加固一处既有断言**：`codec/write_echo_must_match_request`）。
+当前测试基线：**481 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/request_id_echoes_the_client_value`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是一处**文档说到了、用例没真的断言**的漂移：
+northbound-api.md 中间件一节明写「响应头 `X-Request-Id` 会回显客户端传入的值（没传就生成一个），日志里也用同一个 id」，
+但既有 `contract/audit_records_write_and_config` 只在**响应**里读服务端生成的 id、从没在**请求**里带过 `X-Request-Id`——
+于是这条承诺的「回显」半边此前零断言：把 RestApi 里读请求头那行删掉、改成永远自己生成，那套审计用例照样全绿，客户端
+带来的关联 id 与日志里的 id 就此对不上、排障链断掉。新增 `contract/request_id_echoes_the_client_value`：带一个固定的
+客户端关联 id（`client-trace-abc123`）打到公开端点 `/api/v1/version`，断言响应头逐字回显；再不带打两次，断言服务端生成
+`req-` 前缀且每次各不相同（不是写死常量）。两条断言**逐条扰动**验证：删掉读请求头那行 → 回显断言 FAIL
+`expected <"client-trace-abc123">, got <"req-…">`；把生成前缀从 `req-` 改成别的 → 前缀断言 FAIL
+`an absent id is generated with the req- prefix`，恢复后 0.4 s PASS。contract 组 75 → 76，总基线 480 → 481
+（不带 `--opcua`：477 passed + 4 skipped）。
+
+上一轮（480 条，**不新增用例**，只**加固一处既有断言**：`codec/write_echo_must_match_request`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是一处**文档说到了、用例没真的断言**的漂移：FR-COL-01 与
 `protocol-status.md` §2.1 都写「写响应回显（地址/值/数量/整段）逐字节比对」，但 `codec/write_echo_must_match_request` 此前
 只让值（FC06）、线圈态（FC05）、数量（FC16）对不上——**「地址」这一分量从没被单独测过**。回显比较是一段共享的

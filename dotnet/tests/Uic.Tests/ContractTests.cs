@@ -129,6 +129,8 @@ internal static class ContractTests
             CommandRejectsMissingParameter));
         tests.Add(new TestCase("contract/command_requires_confirm_for_destructive_actions",
             CommandRequiresConfirmForDestructiveActions));
+        tests.Add(new TestCase("contract/request_id_echoes_the_client_value",
+            RequestIdEchoesTheClientValue));
         tests.Add(new TestCase("contract/uncaught_key_not_found_is_a_404",
             UncaughtKeyNotFoundIsA404));
         tests.Add(new TestCase("contract/diagnostics_network_reports_channel",
@@ -4831,6 +4833,43 @@ internal static class ContractTests
             // 两道闸门都在执行前拦下：配置版本没被改动，确认这道确认确实挡在回滚之前。
             t.Equal(configBefore, host.Runtime.ConfigVersion,
                 "the rejected rollback left the live configuration untouched");
+
+            await host.DisposeAsync();
+        });
+    }
+
+    /// <summary>
+    /// 响应头 <c>X-Request-Id</c> 要回显客户端传入的值（northbound-api.md 中间件一节：
+    /// 「响应头 X-Request-Id 会回显客户端传入的值（没传就生成一个），日志里也用同一个 id」）。
+    ///
+    /// 为什么单独立一条：既有的 <c>contract/audit_records_write_and_config</c> 只读了响应头里的
+    /// id、从没在<b>请求</b>里带过 <c>X-Request-Id</c>，所以它只覆盖了「没带就生成一个」那一半。
+    /// 若有人删掉 RestApi 里读请求头那行、改成永远自己生成，那套测试照样全绿——客户端回显这条路
+    /// 从未被钉住。这里带一个固定的客户端关联 id 打到公开端点 <c>/api/v1/version</c>，断言响应头
+    /// 逐字回显；再不带打两次，断言生成一个 <c>req-</c> 前缀、且两次各不相同（不是写死的常量）。
+    /// </summary>
+    private static Task RequestIdEchoesTheClientValue(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 客户端带自己的关联 id：必须原样回显，连字符/大小写一字不改，排障才串得上日志。
+            var withClient = Get("/api/v1/version");
+            withClient.Headers.Add("X-Request-Id", "client-trace-abc123");
+            var withClientResponse = await host.Client.SendAsync(withClient, t.Ct);
+            t.Equal(HttpStatusCode.OK, withClientResponse.StatusCode, "the version endpoint answers");
+            t.Equal("client-trace-abc123",
+                withClientResponse.Headers.GetValues("X-Request-Id").Single(),
+                "the response echoes the client-supplied request id verbatim");
+
+            // 没带：服务端生成一个 req- 前缀，且每次不同（不是写死的常量）。
+            var generatedA = await host.Client.SendAsync(Get("/api/v1/version"), t.Ct);
+            var generatedB = await host.Client.SendAsync(Get("/api/v1/version"), t.Ct);
+            var idA = generatedA.Headers.GetValues("X-Request-Id").Single();
+            var idB = generatedB.Headers.GetValues("X-Request-Id").Single();
+            t.Ok(idA.StartsWith("req-"), $"an absent id is generated with the req- prefix, got <{idA}>");
+            t.Ok(idA != idB, "each generated id is unique, not a constant");
 
             await host.DisposeAsync();
         });
