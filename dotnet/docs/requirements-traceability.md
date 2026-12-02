@@ -12,7 +12,21 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**483 条**（带 `--opcua` 全量；本轮**新增 1 条** `s7/return_code_maps_to_quality`）。
+当前测试基线：**483 条**（带 `--opcua` 全量；本轮**不新增用例**，只**加固并重命名**一处既有断言：`bacnet/error_class_maps_to_kind`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 BACnet 错误类映射一处**文档说到了、用例没真的断言**
+的漂移：protocol-status.md §2.4「错误映射」行明写 `object`/`unknown-object`、`property`/`unknown-property`、`resources` →
+`address_error`（点表写错，不参与熔断）、`security` → `disabled`、其余 → `bad`。这是 `BacnetApdu.KindFor` 里一处四处分支的
+switch；但此前只有 error-class 1（object）与 4（security）被断言过（后者还只断言到 `ErrorKind.Permission`，靠另一条 `pipeline/*`
+用例间接证明 `Permission`→`Disabled`），class 3（resources）与兜底（其余→`Protocol`）两条**零断言**——把 `resources` 误判成 bad，
+一次点表越界就会触发整条链路熔断（该改配置却去等重连）；把兜底误判成 address_error，真正的链路/设备故障就永不熔断。本轮把
+既有 `bacnet/error_response_maps_to_address_error` 加固并重命名为 `bacnet/error_class_maps_to_kind`，补上 `resources`→`Address`
+与兜底→`Protocol` 两条断言（class 1/4 的既有断言保留）。两条新断言**逐条扰动**验证：把 `3 => ErrorKind.Address` 改成
+`ErrorKind.Protocol` → FAIL `resources (out-of-range allocation) is an address problem…: expected <3>, got <2>`；把兜底
+`_ => ErrorKind.Protocol` 改成 `ErrorKind.Address` → FAIL `an unlisted error class is a protocol problem…: expected <2>, got <3>`，
+恢复后 5 ms PASS。本条为**重命名 + 加固**（非新增），分组 `bacnet/*` 维持 30，总基线维持 483（不带 `--opcua`：479 passed +
+4 skipped）。
+
+上一轮（483 条、**新增 1 条** `s7/return_code_maps_to_quality`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 S7 返回码映射一处**文档说到了、用例没真的断言**
 的漂移：protocol-status.md §2.3「返回码」行明写 `0x05`/`0x0A`→`address_error`、`0x03`→`disabled`、其余→`bad`，这是一处
 四处分支的 switch（`S7Write.QualityFor`），三处分野是上层「要不要熔断」的依据（address_error 是点表写错、不熔断；disabled 是

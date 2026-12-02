@@ -184,8 +184,10 @@ S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计
 所以每条请求由驱动按自己的时延预算挂 linked CTS，预算内没等到数据报就交给 deadline 循环收尾，
 诊断消息由驱动按错误类决定。
 
-测试证据：`bacnet/*`（16 条黄金帧与地址解析 + 11 条主站↔从站回环，共 28 条，含 1 条
-`uic sim` 端到端）。
+测试证据：`bacnet/*`（16 条黄金帧与地址解析 + 13 条主站↔从站回环 + 1 条 `uic sim` 端到端，共 30 条）。
+错误类 → ErrorKind 的四条分界（object/property/resources → `address_error`、security → `permission`、其余 → `protocol`）
+由 `bacnet/error_class_maps_to_kind` 逐类钉住（`resources` 与兜底两条此前零断言，把 `resources` 误判成 bad 会让一次点表越界
+触发整条链路熔断、把兜底误判成 address_error 则真正的链路故障永不熔断；两条各做过扰动验证）。
 从站 `Uic.Sim.Bacnet` 与主站共用一个进程也能跑：`uic sim` 默认在 127.0.0.1:47810/UDP 起
 BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常被现场设备或另一个
 仿真实例占着），示例配置里的 `bacnet-1` 设备直连它（`analog-input:1/2/3` 放温度/压力/计数，

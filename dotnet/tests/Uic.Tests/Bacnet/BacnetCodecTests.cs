@@ -20,7 +20,7 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/read_property_frame", ReadPropertyFrame));
         tests.Add(new TestCase("bacnet/read_property_ack_parses_value", ReadPropertyAckParsesValue));
         tests.Add(new TestCase("bacnet/read_property_ack_rejects_wrong_invoke_id", AckRejectsWrongInvokeId));
-        tests.Add(new TestCase("bacnet/error_response_maps_to_address_error", ErrorMapsToAddressError));
+        tests.Add(new TestCase("bacnet/error_class_maps_to_kind", ErrorClassMapsToKind));
         tests.Add(new TestCase("bacnet/segmented_ack_is_unsupported", SegmentedAckIsUnsupported));
         tests.Add(new TestCase("bacnet/write_property_frame", WritePropertyFrame));
         tests.Add(new TestCase("bacnet/ack_value_contains_closing_lookalike", AckValueContainingClosingLookalike));
@@ -137,7 +137,18 @@ internal static class BacnetCodecTests
         return Task.CompletedTask;
     }
 
-    private static Task ErrorMapsToAddressError(TestContext t)
+    /// <summary>
+    /// BACnet 错误类 → ErrorKind 的整张映射，逐类钉住。
+    ///
+    /// protocol-status.md §2.4「错误映射」行明写：object/unknown-object、property/unknown-property、
+    /// resources → address_error（点表写错，不参与熔断）；security → disabled；其余 → bad。
+    /// 这处分野决定上层要不要熔断：把 resources 误判成 bad，一次点表越界就会触发整条链路熔断
+    /// （该改配置却去等重连）；把「其余」误判成 address_error，真正的链路/设备故障就永远不熔断。
+    /// 此前只有 error-class 1（object）与 4（security）被断言过（后者还只断言到 ErrorKind.Permission，
+    /// 靠另一条 pipeline 用例间接证明 Permission→Disabled）；class 3（resources）与兜底（其余→Protocol）
+    /// 两个分支零断言，把它们塌掉也无人红。
+    /// </summary>
+    private static Task ErrorClassMapsToKind(TestContext t)
     {
         // 对象不存在：error-class 1 是 object，error-code 31 是 unknown-object。
         // 这种错重试一万次也一样，必须落成 address_error 让人去改点表，而不是 bad。
@@ -149,10 +160,25 @@ internal static class BacnetCodecTests
         t.Equal((int)ErrorKind.Address, (int)parsed.Kind, "unknown-object is an address problem");
         t.Contains(parsed.Describe, "unknown-object", "the reason is preserved for the operator");
 
+        // resources（越界分配）同样属于点表口径，必须落 address_error；此前零断言。
+        // 把它改成 bad 会让「点表里对象号越界」被当成链路故障，上层白等一次重连才肯改配置。
+        var resources = BacnetApdu.BuildError(
+            invokeId: 5, BacnetConstants.ServiceReadProperty, errorClass: 3, errorCode: 39);
+        var resourcesParsed = BacnetApdu.ParseReadProperty(resources, expectedInvokeId: 5);
+        t.Equal((int)ErrorKind.Address, (int)resourcesParsed.Kind,
+            "resources (out-of-range allocation) is an address problem, not a comm fault");
+
         // 越权（security/写拒绝）不是配置错，是权限问题。
         var denied = BacnetApdu.BuildError(4, BacnetConstants.ServiceWriteProperty, errorClass: 4, errorCode: 40);
         var deniedParsed = BacnetApdu.ParseReadProperty(denied, expectedInvokeId: 4);
         t.Equal((int)ErrorKind.Permission, (int)deniedParsed.Kind, "access denied is a permission problem");
+
+        // 兜底：没单独列出的错误类（如 services）落 Protocol → bad，参与熔断判断；此前零断言。
+        var other = BacnetApdu.BuildError(
+            invokeId: 6, BacnetConstants.ServiceReadProperty, errorClass: 5, errorCode: 1);
+        var otherParsed = BacnetApdu.ParseReadProperty(other, expectedInvokeId: 6);
+        t.Equal((int)ErrorKind.Protocol, (int)otherParsed.Kind,
+            "an unlisted error class is a protocol problem (a link/device fault, subject to circuit breaking)");
 
         return Task.CompletedTask;
     }
