@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"uic/internal/alarm"
@@ -56,6 +58,27 @@ func (r *Runtime) alarmSampleLoop(ctx context.Context) {
 	}
 }
 
+// safeAlarmStep 把报警事件循环里的一步包住，panic 收敛在当前这一步。
+//
+// 事件循环跑在裸协程里，输入是报警引擎根据设备采样（不可信字节解码而来）
+// 求值出的状态迁移，输出是日志、指标与北向发布。任何一处 panic 都会从这个
+// 裸协程冒到进程顶层、带走整个网关；即使协程带着 panic 退出，后续报警事件
+// 也不再外发——外部看到的是「报警永远停在旧值」，比崩溃更难发现。这里把
+// panic 关在**这一条事件/这一次刷新**内：记日志（含 op、类型与完整栈，不吞
+// 证据）与计数后继续下一轮。
+func (r *Runtime) safeAlarmStep(op, typ string, fn func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_alarm_event_panics_total", obs.Labels{"op": op, "type": typ})
+			}
+			r.log.Error("alarm_event_panic", "op", op, "type", typ,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 // alarmEventLoop 消费状态迁移：更新指标、转发给 MQTT、写审计日志。
 //
 // 与采样循环分开：状态迁移是低频事件，而指标和网络发布都可能变慢，
@@ -64,7 +87,7 @@ func (r *Runtime) alarmEventLoop(ctx context.Context) {
 	defer r.wg.Done()
 	ch, cancel := r.alarms.Subscribe(256)
 	defer cancel()
-	r.refreshAlarmMetrics()
+	r.safeAlarmStep("metrics", "", r.refreshAlarmMetrics)
 	// 「输入变坏」不产生状态迁移，因此不会走到下面的事件分支；没有这个
 	// 定时刷新，uic_alarm_unknown 会永远停在 0——正好和它要暴露的问题相反。
 	tick := time.NewTicker(10 * time.Second)
@@ -74,33 +97,40 @@ func (r *Runtime) alarmEventLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			r.refreshAlarmMetrics()
+			r.safeAlarmStep("metrics", "", r.refreshAlarmMetrics)
 		case ev, ok := <-ch:
 			if !ok {
 				return
 			}
-			r.metrics.Inc("uic_alarm_events_total", obs.Labels{
-				"type": string(ev.Type), "severity": string(ev.Status.Severity),
+			r.safeAlarmStep("event", string(ev.Type), func() {
+				r.handleAlarmEvent(ev)
 			})
-			switch ev.Type {
-			case alarm.EventRaised:
-				r.log.Warn("alarm_raised",
-					"alarm", ev.Status.ID, "severity", ev.Status.Severity,
-					"value", ev.Status.Value, "quality", ev.Status.Quality)
-			case alarm.EventCleared:
-				r.log.Info("alarm_cleared", "alarm", ev.Status.ID, "severity", ev.Status.Severity)
-			case alarm.EventAcknowledged:
-				r.log.Info("alarm_acknowledged", "alarm", ev.Status.ID, "by", ev.Status.AckBy)
-			case alarm.EventReset:
-				r.log.Warn("alarm_reset", "alarm", ev.Status.ID, "reason", "rule changed")
-			case alarm.EventRemoved:
-				r.log.Info("alarm_removed", "alarm", ev.Status.ID)
-			}
-			r.refreshAlarmMetrics()
-			if r.mqttSink != nil {
-				r.mqttSink.onAlarmEvent(ev)
-			}
 		}
+	}
+}
+
+// handleAlarmEvent 是单条状态迁移的处理体。panic 由 safeAlarmStep 收敛。
+func (r *Runtime) handleAlarmEvent(ev alarm.Event) {
+	r.metrics.Inc("uic_alarm_events_total", obs.Labels{
+		"type": string(ev.Type), "severity": string(ev.Status.Severity),
+	})
+	switch ev.Type {
+	case alarm.EventRaised:
+		r.log.Warn("alarm_raised",
+			"alarm", ev.Status.ID, "severity", ev.Status.Severity,
+			"value", ev.Status.Value, "quality", ev.Status.Quality)
+	case alarm.EventCleared:
+		r.log.Info("alarm_cleared", "alarm", ev.Status.ID, "severity", ev.Status.Severity)
+	case alarm.EventAcknowledged:
+		r.log.Info("alarm_acknowledged", "alarm", ev.Status.ID, "by", ev.Status.AckBy)
+	case alarm.EventReset:
+		r.log.Warn("alarm_reset", "alarm", ev.Status.ID, "reason", "rule changed")
+	case alarm.EventRemoved:
+		r.log.Info("alarm_removed", "alarm", ev.Status.ID)
+	}
+	r.refreshAlarmMetrics()
+	if r.mqttSink != nil {
+		r.mqttSink.onAlarmEvent(ev)
 	}
 }
 

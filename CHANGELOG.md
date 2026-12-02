@@ -301,6 +301,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **报警事件循环的 panic 收敛**：`alarmEventLoop` 跑在裸后台协程里，输入是报警引擎
+  根据设备采样（不可信字节解码而来）求值出的状态迁移，输出是日志、指标与北向发布。
+  任何一处 panic 都会从这个裸协程冒到进程顶层、带走整个网关；即使协程带着 panic
+  退出，后续报警事件也不再外发——外部看到的是「报警永远停在旧值」，比崩溃更难发现。
+  新增 `safeAlarmStep`，把单条事件处理与 `refreshAlarmMetrics` 各自包一层 `recover`：
+  panic 关在**这一条事件/这一次刷新**内，记 `alarm_event_panic` 日志（含 op、类型与
+  完整栈，不吞证据）、计 `uic_alarm_event_panics_total{op,type}`，循环继续处理后续
+  事件。测试 `TestAlarmEventLoopContainsSinkPanic` 走真实 `alarmEventLoop`：用一个
+  第一条事件必 panic 的假 sink，断言 panic 未冒到进程、计数与日志都在、第二条事件
+  仍被处理；5 个变异体（去掉 recover、`recover()` 换 `any(nil)`、不计数、不记日志、
+  接线改回裸调用）均先编译通过再变红、还原复绿。
 - **历史写盘循环的 panic 收敛**：`historyLoop` 跑在裸后台协程里，输入是缓存事件
   （设备上报的值/质量码，形态由驱动与设备决定），输出是历史段与内存水位。任何一处
   对异常样本或 `pending` 表形态的意外 panic 都会从这个协程冒到进程顶层、带走整个
