@@ -216,7 +216,7 @@ validate/apply/versions/diff/rollback/export/import、模板 CRUD 与批量实�
 | QoS | 0 / 1；未实现 QoS2 |
 | 保留消息 | `$birth`、`$state` 用 retained；`$death` 由 broker 代发遗嘱 |
 | 主题 | 前缀 + `{site}` + `{device}` + `{point}` 模板；`$birth`/`$state`/`$death` 固定后缀 |
-| 重连 | 固定退避（≥500 ms，可配）；重连后重发 `$birth` 与全部 `$state`，并重订阅 |
+| 重连 | 指数退避（起始 ≥500 ms，可配；逐次翻倍、上限 30 s，成功后重置回起始值）；重连后重发 `$birth` 与全部 `$state`，并重订阅 |
 | 设备下线 | 清 `$state` 的 retained（空载荷 + retain），并从重连补发集合中移除 |
 | 下行命令 | 请求/结果双主题，按 `id` 做 5 分钟进程内幂等（按单调时钟计时，校时跳变不影响窗口）；只放行 `driver.restart`、`device.selftest`、`outbox.flush`、`log.level`、`diag.bundle` |
 | 传输 | 明文 TCP 或 TLS（`northbound.mqtt.tls`，校验服务端证书链与主机名，支持自定义 CA）；WebSocket 未内置 |
@@ -282,7 +282,7 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | 取值 | 字段名（`data.temp`）或 JSON 指针（`/data/temp`）；设备标签 `payloadField` 提供默认值（默认 `value`）；`address.property` 逐点覆盖 |
 | 载荷 | JSON 标量/对象/数组；北向 Sample JSON 的 `{"type","num"}` 值信封会先解包再按本地点表类型转换，网关可级联 |
 | QoS | 0 / 1；QoS2 不支持 |
-| 重连 | 协议层自动重连并重发 SUBSCRIBE（clean session）；起始间隔可配（≥500 ms），指数退避上限 30 s |
+| 重连 | 协议层自动重连并重发 SUBSCRIBE（clean session）；起始间隔可配（≥500 ms），指数退避上限 30 s（`MqttClient.NextReconnectDelay` 纯函数，`mqtt/reconnect_backoff_doubles_then_caps` 钉住翻倍与 30 s 封顶） |
 | 质量 | 从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 → `stale`；非 JSON → `bad`；字段缺失或类型不符 → `address_error` |
 | 写入 | 不支持（`Capabilities.Write = unsupported`）；南向命令通道不在本版范围 |
 

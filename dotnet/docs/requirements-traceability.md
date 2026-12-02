@@ -12,7 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**483 条**（带 `--opcua` 全量；本轮**不新增用例**，只**加固并重命名**一处既有断言：`bacnet/error_class_maps_to_kind`）。
+当前测试基线：**484 条**（带 `--opcua` 全量；本轮**新增 1 条** `mqtt/reconnect_backoff_doubles_then_caps`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 MQTT 重连退避算术一处**文档说到了、用例没真的断言**
+的漂移：protocol-status.md §3.5「重连」行与驱动字段帮助都写「指数退避上限 30 秒」（而 §3.2 北向那行此前误写成「固定退避」，
+与本行和代码都矛盾，一并修正）。这段 `Math.Min(30_000, delay * 2)` 此前**零断言**：既有的重连用例（`driver_resubscribes_after_broker_drop`、
+`reconnect_republishes_birth_and_state` 等）只关心「重连后补发了什么」，把上限改小、或去掉翻倍，它们全都照常通过。退避坏了
+不会立刻可见——上限太小，Broker 重启时会被一整批网关在同一秒打崩；上限太大（或不封顶），断网恢复后要白等很久。为能在不退避
+里等真实时钟的前提下断言，本轮把这段算术抽成纯函数 `MqttClient.NextReconnectDelay`（同 `ScheduleMath.Backoff` 的做法），
+零语义变化。新增 `mqtt/reconnect_backoff_doubles_then_caps` 钉两件事：翻倍（500 ms→1000 ms）与 30 s 封顶（16s×2 截到 30s）。
+两条断言**逐条扰动**验证：把 `*2` 改成 `*1`（去掉翻倍）→ FAIL `the backoff doubles the current wait: expected <00:00:01>,
+got <00:00:00.5>`；把上限 `30_000` 改成 `60_000` → 第一条仍过、第二条 FAIL `expected <00:00:30>, got <00:00:32>`（证明两条
+各自独立、不是一条顶两条），恢复后 3 ms PASS。分组 `mqtt/*` 39→40，总基线 483→484（不带 `--opcua`：480 passed + 4 skipped）。
+
+上一轮（483 条、**不新增用例**，只**加固并重命名** `bacnet/error_class_maps_to_kind`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 BACnet 错误类映射一处**文档说到了、用例没真的断言**
 的漂移：protocol-status.md §2.4「错误映射」行明写 `object`/`unknown-object`、`property`/`unknown-property`、`resources` →
 `address_error`（点表写错，不参与熔断）、`security` → `disabled`、其余 → `bad`。这是 `BacnetApdu.KindFor` 里一处四处分支的

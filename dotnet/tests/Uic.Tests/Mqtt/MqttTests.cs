@@ -34,6 +34,30 @@ internal static class MqttTests
         tests.Add(new TestCase("mqtt/idle_connection_sends_pingreq", IdleConnectionSendsPingreq));
         tests.Add(new TestCase("mqtt/subscribe_receives_inbound_and_sends_puback", SubscribeReceivesInboundAndSendsPuback));
         tests.Add(new TestCase("mqtt/forgets_removed_device_state", ForgetsRemovedDeviceState));
+        tests.Add(new TestCase("mqtt/reconnect_backoff_doubles_then_caps", ReconnectBackoffDoublesThenCaps));
+    }
+
+    /// <summary>
+    /// 重连退避的算术：当前间隔翻倍，封顶 30 秒。
+    ///
+    /// protocol-status.md §3.5 与驱动字段帮助都写「指数退避上限 30 秒」，但这段
+    /// <c>Math.Min(30_000, delay * 2)</c> 此前零断言：把 30000 改成别的值、或去掉翻倍，
+    /// 既有的重连用例（它们只关心「重连后补发了什么」）全都照常通过。退避坏了不会立刻可见——
+    /// 上限太小，Broker 重启时会被整批网关瞬间打崩；上限太大（或不封顶），断网恢复后要白等很久。
+    /// 这段是纯算术，抽成 <see cref="MqttClient.NextReconnectDelay"/> 后直接断言，不去等真实时钟。
+    /// 两条断言各钉一件事（翻倍 vs 封顶），可分别扰动证明。
+    /// </summary>
+    private static Task ReconnectBackoffDoublesThenCaps(TestContext t)
+    {
+        // 翻倍：500 ms（驱动标签下限）→ 1000 ms。去掉 *2 只保留原值就会失败。
+        t.Equal(TimeSpan.FromMilliseconds(1000), MqttClient.NextReconnectDelay(TimeSpan.FromMilliseconds(500)),
+            "the backoff doubles the current wait");
+
+        // 封顶：16s×2=32s 必须被截到 30s，而不是继续涨到 32s（或把上限改成任意别的值）。
+        t.Equal(TimeSpan.FromSeconds(30), MqttClient.NextReconnectDelay(TimeSpan.FromSeconds(16)),
+            "a doubling that would exceed 30s is capped at 30s");
+
+        return Task.CompletedTask;
     }
 
     /// <summary>

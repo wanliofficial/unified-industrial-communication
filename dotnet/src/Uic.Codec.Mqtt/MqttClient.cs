@@ -232,7 +232,7 @@ public sealed class MqttClient : IAsyncDisposable
 
             // 指数退避，上限 30s：Broker 重启时不要把它打崩。
             var wait = delay;
-            delay = TimeSpan.FromMilliseconds(Math.Min(30_000, delay.TotalMilliseconds * 2));
+            delay = NextReconnectDelay(delay);
 
             try { await Task.Delay(wait, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
@@ -828,6 +828,20 @@ public sealed class MqttClient : IAsyncDisposable
         target.Add((byte)(value >> 8));
         target.Add((byte)(value & 0xFF));
     }
+
+    /// <summary>
+    /// 重连退避的下一步：当前等待时间翻倍，封顶 30 秒。
+    ///
+    /// 为什么翻倍 + 封顶：Broker 重启时，固定间隔会把一整批网关在同一秒全打回去，
+    /// 正好在它最脆弱的启动阶段；指数增长让压力逐步散开。但只增不封顶的话，
+    /// 一次长时间断网后间隔会涨到几分钟，Broker 恢复了也要白等很久，所以 30 秒封顶。
+    /// 成功连上后调用方会把 <c>delay</c> 重置回起始值，下一次断线又从短间隔开始。
+    ///
+    /// 公式本体抽成纯函数，便于直接断言「翻倍」与「封顶」两件事——
+    /// 靠真实时钟观察多次失败重连既慢又受调度噪声影响（同 ScheduleMath.Backoff 的理由）。
+    /// </summary>
+    public static TimeSpan NextReconnectDelay(TimeSpan current)
+        => TimeSpan.FromMilliseconds(Math.Min(30_000, Math.Max(0, current.TotalMilliseconds) * 2));
 
     /// <summary>主题段清洗：/、+、#、NUL 一律替换。一个斜杠就能让消息跑到别人的主题上。</summary>
     public static string Segment(string raw)
