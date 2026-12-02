@@ -389,6 +389,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestRepeatFailureFromTrackedIPStillCounts`（表满不误伤已在表地址的累加与锁定）、
   `TestPerIPDefaultCap`（默认上限为正）；4 个变异体（去掉上限、不清理、清理不删、默认上限
   改小）均先编译通过再变红、还原复绿。
+- **北向 OPC UA 服务端修复「反复 CreateSession 泄漏会话」**：`handleCreateSession` 每被
+  调用一次就往 `s.sessions` 加一个新 id 并覆盖 `sess.sessionID`，但**之前的** sessionID
+  从不清除——只有最后一条会在断连时被删。于是单条连接反复 `CreateSession`（无需关闭）即
+  可让 `s.sessions` 无界增长，是一条远程触发的内存 DoS。现 `handleCreateSession` 在建新
+  会话前先释放本连接上一个会话（`dropSessionSubscriptions` + 从 `s.sessions` 删除，并把
+  `activated` 复位，新的必须重新激活），使一条连接最多保留一个会话——`s.sessions` 总量
+  随之上界为 `MaxClients`。测试 `TestRepeatedCreateSessionDoesNotLeak`（同连接连续建 10 个
+  会话，会话表始终为 1；断连后清零）；2 个变异体（去掉替换、替换时不删表）均先编译通过
+  再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover

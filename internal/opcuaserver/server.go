@@ -726,6 +726,17 @@ func (s *Server) handleCreateSession(sess *session, body []byte) (uint32, []byte
 	if err != nil {
 		return ua.SvcServiceFaultResponse, s.fault(nil, 0, ua.StatusBadUnexpectedError, err.Error())
 	}
+	// 一条连接只保留一个会话：若之前已经建过（未 CloseSession 又建新的），先把
+	// 旧会话连同其订阅清掉。否则旧 sessionID 会永久留在 s.sessions 里——单条
+	// 连接反复 CreateSession 即可让它无界增长（内存泄漏，远程可触发）。
+	if sess.sessionID != 0 {
+		s.dropSessionSubscriptions(sess.sessionID)
+		s.mu.Lock()
+		delete(s.sessions, sess.sessionID)
+		s.mu.Unlock()
+		sess.sessionID = 0
+		sess.activated = false
+	}
 	s.mu.Lock()
 	s.nextSess++
 	id := s.nextSess
