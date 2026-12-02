@@ -573,9 +573,29 @@ func (s *Scheduler) dispatchStates(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-s.events:
-			s.opt.OnState(ev)
+			s.safeOnState(ev)
 		}
 	}
+}
+
+// safeOnState 把一次状态迁移回调里的 panic 关在**这一条事件**内。
+//
+// OnState 的消费者是运行时装配的北向回调（JSON/Sparkplug 发布、审计），
+// 事件内容来自设备状态迁移（错误摘要等来自驱动读到的不可信字节）。任何
+// 未预见的 panic 此前会从状态派发协程冒到进程顶层、带走整个网关；而且
+// 这条协程一旦退出，设备状态变化就不再外发，外部看到的是「状态永远停在
+// 旧值」——比崩溃更难发现。收敛成「这条事件派发失败」：记日志与完整栈、
+// 计 uic_state_dispatch_panics_total，后续事件照常派发。
+func (s *Scheduler) safeOnState(ev StateEvent) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.inc("uic_state_dispatch_panics_total", obs.Labels{"device": ev.DeviceID})
+			s.log.Error("state_dispatch_panic",
+				"device", ev.DeviceID, "state", string(ev.To),
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	s.opt.OnState(ev)
 }
 
 func (s *Scheduler) inc(name string, l obs.Labels) {

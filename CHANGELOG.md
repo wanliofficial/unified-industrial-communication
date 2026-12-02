@@ -301,6 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **设备状态派发回调的 panic 收敛**：`dispatchStates` 串行调用运行时装好的 `OnState`（JSON/Sparkplug
+  发布、审计），事件内容来自设备状态迁移（错误摘要来自驱动读到的不可信字节）。panic 此前会从派发
+  协程冒到进程顶层、带走整个网关；即使协程带着 panic 退出，设备状态变化也不再外发——外部看到的是
+  「状态永远停在旧值」，比崩溃更难发现。新增 `safeOnState`，把 panic 关在**这一条事件**内：记
+  `state_dispatch_panic` 日志（含设备、目标状态与完整栈）、计
+  `uic_state_dispatch_panics_total{device}`，后续事件照常派发。测试 `TestDispatchStatesContainsPanic`
+  走真实 `dispatchStates` 循环（第一条事件必 panic、第二条必须仍被派发），断言计数 +1、日志含栈；
+  5 个变异体（接线改回裸 `OnState`、去掉 recover、中和 recover、不记日志、不计数）均先编译通过再
+  变红、还原复绿。
 - **MQTT json 北向补发快照的 panic 收敛**：`republish` 会序列化设备/报警快照并写 Broker，快照来自
   设备采样（不可信字节解码而来）。它有两个入口：MQTT 连接的 `OnConnect`（同步，跑在客户端连接
   路径上）与升主时的独立协程（`setActive`）——两处 panic 此前都会冒到进程顶层、带走整个网关。
