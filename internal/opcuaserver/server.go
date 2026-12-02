@@ -457,10 +457,7 @@ func (s *Server) dispatch(sess *session, m ua.SecureMessage) bool {
 		if m.ServiceID == ua.SvcPublishRequest {
 			body := m.Body
 			reqID := m.Seq.RequestID
-			go func() {
-				serviceID, out := s.handleMessage(sess, ua.SvcPublishRequest, body)
-				sess.respond(reqID, serviceID, out)
-			}()
+			go s.servePublish(sess, body, reqID)
 			return true
 		}
 		serviceID, body := s.handleMessage(sess, m.ServiceID, m.Body)
@@ -500,6 +497,31 @@ func (s *Server) handleOpenSecureChannel(sess *session, body []byte) []byte {
 // handleMessage 分发服务请求，返回响应的服务 ID 与正文。任何失败都
 // 变成 ServiceFault——这是 OPC UA 的约定：服务级错误仍是一条正常响应，
 // 而不是断开连接。
+// servePublish 在独立协程里处理一条 Publish，并把 panic 关在这条请求内。
+//
+// Publish 必须在独立协程里跑（它会一直等到有通知或保活周期到，同步处理会把
+// 同一连接上的 DeleteSubscriptions 永远排到后面）。但这也意味着它脱离了
+// serveConn 的 recover：客户端（不可信）发来的畸形 Publish、或订阅状态里的
+// 意外形态，任何一处 panic 都会从这个裸协程冒到进程顶层、带走整个网关——对
+// 任何能连上端口的人就是远程 DoS。这里收敛成「这条 Publish 失败」：记
+// opcua_publish_panic 日志（不吞证据），不回应（客户端按超时/保活重试），
+// 连接与同一连接上的其它请求不受影响。
+func (s *Server) servePublish(sess *session, body []byte, requestID uint32) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			addr := ""
+			if sess.conn != nil {
+				addr = sess.conn.RemoteAddr().String()
+			}
+			if s.log != nil {
+				s.log("opcua_publish_panic", addr, rec)
+			}
+		}
+	}()
+	serviceID, out := s.handleMessage(sess, ua.SvcPublishRequest, body)
+	sess.respond(requestID, serviceID, out)
+}
+
 func (s *Server) handleMessage(sess *session, serviceID uint32, body []byte) (uint32, []byte) {
 	switch serviceID {
 	case ua.SvcGetEndpointsRequest:

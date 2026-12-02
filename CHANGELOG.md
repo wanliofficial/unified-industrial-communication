@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **OPC UA 服务端 Publish 协程的 panic 收敛**：服务端的 `Publish` 必须跑在独立协程里（它会一直
+  等到有通知或保活周期到，同步处理会把同一连接上的 `DeleteSubscriptions` 永远排到后面），因此
+  它脱离了 `serveConn` 的 `recover`。客户端（不可信）发来的畸形请求或订阅状态里的意外形态，
+  任何一处 panic 都会从这个裸协程冒到进程顶层、带走整个网关——对任何能连上端口的人就是远程
+  DoS。新增 `servePublish` 包一层 `recover`，把 panic 关在**这一条请求**内：记
+  `opcua_publish_panic` 日志（含对端地址，不吞证据），不回应（客户端按超时/保活重试），连接与
+  同一连接上的其它请求不受影响；recover 里对 `sess.conn` 做 nil 防护，避免在 panic 处理路径上
+  再 panic。测试 `TestServePublishContainsPanic`（nil 连接：`handlePublish` 返回 fault 后
+  `respond` 在 nil `net.Conn` 上写必炸，断言 panic 被关住且记了日志）；4 个变异体（去掉 recover、
+  中和 recover、不记日志、recover 里不做 nil 防护）均先编译通过再变红、还原复绿。
 - **设备状态派发回调的 panic 收敛**：`dispatchStates` 串行调用运行时装好的 `OnState`（JSON/Sparkplug
   发布、审计），事件内容来自设备状态迁移（错误摘要来自驱动读到的不可信字节）。panic 此前会从派发
   协程冒到进程顶层、带走整个网关；即使协程带着 panic 退出，设备状态变化也不再外发——外部看到的是
