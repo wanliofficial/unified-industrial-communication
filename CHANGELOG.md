@@ -301,6 +301,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **历史写盘循环的 panic 收敛**：`historyLoop` 跑在裸后台协程里，输入是缓存事件
+  （设备上报的值/质量码，形态由驱动与设备决定），输出是历史段与内存水位。任何一处
+  对异常样本或 `pending` 表形态的意外 panic 都会从这个协程冒到进程顶层、带走整个
+  网关——而历史是实时采集的旁路，最不该有这种杀伤力。新增 `safeHistoryStep`，把
+  `consider` / `tick` / `heartbeat` / `flush` / `refreshHistoryMetrics` 各自包一层
+  `recover`：panic 关在**这一步**内，记 `history_panic` 日志（含 op 与完整栈，不吞
+  证据）、计 `uic_history_panics_total{op}`，循环继续处理后续样本。测试
+  `TestHistoryLoopContainsConsiderPanic` 走真实 `historyLoop`：注入「第一次取时间就
+  panic」的时钟让第一条样本在 `consider` 内炸掉，断言 panic 未冒到进程、计数与日志
+  都在、随后再送一条样本仍能落盘；5 个变异体（去掉 recover、`recover()` 换 `any(nil)`、
+  不计数、不记日志、接线改回裸 `consider`）均先编译通过再变红、还原复绿。
 - **OPC UA 服务端 Publish 协程的 panic 收敛**：服务端的 `Publish` 必须跑在独立协程里（它会一直
   等到有通知或保活周期到，同步处理会把同一连接上的 `DeleteSubscriptions` 永远排到后面），因此
   它脱离了 `serveConn` 的 `recover`。客户端（不可信）发来的畸形请求或订阅状态里的意外形态，

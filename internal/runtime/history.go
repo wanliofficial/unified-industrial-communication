@@ -3,8 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -229,6 +231,27 @@ func (w *historyWriter) write(st *historyPointState, s model.Sample, now time.Ti
 	return true
 }
 
+// safeHistoryStep 把历史循环里的一步包住，panic 收敛在当前这一步。
+//
+// 历史是采集的旁路：它的输入来自缓存（设备上报的值、质量码，形态由驱动与
+// 设备决定），写盘路径又直接操作内存里的水位与 pending 表。任何一处对
+// 异常样本/状态的假设被打破，panic 都会冒到 historyLoop 的裸协程并带走
+// 整个进程——而历史恰恰是最不该影响实时采集的部分。这里把 panic 关在
+// 「这一次 consider/tick/heartbeat/flush」内，记日志（含栈）与计数后继续
+// 下一轮；不吞证据，也不让历史循环静默停摆。
+func (r *Runtime) safeHistoryStep(op string, fn func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_history_panics_total", obs.Labels{"op": op})
+			}
+			r.log.Error("history_panic", "op", op,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 // historyLoop 消费缓存事件并定时补点/刷盘。
 //
 // 固定 200ms tick 而不是「按 minInterval 动态调整」：配置可以热改，而
@@ -250,7 +273,7 @@ func (r *Runtime) historyLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.flushHistory()
+			r.safeHistoryStep("flush", r.flushHistory)
 			return
 		case ev, ok := <-ch:
 			if !ok {
@@ -260,33 +283,39 @@ func (r *Runtime) historyLoop(ctx context.Context) {
 			if !f.Storage.History.Enabled {
 				continue
 			}
-			if r.histWriter.consider(ev.Sample, policyOf(f.Storage.History)) {
-				dirty = true
-			}
+			r.safeHistoryStep("consider", func() {
+				if r.histWriter.consider(ev.Sample, policyOf(f.Storage.History)) {
+					dirty = true
+				}
+			})
 		case now := <-tick.C:
 			f := r.cfg.Current()
 			if !f.Storage.History.Enabled {
-				r.flushHistory()
+				r.safeHistoryStep("flush", r.flushHistory)
 				dirty = false
 				continue
 			}
 			p := policyOf(f.Storage.History)
-			if r.histWriter.tick(p) {
-				dirty = true
-			}
-			if p.heartbeat > 0 && (nextHeartbeat.IsZero() || !now.Before(nextHeartbeat)) {
-				if r.histWriter.heartbeat(f, p, now, r.cache.Get) {
+			r.safeHistoryStep("tick", func() {
+				if r.histWriter.tick(p) {
 					dirty = true
 				}
+			})
+			if p.heartbeat > 0 && (nextHeartbeat.IsZero() || !now.Before(nextHeartbeat)) {
+				r.safeHistoryStep("heartbeat", func() {
+					if r.histWriter.heartbeat(f, p, now, r.cache.Get) {
+						dirty = true
+					}
+				})
 				nextHeartbeat = now.Add(p.heartbeat)
 			}
 			if dirty {
 				// 每个 tick 都刷一次：进程被杀最多丢 200ms 的数据，
 				// 而历史查询看到的最新点不会落后于实时值太多。
-				r.flushHistory()
+				r.safeHistoryStep("flush", r.flushHistory)
 				dirty = false
 			}
-			r.refreshHistoryMetrics()
+			r.safeHistoryStep("metrics", r.refreshHistoryMetrics)
 		}
 	}
 }

@@ -1,17 +1,26 @@
 package runtime
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"uic/internal/cache"
 	"uic/internal/config"
 	"uic/internal/history"
 	"uic/internal/model"
+	"uic/internal/obs"
 )
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -352,4 +361,126 @@ func containsAll(s string, subs ...string) bool {
 		}
 	}
 	return true
+}
+
+// lockedBuffer 让后台协程写日志、测试主协程读日志不构成数据竞争。
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// historyLoop 跑在裸协程里，输入是驱动上报的缓存事件、输出是磁盘。任何一处
+// 对「样本/水位/pending 表」形态的意外都会 panic 并带走整个进程——而历史是
+// 实时采集的旁路，最不该有这种杀伤力。这里让真实循环处理的第一条样本必 panic
+// （注入的时钟第一次取值就炸），断言：
+//   - panic 没有冒到进程（否则测试进程直接崩溃，红灯）；
+//   - 计数与日志都在（不吞证据）；
+//   - 循环仍活着：随后再送一条样本能正常落盘。
+//
+// 若把接线改回裸调用、去掉/中和 recover 或删掉计数与日志，本用例分别崩溃或
+// 断言失败。
+func TestHistoryLoopContainsConsiderPanic(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	raw := fmt.Sprintf(`{
+  "schemaVersion": 1,
+  "site": "history-site",
+  "server": {"listen": "127.0.0.1:0"},
+  "storage": {"dir": %q, "journal": false,
+    "history": {"enabled": true, "minInterval": "0s", "maxBytes": 4194304,
+      "segmentBytes": 262144}},
+  "logging": {"level": "info"},
+  "channels": [{"id": "ch", "protocol": "virtual",
+    "transport": {"kind": "memory"}, "timeout": "1s"}],
+  "devices": []
+}`, dir)
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := config.Open(cfgPath, dir)
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	store, err := history.Open(history.Options{Dir: filepath.Join(dir, "history"), Log: quietLog()})
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	logs := &lockedBuffer{}
+	m := obs.New()
+	rt := &Runtime{
+		cfg:        mgr,
+		cache:      cache.New(),
+		hist:       store,
+		histWriter: newHistoryWriter(store),
+		metrics:    m,
+		log:        slog.New(slog.NewTextHandler(logs, nil)),
+	}
+	// 第一次取时间就 panic，之后恢复正常：模拟一条形态异常的样本在 consider
+	// 里触发 panic，而后续样本仍然正常。
+	var poisoned atomic.Bool
+	rt.histWriter.now = func() time.Time {
+		if !poisoned.Swap(true) {
+			panic("boom: poisoned sample")
+		}
+		return time.Now()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.wg.Add(1)
+	go rt.historyLoop(ctx)
+	t.Cleanup(func() {
+		cancel()
+		rt.wg.Wait()
+	})
+
+	// 等循环真正订阅上缓存，否则第一条事件会丢在订阅之前。
+	deadline := time.Now().Add(5 * time.Second)
+	for rt.cache.SubscriberCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("historyLoop never subscribed to the cache")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	rt.cache.Set(fakeHistorySample("dev", "pt", time.Now(), 1, model.QualityGood))
+	for m.Value("uic_history_panics_total", obs.Labels{"op": "consider"}) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("history panic was not counted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// 后续样本必须照常落盘：这会同时覆盖 tick/flush/metrics 的正常路径。
+	rt.cache.Set(fakeHistorySample("dev", "pt", time.Now(), 2, model.QualityGood))
+	deadline = time.Now().Add(5 * time.Second)
+	for store.Stats().Appended == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("historyLoop stopped processing after the panic")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if got := m.Value("uic_history_panics_total", obs.Labels{"op": "consider"}); got != 1 {
+		t.Fatalf("panic counter = %v, want 1", got)
+	}
+	if !containsAll(logs.String(), "history_panic", "op=consider", "boom: poisoned sample") {
+		t.Fatalf("panic log missing evidence:\n%s", logs.String())
+	}
 }
