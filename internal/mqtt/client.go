@@ -686,6 +686,17 @@ func (c *Client) failPending(err error) {
 
 // readLoop 是唯一读 socket 的 goroutine。
 func (c *Client) readLoop(conn net.Conn) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			// 入站报文是 Broker（半可信）发来的不可信字节，dispatchPublish 又会
+			// 同步调用调用方的 OnMessage 回调。任何未预见的 panic 都不该崩掉
+			// 整个网关。收敛成「这条连接协议异常」：记错误、关连接、由上层重连
+			// ——与非法 PUBLISH 的处理一致；错误经 Stats().LastError 可观察，
+			// 不会静默吞掉证据。
+			c.setErr(fmt.Errorf("mqtt: read loop panic: %v", rec))
+			c.dropConn(conn)
+		}
+	}()
 	for {
 		pkt, err := ReadPacket(conn, c.opt.MaxPacket)
 		if err != nil {

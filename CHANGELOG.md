@@ -301,6 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **MQTT 客户端读循环的 panic 收敛**：`readLoop` 解析的是 Broker（半可信）发来的不可信字节，
+  并同步调用调用方的 `OnMessage` 回调。任何未预见的 panic 此前会从读循环冒到进程顶层、带走整个
+  网关（南向、北向、所有连接一起退出）——一个畸形的入站 PUBLISH 或一处回调 bug 就能做到。新增
+  `recover`，把 panic 收敛成「这条连接协议异常」：记错误进 `Stats().LastError`（不静默吞证据）、
+  关闭并摘除该连接、由上层重连，与既有「非法 PUBLISH → 断链」路径一致。测试
+  `TestReadLoopContainsOnMessagePanic`（必 panic 的 `OnMessage` + 真实 `net.Pipe` 喂一条合法
+  PUBLISH，断言不冒到调用方、`LastError` 记录 panic、连接被摘除且不再标记 connected；刻意不用
+  「写失败」判断关闭，因为无缓冲管道写会阻塞到超时，超时也返回错误、会掩盖「实际没关」）；4 个
+  变异体（去掉 recover、中和 recover、只关连接不记错、只记错不关连接）均先编译通过再变红、还原复绿。
 - **Outbox 投递后台协程的 panic 收敛**：`dispatchLoop` 为每个 sink 跑一个后台投递协程，
   投递闭包做真实 I/O（journal 写盘、webhook HTTP）。投递里的 panic 此前没有 `recover`：
   冒到进程顶层会带走整个网关；即使只在协程内发生而未处理，该 sink 的投递协程也会静默
