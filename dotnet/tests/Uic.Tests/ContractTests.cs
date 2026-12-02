@@ -2929,6 +2929,16 @@ internal static class ContractTests
             var next = "admin-password-1";
             var newToken = await ChangePasswordAsync(t, host, token, initial, next);
 
+            // 改密成功后初始口令文件必须被删掉。configuration.md「账号与初始口令」第 4 条与
+            // northbound-api.md 都说「它继续留在磁盘上等于口令从未改过」。端点里 RestApi.Auth.cs
+            // 的 ClearInitialPasswordFile() 才是真正的触发器；隔离的单元用例
+            // auth/password_change_clears_must_change 自己手动调了 Clear 方法，证明不了端点会调——
+            // 端点若漏掉这一行，明文口令文件就一直躺在磁盘上，而没有任何用例会红。
+            // AdminInitialPassword(host) 在上面已成功读过这个文件，故这里能断言「已删」而非「从未存在」。
+            var initialPasswordFile = host.Runtime.Auth.Users.InitialPasswordPath!;
+            t.Ok(!File.Exists(initialPasswordFile),
+                "the initial password file is deleted once the password is changed");
+
             var old = await host.Client.SendAsync(GetWith("/api/v1/devices", token), t.Ct);
             t.Equal(HttpStatusCode.Unauthorized, old.StatusCode,
                 "the old session is revoked when the password changes");

@@ -12,7 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**482 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/forbidden_audit_record_carries_role_and_permission`）。
+当前测试基线：**482 条**（带 `--opcua` 全量；本轮**不新增用例**，只**加固一处既有断言**：`contract/auth_login_forces_password_change`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是「账号与初始口令」里一处**文档说到了、用例没真的断言**
+的漂移：configuration.md「账号与初始口令」第 4 条与 northbound-api.md 都写「改密成功后删除初始口令文件——它继续留在
+磁盘上等于口令从未改过」。端点 `RestApi.Auth.cs` 的 `auth.Users.ClearInitialPasswordFile()` 才是真正的触发器；但既有隔离
+单元用例 `auth/password_change_clears_must_change` 是**自己手动调** `ClearInitialPasswordFile()` 再断言文件没了——它证明的
+是「这个方法能删文件」，不是「端点会调它」。端点若漏掉那一行，明文口令文件就一直躺在磁盘上，而整套测试照样全绿。本轮
+在 `contract/auth_login_forces_password_change` 这条**真走 REST 改密**的用例里补一条断言：改密成功后
+`!File.Exists(InitialPasswordPath)`（上面已用 `AdminInitialPassword(host)` 成功读过该文件，故断言的是「已删」而非「从未
+存在」）。非空验证：注释掉端点里的 `ClearInitialPasswordFile()` → FAIL `the initial password file is deleted once the
+password is changed`，恢复后 3.7 s PASS。本轮不新增用例，故分组计数与总基线维持 482（不带 `--opcua`：478 passed +
+4 skipped）。
+
+上一轮（482 条、**新增 1 条** `contract/forbidden_audit_record_carries_role_and_permission`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是审计里一处**文档说到了、用例没真的断言**的漂移：
 northbound-api.md 审计一节明列 `auth.forbidden` 的 `details` 带 `permission` 与 `role`，并点明 `role` 是「角色配错了」
 还是「有人在点不该点的按钮」的**唯一线索**。但既有 `contract/auth_roles_are_enforced` 查 `?action=auth.forbidden` 时只
