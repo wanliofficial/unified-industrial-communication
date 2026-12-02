@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"uic/internal/config"
@@ -108,11 +109,12 @@ func (r *Runtime) openOPCUA(f *config.File) error {
 		return nil
 	}
 	srv, err := nbopcua.Start(nbopcua.Config{
-		Addr:    f.Northbound.OPCUA.Listen,
-		Site:    f.Site,
-		Source:  r,
-		Metrics: r.metrics,
-		Log:     r.log,
+		Addr:       f.Northbound.OPCUA.Listen,
+		Site:       f.Site,
+		Source:     r,
+		Metrics:    r.metrics,
+		Log:        r.log,
+		MaxClients: f.Northbound.OPCUA.EffectiveMaxClients(),
 	})
 	if err != nil {
 		return fmt.Errorf("runtime: opcua northbound: %w", err)
@@ -163,11 +165,12 @@ func (r *Runtime) syncOPCUA(f, before *config.File) {
 	}
 	start := func(file *config.File) (*opcuaNorthbound, error) {
 		srv, err := nbopcua.Start(nbopcua.Config{
-			Addr:    file.Northbound.OPCUA.Listen,
-			Site:    file.Site,
-			Source:  r,
-			Metrics: r.metrics,
-			Log:     r.log,
+			Addr:       file.Northbound.OPCUA.Listen,
+			Site:       file.Site,
+			Source:     r,
+			Metrics:    r.metrics,
+			Log:        r.log,
+			MaxClients: file.Northbound.OPCUA.EffectiveMaxClients(),
 		})
 		if err != nil {
 			return nil, err
@@ -226,6 +229,8 @@ func opcuaFingerprint(f *config.File) string {
 	b.WriteString(f.Northbound.OPCUA.Listen)
 	b.WriteByte('\x00')
 	b.WriteString(f.Site)
+	b.WriteByte('\x00')
+	b.WriteString(strconv.Itoa(f.Northbound.OPCUA.EffectiveMaxClients()))
 	for _, s := range specs {
 		b.WriteByte('\x00')
 		b.WriteString(s.Device)

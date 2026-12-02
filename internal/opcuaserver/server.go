@@ -25,6 +25,13 @@ import (
 	"uic/internal/model"
 )
 
+// defaultMaxClients 是未显式配置时的并发客户端连接上限。
+//
+// 取值不追求「越大越好」：acceptLoop 每条连接起一个协程解析不可信字节，
+// 没有上限时任何人都能开大量 TCP 连接耗尽 goroutine/内存。128 足够覆盖
+// 一个站点的 SCADA/诊断客户端，又给误开连接的洪水留了硬边界。
+const defaultMaxClients = 128
+
 // Node 是地址空间里的一个节点。
 //
 // 只有两种节点：对象（目录，靠 Parent 组成树）与变量（有值、可读、可能
@@ -83,6 +90,12 @@ type Config struct {
 
 	// Log 接收结构性事件（订阅建立/拒绝、写入被拒）。nil 表示丢弃。
 	Log func(msg string, args ...any)
+
+	// MaxClients 是同时保持的客户端连接上限。<=0 用默认 128。
+	//
+	// acceptLoop 每条连接起一个协程解析不可信字节；没有上限时任何人都能开
+	// 大量 TCP 连接耗尽 goroutine/内存（远程 DoS）。超限连接立刻关闭而非排队。
+	MaxClients int
 }
 
 // Server 是 OPC UA 服务端。
@@ -100,6 +113,10 @@ type Server struct {
 	// 不能靠 s.mu 串行化——否则一个空闲订阅会把 Read/Write 一起堵住。
 	subs    map[uint32]*subscription
 	nextSub uint32
+
+	// slots 是并发连接信号量，容量为 MaxClients：拿不到就立刻关连接，
+	// 避免无上限地起协程（远程 DoS）。
+	slots chan struct{}
 
 	wg     sync.WaitGroup
 	closed bool
@@ -141,6 +158,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxClients := cfg.MaxClients
+	if maxClients <= 0 {
+		maxClients = defaultMaxClients
+	}
 	s := &Server{
 		ln:       ln,
 		cfg:      cfg,
@@ -148,6 +169,7 @@ func New(cfg Config) (*Server, error) {
 		conns:    map[net.Conn]struct{}{},
 		sessions: map[uint32]bool{},
 		subs:     map[uint32]*subscription{},
+		slots:    make(chan struct{}, maxClients),
 		doneCh:   make(chan struct{}),
 		log:      cfg.Log,
 	}
@@ -284,9 +306,19 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
+		// 并发连接上限：拿不到槽位就立刻回绝而不是排队。客户端会重连，
+		// 排队只会把「过载」伪装成「网络慢」，而且排队本身也占内存。
+		select {
+		case s.slots <- struct{}{}:
+		default:
+			_ = conn.Close()
+			s.log("opcua_conn_rejected", conn.RemoteAddr().String(), "max_clients")
+			continue
+		}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
+			<-s.slots
 			_ = conn.Close()
 			return
 		}
@@ -296,6 +328,7 @@ func (s *Server) acceptLoop() {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer func() { <-s.slots }()
 			s.serveConn(conn)
 		}()
 	}

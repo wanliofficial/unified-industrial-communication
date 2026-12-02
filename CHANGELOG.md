@@ -310,6 +310,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **北向 OPC UA 服务端的并发连接上限（远程 DoS 防护）**：`opcuaserver.acceptLoop` 此前
+  每接受一条 TCP 连接就起一个协程解析不可信字节，**没有上限**——任何能连上 4840 端口的
+  人都能开成千上万条连接，把 goroutine/内存吃光。现新增 `northbound.opcua.maxClients`
+  （默认 128，范围 1..1024，配置期拒绝越界值），`acceptLoop` 用容量为该值的信号量：
+  拿不到槽位就**立刻关闭连接**并记 `opcua_conn_rejected` 日志，而不是排队（排队只会把
+  「过载」伪装成「网络慢」，且排队本身也占内存）；服务一条连接的协程退出时归还槽位，
+  释放后新连接照常被接受（不是永久拒绝）。该值进入北向 OPC UA 的配置指纹，热更新改动
+  它会触发服务端重建。测试：`TestConnLimitRejectsBeyondMax`（`MaxClients=1`：第一条占住
+  槽位、第二条被立刻关闭且记录、释放后新连接又被接受）、`TestOPCUAMaxClients`（默认/负值/
+  上下界/夹取 + 配置期越界拒绝）；5 个变异体（去掉上限、不释放槽位、不记拒绝日志、
+  默认值改 0、去掉越界校验）均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover

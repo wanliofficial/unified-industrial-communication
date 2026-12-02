@@ -2124,3 +2124,32 @@ func TestValidateClusterTLS(t *testing.T) {
 		}
 	}
 }
+
+// TestOPCUAMaxClients 守护北向 OPC UA 的并发连接上限：默认 128、上限 1024，
+// 配置期拒绝越界值（超限会让 acceptLoop 无上限地起协程）。
+func TestOPCUAMaxClients(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, 128},     // 未配置 → 默认
+		{-1, 128},    // 负值 → 默认
+		{1, 1},       // 下界
+		{64, 64},     // 区间内
+		{1024, 1024}, // 上界
+		{9999, 1024}, // 超上限 → 夹到上界
+	}
+	for _, c := range cases {
+		if got := (OPCUA{MaxClients: c.in}).EffectiveMaxClients(); got != c.want {
+			t.Fatalf("EffectiveMaxClients(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+
+	// 配置期拒绝越界值。
+	registerDrivers(t)
+	f := baseFile()
+	f.Northbound.OPCUA = OPCUA{Enabled: true, AllowAnon: true, MaxClients: 2000}
+	if err := f.Validate(); err == nil || !strings.Contains(err.Error(), "maxClients") {
+		t.Fatalf("out-of-range maxClients must be rejected, got: %v", err)
+	}
+}

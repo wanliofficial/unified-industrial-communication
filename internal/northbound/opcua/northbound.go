@@ -86,11 +86,12 @@ type Source interface {
 
 // Config 是启动参数。
 type Config struct {
-	Addr    string
-	Site    string
-	Source  Source
-	Metrics *obs.Metrics
-	Log     *slog.Logger
+	Addr       string
+	Site       string
+	Source     Source
+	Metrics    *obs.Metrics
+	Log        *slog.Logger
+	MaxClients int
 }
 
 // Server 是运行中的北向 OPC UA 服务端。
@@ -215,6 +216,7 @@ func Start(cfg Config) (*Server, error) {
 		ApplicationURI:  "urn:uic:" + site,
 		OnWrite:         s.onWrite,
 		Log:             s.log.Debug,
+		MaxClients:      cfg.MaxClients,
 	})
 	if err != nil {
 		return nil, err

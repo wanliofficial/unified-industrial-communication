@@ -208,6 +208,24 @@ type OPCUA struct {
 	Listen    string `json:"listen,omitempty"`
 	Policy    string `json:"policy,omitempty"`
 	AllowAnon bool   `json:"allowAnonymous,omitempty"`
+	// MaxClients 是同时保持的客户端连接上限。== 0 用默认 128；取值 1..1024。
+	//
+	// 为什么要有上限：acceptLoop 每条连接起一个协程解析不可信字节，没有上限时
+	// 任何人都能开成千上万条 TCP 连接，把 goroutine/内存吃光——对能连上 4840
+	// 端口的人来说就是远程 DoS。超限的连接**立刻关闭**而不是排队（SCADA 客户端
+	// 会重连；排队只会把「过载」伪装成「网络慢」）。
+	MaxClients int `json:"maxClients,omitempty"`
+}
+
+// EffectiveMaxClients 返回生效的并发连接上限（默认 128，范围 1..1024）。
+func (o OPCUA) EffectiveMaxClients() int {
+	if o.MaxClients <= 0 {
+		return 128
+	}
+	if o.MaxClients > 1024 {
+		return 1024
+	}
+	return o.MaxClients
 }
 
 // Webhook 是一个最小的 HTTP 上报通道，用于演示与轻量集成。
@@ -1370,6 +1388,9 @@ func (f *File) validateNorthbound() error {
 		}
 		if !strings.EqualFold(o.Policy, "None") {
 			return fmt.Errorf("northbound.opcua.policy %q: only \"None\" is supported", o.Policy)
+		}
+		if o.MaxClients < 0 || o.MaxClients > 1024 {
+			return fmt.Errorf("northbound.opcua.maxClients %d out of range 0..1024", o.MaxClients)
 		}
 	}
 	return nil
