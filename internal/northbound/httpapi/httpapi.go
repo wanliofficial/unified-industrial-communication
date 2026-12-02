@@ -1381,6 +1381,11 @@ func (w *statusWriter) Flush() {
 	}
 }
 
+// Unwrap 暴露底层 ResponseWriter，供 http.ResponseController 找到真正的连接以
+// 下发读/写截止时间（SSE 的写超时依赖它）。没有这个方法，ResponseController
+// 会在 statusWriter 这层返回 ErrNotSupported。
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusWriter) status() int {
 	if *w.code == 0 {
 		return http.StatusOK
@@ -1818,10 +1823,9 @@ func (s *Server) alarmsStream(w http.ResponseWriter, r *http.Request) error {
 		"heartbeatSeconds": int(hb / time.Second),
 		"counts":           s.be.AlarmCounts(),
 	}
-	if err := writeSSE(w, "hello", "", hello); err != nil {
+	if err := sseFlushWrite(w, flusher, func() error { return writeSSE(w, "hello", "", hello) }); err != nil {
 		return nil
 	}
-	flusher.Flush()
 
 	tick := time.NewTicker(hb)
 	defer tick.Stop()
@@ -1830,18 +1834,20 @@ func (s *Server) alarmsStream(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case <-tick.C:
-			if err := writeSSE(w, "heartbeat", "", map[string]any{"ts": s.opt.Now().UTC()}); err != nil {
+			if err := sseFlushWrite(w, flusher, func() error {
+				return writeSSE(w, "heartbeat", "", map[string]any{"ts": s.opt.Now().UTC()})
+			}); err != nil {
 				return nil
 			}
-			flusher.Flush()
 		case ev, ok := <-ch:
 			if !ok {
 				return nil
 			}
-			if err := writeSSE(w, string(ev.Type), ev.Status.ID, ev); err != nil {
+			if err := sseFlushWrite(w, flusher, func() error {
+				return writeSSE(w, string(ev.Type), ev.Status.ID, ev)
+			}); err != nil {
 				return nil
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -2374,10 +2380,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 		"heartbeatSeconds": int(hb / time.Second),
 		"points":           pat.String(),
 	}
-	if err := writeSSE(w, "hello", "", hello); err != nil {
+	if err := sseFlushWrite(w, flusher, func() error { return writeSSE(w, "hello", "", hello) }); err != nil {
 		return nil
 	}
-	flusher.Flush()
 
 	tick := time.NewTicker(hb)
 	defer tick.Stop()
@@ -2387,18 +2392,18 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case <-tick.C:
-			if err := writeSSE(w, "heartbeat", "", map[string]any{"ts": s.opt.Now().UTC()}); err != nil {
+			if err := sseFlushWrite(w, flusher, func() error {
+				return writeSSE(w, "heartbeat", "", map[string]any{"ts": s.opt.Now().UTC()})
+			}); err != nil {
 				return nil
 			}
-			flusher.Flush()
 		case ev, ok := <-ch:
 			if !ok {
 				return nil
 			}
-			if err := writeEvent(w, ev); err != nil {
+			if err := sseFlushWrite(w, flusher, func() error { return writeEvent(w, ev) }); err != nil {
 				return nil
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -2438,6 +2443,28 @@ func writeSSE(w io.Writer, event, id string, v any) error {
 	b.WriteString("\n\n")
 	_, err = io.WriteString(w, b.String())
 	return err
+}
+
+// sseWriteTimeout 是单次 SSE 写入（含 flush）的上限。客户端打开 SSE 后停止
+// 读取、又不主动断开时，服务端写会随内核发送缓冲区填满而阻塞；因为管理 HTTP
+// 刻意不设全局 WriteTimeout（SSE 要能写数小时），没有这个每写截止时间，这条
+// 连接的处理协程就会被一个「不读的客户端」永久占住（MaxClients 条即可慢速
+// 耗尽）。设成可变变量便于测试注入更短的值。
+var sseWriteTimeout = 10 * time.Second
+
+// sseFlushWrite 用带写截止时间的方式执行一次 SSE 写入并 flush。写错误（含写
+// 超时）原样返回，调用方据此结束该连接。SetWriteDeadline 经 ResponseController
+// 下发到底层连接；若这一层不支持（返回错误）则忽略，退回到「无写截止」的旧
+// 行为——不会因为拿不到截止时间而使正常 SSE 失败。
+func sseFlushWrite(w http.ResponseWriter, flusher http.Flusher, write func() error) error {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	if err := write(); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
 }
 
 type patterns struct {

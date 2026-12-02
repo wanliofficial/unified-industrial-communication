@@ -445,6 +445,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestManagementServerLongWriteSurvivesReadTimeout`（超过 ReadTimeout 的两段式写全部
   送达，证明 SSE 不被误伤）；3 个变异体（去掉 ReadTimeout、常量改 0、误加 WriteTimeout）
   均先编译通过再变红、还原复绿。
+- **SSE 每次写入设写截止时间，让「只看不读」的客户端连接及时被回收**：管理 HTTP 刻意
+  不设全局 `WriteTimeout`（SSE 要能持续写数小时），于是 SSE 写入没有「整体超时」保护。
+  客户端打开流后停止读取、又不主动断开时，服务端写会随内核发送缓冲区填满而阻塞，
+  handler 协程被永久占住——`maxConnections` 条这样的连接即可把服务拖成「慢速耗尽」。
+  现新增 `sseFlushWrite`：每次 SSE 写入（含 flush）前经 `http.ResponseController`
+  下发 `sseWriteTimeout`（默认 10s）的写截止时间，写失败即返回错误、handler 结束、
+  连接被回收。为此给 `statusWriter` 补 `Unwrap()`，让截止时间能穿透到真实连接的
+  `SetWriteDeadline`（不支持的底层会静默退化为无写截止，不影响正常 SSE）。测试
+  `TestSSEFlushWritePropagatesError`/`TestSSEFlushWriteFlushesOnSuccess`（错误传播与
+  flush）、`TestSSEWriteDeadlineReapsStalledClient`（真实连接客户端零读取，256KB/次写，
+  0.5s 内 handler 返回）、`TestStatusWriterUnwrapReachesDeadline`（截止时间穿透
+  `statusWriter` 抵达底层 writer）；3 个变异体（不设写截止、截止置零、去掉 Unwrap）
+  均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
