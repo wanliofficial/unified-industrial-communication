@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -54,6 +56,10 @@ type sparkplugSink struct {
 	// deviceOrder 让重连补发 DBIRTH 的顺序稳定：map 遍历顺序随机，
 	// 每次重连的报文顺序不同会让抓包对比与测试断言失去意义。
 	deviceOrder []string
+
+	// log 只用于记录「被 recover 的 panic」这类必须留下证据的异常；
+	// nil 时退回 slog.Default()。
+	log *slog.Logger
 
 	published uint64
 	failed    uint64
@@ -387,7 +393,34 @@ func (s *sparkplugSink) handleCommand(p mqtt.Publish) {
 	if !ok || !cmd.Rebirth {
 		return
 	}
-	go s.rebirth(cmd.Device)
+	go s.safeRebirth(cmd.Device)
+}
+
+// logger 返回注入的日志器，缺省退回进程默认（不吞证据）。
+func (s *sparkplugSink) logger() *slog.Logger {
+	if s.log != nil {
+		return s.log
+	}
+	return slog.Default()
+}
+
+// safeRebirth 把一次 Rebirth 命令里的 panic 关在**这条命令**内。
+//
+// Rebirth 由 Broker 上的 NCMD/DCMD 触发，内容来自网络、不可信；真正的发布
+// 跑在独立协程里（handleCommand 在读循环里只做解析）。这个协程里的 panic 若
+// 冒到进程顶层，会带走整个网关——一条畸形命令就能停掉所有南向与北向。这里
+// 收敛成「这次重生失败」：记日志与完整栈、计 rebirth_panic，其他命令与后续
+// 数据发布照常。panic 展开时 rebirth 自带的 `defer s.pubMu.Unlock()` 先执行，
+// 因此 recover 之后拿到的锁状态是干净的。
+func (s *sparkplugSink) safeRebirth(device string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.logger().Error("sparkplug_rebirth_panic", "device", device,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			s.count("rebirth_panic")
+		}
+	}()
+	s.rebirth(device)
 }
 
 func (s *sparkplugSink) rebirth(device string) {

@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **Sparkplug B 重生命令的 panic 收敛**：`Rebirth` 由 Broker 上的 NCMD/DCMD 触发，内容来自网络、
+  不可信；`handleCommand` 在 MQTT 读循环里只做解析，真正的发布放到独立协程。那个协程里的 panic
+  此前会冒到进程顶层、带走整个网关——一条畸形命令就能停掉所有南向与北向。新增 `safeRebirth`，
+  把 panic 关在**这条命令**内：记 `sparkplug_rebirth_panic` 日志（含设备与完整栈，不吞证据）、
+  计 `uic_mqtt_publish_total{result="rebirth_panic"}`，其他命令与后续数据发布照常。panic 展开时
+  `rebirth` 自带的 `defer s.pubMu.Unlock()` 先执行，故 recover 后锁状态干净（不会死锁）。日志器
+  由 runtime 注入（`sparkplugSink.log`），不进裸 stderr。测试 `TestHandleCommandRebirthPanicIsContained`
+  用 `client=nil` 制造确定性 panic（`ensureSession` 的 `c.state.Load()` 必炸），走真实
+  `handleCommand`，断言 panic 被关住、计数 +1、日志含栈、sink 未被误标 closed；5 个变异体（接线
+  改回裸 `rebirth`、去掉 recover、中和 recover、不记日志、不计数）均先编译通过再变红、还原复绿。
 - **报警引擎求值的 panic 收敛**：`evaluateLocked` 的输入是设备采样（不可信字节解码而来）与用户
   配置的判据/窗口表达式。任何未预见的 panic 此前会沿 `OnSample` 冒到采集协程、或沿 `Sweep` 冒到
   引擎定时协程，最终从后台协程冒到进程顶层、带走整个网关——一条坏样本或一条配错的窗口规则就能

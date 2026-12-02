@@ -91,6 +91,11 @@ func (r *Runtime) openSinks(f *config.File) error {
 			return fmt.Errorf("runtime: mqtt: %w", err)
 		}
 		sink.setMetrics(r.metrics)
+		// 把注入的日志器交给 Sparkplug sink：它有一条由 Broker 命令触发的
+		// 独立协程，panic 收敛后必须能记进应用日志（而不是裸 stderr）。
+		if sp, ok := sink.(*sparkplugSink); ok {
+			sp.log = r.log
+		}
 		r.mqttSink = sink
 		sinks["mqtt"] = sink.deliver
 		// json 双发：为 v2 lane 再注册一条，用 v2 主题模板。Sparkplug 自带
