@@ -108,6 +108,8 @@ internal static class ContractTests
             UserCreateRejectsDuplicateAndUnknownRole));
         tests.Add(new TestCase("contract/user_create_rejects_invalid_id",
             UserCreateRejectsInvalidId));
+        tests.Add(new TestCase("contract/forbidden_audit_record_carries_role_and_permission",
+            ForbiddenAuditRecordCarriesRoleAndPermission));
         tests.Add(new TestCase("contract/auth_login_is_rate_limited", AuthLoginIsRateLimited));
         tests.Add(new TestCase("contract/auth_invalid_credentials_does_not_distinguish",
             AuthInvalidCredentialsDoesNotDistinguish));
@@ -3536,6 +3538,62 @@ internal static class ContractTests
             t.Ok(me.RootElement.GetProperty("permissions").EnumerateArray()
                     .All(p => p.GetString() != "point.write"),
                 "me reports the effective permissions");
+        });
+    }
+
+    /// <summary>
+    /// 审计里一条 <c>auth.forbidden</c> 记录的 <c>detail</c> 必须带 <c>role</c> 与 <c>permission</c>。
+    ///
+    /// 为什么单独立一条：northbound-api.md 审计一节明列「`auth.forbidden` … 按账号+路径 30 秒去重，
+    /// <c>details</c> 带 <c>permission</c> 与 <c>role</c>——它是『角色配错了』还是『有人在点不该点的按钮』的唯一线索」。
+    /// 但既有的 <c>auth_roles_are_enforced</c> 查 <c>?action=auth.forbidden</c> 时只断言了 <c>actor</c> 与
+    /// <c>result</c>；它对 <c>details.permission</c> 的断言全部读的是<b>HTTP 错误响应体</b>的 details，不是这条
+    /// 审计记录的 detail。也就是说，审计记录里那个被文档称作「唯一线索」的 <c>role</c>（以及同一处的
+    /// <c>permission</c>/<c>code</c>）此前零断言——把 <c>AuditDenied</c> 拼 detail 时漏掉 <c>role</c>，或把它写成
+    /// 账号 id（而不是角色名），审计照样留下「谁被拒、结果 denied」，运维却再也无法从一条拒绝里分辨
+    /// 「这个账号的角色本就不该有这权限」还是「角色配错了」。用真可达路径（viewer 写点位，走通用权限中间件，
+    /// 与命令的逐动作查表是两条独立的抛点）钉住它。
+    /// </summary>
+    private static Task ForbiddenAuditRecordCarriesRoleAndPermission(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // DenialSeen 是静态的、按「身份+路径」30 秒去重：先清掉，保证下面这一条拒绝一定落一条新记录，
+            // 不会因别的用例刚拒过同一路径而被去重吞掉——否则断言会退化成「查不到记录」而非「记录字段不对」。
+            RestApi.ResetDenialThrottleForTests();
+
+            await WaitForPointAsync(host, "v1", "temp", t);
+
+            var viewer = await SignInAsAsync(t, host, "viewer3", "viewer", "viewer-pw-3");
+
+            // viewer 写点位：走通用权限中间件那条抛点（RestApi.cs），AuditDenied 在此把 role/permission 写进审计。
+            var write = await host.Client.SendAsync(
+                PostWith("/api/v1/points/v1/temp/write",
+                    """{"value":{"type":"float64","num":10},"confirm":true}""", viewer), t.Ct);
+            t.Equal(HttpStatusCode.Forbidden, write.StatusCode, "the viewer is refused the write");
+
+            using var audit = await ReadJsonAsync(t,
+                await host.Client.SendAsync(
+                    GetWith("/api/v1/audit?action=auth.forbidden", Token), t.Ct));
+
+            var record = audit.RootElement.GetProperty("items").EnumerateArray()
+                .FirstOrDefault(e => e.GetProperty("actor").GetString() == "viewer3");
+            t.Ok(record.ValueKind == JsonValueKind.Object,
+                "the refusal is recorded in the audit log");
+
+            t.Equal("denied", record.GetProperty("result").GetString(),
+                "the audit records the refusal as denied");
+
+            var detail = record.GetProperty("detail");
+            t.Equal("auth.forbidden", detail.GetProperty("code").GetString(),
+                "the audit detail names the auth.forbidden code");
+            t.Equal("viewer", detail.GetProperty("role").GetString(),
+                "the audit detail carries the offending account's role — the only clue telling " +
+                "'role misconfigured' apart from 'someone clicking a button they should not'");
+            t.Equal("point.write", detail.GetProperty("permission").GetString(),
+                "the audit detail names the missing permission, matching the HTTP error response");
         });
     }
 

@@ -12,7 +12,23 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**481 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/request_id_echoes_the_client_value`）。
+当前测试基线：**482 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/forbidden_audit_record_carries_role_and_permission`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是审计里一处**文档说到了、用例没真的断言**的漂移：
+northbound-api.md 审计一节明列 `auth.forbidden` 的 `details` 带 `permission` 与 `role`，并点明 `role` 是「角色配错了」
+还是「有人在点不该点的按钮」的**唯一线索**。但既有 `contract/auth_roles_are_enforced` 查 `?action=auth.forbidden` 时只
+断言了 `actor` 与 `result`；它对 `details.permission` 的断言读的全是**HTTP 错误响应体**的 details，不是这条审计记录的
+`detail`。也就是说，`AuditDenied` 写审计时携带的 `role`（以及同一处的 `permission`/`code`）此前零断言——把 `role`
+从 detail 里删掉、或写成账号 id（而不是角色名），审计照样留下「谁被拒、结果 denied」，运维却再也无法从一条拒绝里
+分辨「这个账号的角色本就不该有这权限」还是「角色配错了」。新增 `contract/forbidden_audit_record_carries_role_and_permission`：
+用真可达路径（viewer 写点位，走通用权限中间件这条抛点，与命令的逐动作查表是两条独立抛点）造一条拒绝，再查
+`?action=auth.forbidden` 断言 `detail.role=="viewer"`、`detail.permission=="point.write"`、`detail.code=="auth.forbidden"`、
+`result=="denied"`。四条断言**逐条扰动**验证：`role` 写成 `principal.Id` → FAIL `expected <"viewer">, got <"viewer3">`；
+审计 detail 的 `permission` 参数改词 → FAIL `expected <"point.write">, got <"wrong.permission">`；`code` 参数改词 →
+FAIL `expected <"auth.forbidden">, got <"auth.wrong">`；审计写 `"denied"` 改成 `"ok"` → FAIL `expected <"denied">, got
+<"ok">`，恢复后 1.5 s PASS。`DenialSeen` 是按「身份+路径」30 秒去重的静态表，用例先 `ResetDenialThrottleForTests()`
+保证这条拒绝一定落新记录。contract 组 76 → 77，总基线 481 → 482（不带 `--opcua`：478 passed + 4 skipped）。
+
+上一轮（481 条、**新增 1 条** `contract/request_id_echoes_the_client_value`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是一处**文档说到了、用例没真的断言**的漂移：
 northbound-api.md 中间件一节明写「响应头 `X-Request-Id` 会回显客户端传入的值（没传就生成一个），日志里也用同一个 id」，
 但既有 `contract/audit_records_write_and_config` 只在**响应**里读服务端生成的 id、从没在**请求**里带过 `X-Request-Id`——
