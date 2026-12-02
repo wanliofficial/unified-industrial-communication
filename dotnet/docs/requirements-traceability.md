@@ -12,15 +12,25 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**477 条**（带 `--opcua` 全量；本轮**不新增用例**，只**核对文档计数与源码注册数**。全量实测数字以
-[testing.md](testing.md) 最新一轮为准）。本轮是计数漂移收口：历轮新增用例时改了分组表却漏改正文里的散计数，读者会因此
+当前测试基线：**478 条**（带 `--opcua` 全量；本轮**新增 1 条**：`loopback/wrong_transaction_is_rejected`）。全量实测数字以
+[testing.md](testing.md) 最新一轮为准）。本轮补一处**点名机制 vs 零断言**的漂移：`protocol-status.md` 与 FR-COL-01
+都承诺 Modbus TCP「事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果）」，代码也真有这道检查
+（`TcpFraming.RoundTripAsync` 里 `if (gotTx != tx) throw ProtocolError`），但此前**没有任何用例让事务号
+不匹配过**——分片用例 `fragmented_response_is_reassembled` 反而主动回显事务号，从没踩到这条分支。用原始
+`TcpListener` 回一个**值完全合法、只有事务号不对**的响应（探活读保持寄存器 0、数量 1，回单寄存器值 10
+本可完美解码成 Good）钉住它：`ProbeAsync` 必须抛 `DriverException` 且 `Kind=Protocol`、消息点名
+`transaction mismatch`。这正是「只看值不看事务号」的实现在线上最危险的后果——一次超时后的迟到响应被
+下一次读吞掉、值看起来对其实张冠李戴。非空验证把 `if (gotTx != tx)` 改成 `if (false && gotTx != tx)`
+重建后该响应被当成 10 读成功、用例 FAIL `must not be accepted`，恢复后 215 ms PASS。
+
+上一轮（477 条、不新增用例，只核对文档计数与源码注册数）是计数漂移收口：历轮新增用例时改了分组表却漏改正文里的散计数，读者会因此
 低估或误判覆盖——实测核对出六处：①分组表把 `mqtt/*` 写成 36（源码注册 37，`--filter mqtt/` 实跑 37 条全绿）；②正文说
 「南向驱动的 12 条用例同样跑在这个 broker 上」（实际跑 broker 的是 9 条 `driver_*`，另有 5 条主题匹配/载荷解析/配置解析是
 纯函数）；③命令通道「另有 8 条端到端用例」（实际 10 条，`command_dedup_ignores_clock_jump` 与
 `command_destructive_drop_is_forbidden` 漏在表外）；④`--opcua` 段仍写「18 条全绿、3 条端到端」——上一轮加了
 `opcua/client_splits_reads_by_server_operation_limit`，实为 19 条、4 条端到端；⑤「默认跳过的三条都是 OPC UA 验收……南向客户端 2 条」——新增后实为 4 条（北向 1、南向 3）；⑥FR-SDK-04 写「三组的完整清单（16 / 31 / 28 条）」，而 `testing.md` 现在实为 loopback 17 / s7 33 / bacnet 30。六处都按实测改：`--filter mqtt/` 37 passed；
 `--opcua --filter opcua/` 19 passed（端到端 7.1/3.1/2.4/8.0 s，纯函数 ≤66 ms）；分组计数用源码注册表逐组核对（`golden`
-动态注册 24 条并入总基线，453 + 24 = 477）。
+动态注册 24 条并入总基线，453 + 24 = 477；本轮 +1 → 478）。
 
 上一轮（477 条、不新增用例、加固 FR-COL-08 的 API 侧）已把三个纯函数 metadata 用例补齐到各断言 8 项；那一轮补 API 侧：
 `contract/drivers_expose_capability_states` 此前对 modbus-tcp/virtual/mqtt 也只断言了部分能力——mqtt 只钉
@@ -606,7 +616,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 
 | 编号 | 需求 | 状态 | 证据 / 说明 |
 |---|---|---|---|
-| FR-COL-01 | Modbus TCP 主站，FC1/2/3/4/5/6/15/16/20/21 | 已实现 | `golden/read_coils_10`、`golden/write_multiple_regs_float32`、`golden/file_record_read_2_regs`、`golden/file_record_write_2_regs`、`golden/rtu_file_record_read_2_regs`、`golden/ascii_file_record_read_2_regs`；全链路集成由 `loopback/probe_succeeds`、`loopback/read_returns_values_in_order`、`loopback/read_maps_exception_to_quality`、`loopback/write_then_read_back`、`loopback/planner_windows_round_trip`、`loopback/fragmented_response_is_reassembled`、`loopback/cancellation_returns_promptly` 覆盖；编解码覆盖 0x01–0x06/0x0F/0x10/0x14/0x15；写响应回显（地址/值/数量/整段）逐字节比对，不一致报协议错：`codec/write_echo_must_match_request`。文件记录（FC20 读/FC21 写）由 `codec/file_record_read_frame_shape`、`codec/file_record_write_frame_shape`、`codec/file_record_decode_rejects_bad_frames`、`loopback/file_record_read_and_write_round_trip`、`loopback/missing_file_record_maps_to_address_error`、`loopback/file_offset_is_rejected`、`serial/rtu_file_record_round_trip` 覆盖 |
+| FR-COL-01 | Modbus TCP 主站，FC1/2/3/4/5/6/15/16/20/21 | 已实现 | `golden/read_coils_10`、`golden/write_multiple_regs_float32`、`golden/file_record_read_2_regs`、`golden/file_record_write_2_regs`、`golden/rtu_file_record_read_2_regs`、`golden/ascii_file_record_read_2_regs`；全链路集成由 `loopback/probe_succeeds`、`loopback/read_returns_values_in_order`、`loopback/read_maps_exception_to_quality`、`loopback/write_then_read_back`、`loopback/planner_windows_round_trip`、`loopback/fragmented_response_is_reassembled`、`loopback/cancellation_returns_promptly`、`loopback/wrong_transaction_is_rejected`（TCP 事务号校验：`protocol-status.md` 承诺「事务号不匹配直接丢弃，防止把上一次超时的迟到响应当成新结果」，但分片用例只主动回显事务号、从不让事务号不匹配——这条用值完全合法、只有事务号不对的响应证明驱动拒绝它而不是读成功；非空验证把 `TcpFraming.RoundTripAsync` 的 `if (gotTx != tx)` 关掉 → 迟到响应被当成新结果读成功、用例 FAIL，恢复后 PASS）覆盖；编解码覆盖 0x01–0x06/0x0F/0x10/0x14/0x15；写响应回显（地址/值/数量/整段）逐字节比对，不一致报协议错：`codec/write_echo_must_match_request`。文件记录（FC20 读/FC21 写）由 `codec/file_record_read_frame_shape`、`codec/file_record_write_frame_shape`、`codec/file_record_decode_rejects_bad_frames`、`loopback/file_record_read_and_write_round_trip`、`loopback/missing_file_record_maps_to_address_error`、`loopback/file_offset_is_rejected`、`serial/rtu_file_record_round_trip` 覆盖 |
 | FR-COL-02 | Modbus RTU/ASCII 主站，含串口参数与帧间延时 | 已实现 | `serial/rtu_golden_frame_over_pty`、`serial/ascii_golden_frame_over_pty`、`serial/half_duplex_does_not_cross_responses`；波特率 300–921600 可配，半双工由通道闸门 + 发送前清空输入缓冲保证。帧间静默按 3.5 字符时间（>19200 bps 固定 1.75 ms），计时挂在物理串口上，多从站共享：`serial/rtu_waits_between_frames`（300 bps 下量到真实间隔 ≥100 ms）；取值规则本身由纯函数用例 `serial/frame_gap_scales_then_floors_at_19200` 钉住（300 bps ≈128.3 ms、19200 bps 仍按波特率缩放、38400/921600 bps 固定 1.75 ms） |
 | FR-COL-03 | Modbus TCP 从站 | 已实现 | 内置从站被真实主站经 TCP 回环驱动（不是 mock 传输，真的绑端口收发 MBAP 帧）：探活 `loopback/probe_succeeds`、按序取值 `loopback/read_returns_values_in_order`、异常码折成质量 `loopback/read_maps_exception_to_quality`、写后回读 `loopback/write_then_read_back`、写不存在的寄存器被拒 `loopback/write_to_missing_register_is_rejected`、从站静默超时 `loopback/silent_slave_times_out`、FC20/21 文件记录往返与记录缺失/偏移非法 `loopback/file_record_read_and_write_round_trip`、`loopback/missing_file_record_maps_to_address_error`、`loopback/file_offset_is_rejected` |
 | FR-COL-04 | S7comm 主站 | 已实现 | `Uic.Codec.S7`（TPKT/COTP/S7 PDU 纯函数）+ `Uic.Driver.S7`（会话与驱动）+ `Uic.Sim.S7`（进程内从站）。DB/IB/QB/MB 区、位地址、PDU 自动协商（240/480/960 以 PLC 回应为准）与按 PDU 自动切片；`address.offset` 是字节偏移。证据：`s7/connect_request_frame`、`s7/setup_response_takes_plc_pdu`、`s7/read_response_length_is_in_bits`（0x03–0x07 按位、0x09 按字节）、`s7/address_parses_areas`、`s7/address_rejects_bad_input`（17 条黄金帧与地址解析；偏移超过 3 字节位偏移字段直接报 `address_error`，不静默截断；请求项数字段只有一字节，256 项当场报 `protocol` 而不是截断成 0，见 `s7/item_count_fits_in_one_byte`）、`s7/probe_establishes_full_session`、`s7/read_mixed_areas_and_types`、`s7/write_bit_toggles_only_that_bit`、`s7/read_beyond_block_is_address_error`、`s7/negotiated_pdu_limits_the_window`、`s7/silent_plc_times_out`、`s7/reconnect_after_peer_closes`（14 条主站↔从站回环）。明确不支持并明确报错：符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 |

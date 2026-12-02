@@ -39,6 +39,7 @@ internal static class LoopbackTests
         tests.Add(new TestCase("loopback/connection_refused_is_a_comm_error", ConnectionRefusedIsACommError));
         tests.Add(new TestCase("loopback/empty_batch_is_a_no_op", EmptyBatchIsANoOp));
         tests.Add(new TestCase("loopback/fragmented_response_is_reassembled", FragmentedResponseIsReassembled));
+        tests.Add(new TestCase("loopback/wrong_transaction_is_rejected", WrongTransactionIsRejected));
         tests.Add(new TestCase("loopback/file_record_read_and_write_round_trip", FileRecordRoundTrip));
         tests.Add(new TestCase("loopback/missing_file_record_maps_to_address_error", MissingFileRecordMapsToAddressError));
         tests.Add(new TestCase("loopback/file_offset_is_rejected", FileOffsetIsRejected));
@@ -613,6 +614,82 @@ internal static class LoopbackTests
                 t.Equal(Quality.Good, samples[0].Quality, "quality is good despite the split");
                 t.Equal(10d, samples[0].Value!.AsNumber(), "p1");
                 t.Equal(11d, samples[1].Value!.AsNumber(), "p2");
+            }
+            finally
+            {
+                listener.Stop();
+                await Task.WhenAny(server, Task.Delay(100));
+            }
+        });
+    }
+
+    /// <summary>
+    /// TCP 事务号校验：响应的事务号与请求不一致，必须报协议错，而不是把「链路上别人的
+    /// 响应」或「上一次超时的迟到响应」当成这次读的结果。`protocol-status.md` 明确承诺
+    /// 这条（「事务号不匹配直接丢弃」），但此前只有分片用例路过——它主动回显事务号，
+    /// 从没让事务号不匹配过。
+    ///
+    /// 用一个「值完全合法、只有事务号不对」的响应来证明：只看值不看事务号的实现会
+    /// 把它当成 10/11 读成功，而真实现必须拒绝。这就是不校验事务号在线上最危险的后果
+    /// ——一次超时后的迟到响应被下一次读吞掉，值看起来「对」，其实张冠李戴。
+    /// </summary>
+    private static Task WrongTransactionIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+
+            var server = Task.Run(async () =>
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    await using var stream = client.GetStream();
+
+                    var mbap = new byte[7];
+                    await stream.ReadExactlyAsync(mbap);
+                    var length = BinaryPrimitives.ReadUInt16BigEndian(mbap.AsSpan(4, 2));
+                    var pdu = new byte[length - 1];
+                    await stream.ReadExactlyAsync(pdu);
+
+                    var requestTx = BinaryPrimitives.ReadUInt16BigEndian(mbap);
+
+                    // 探活读的是保持寄存器 0、数量 1；这条响应（FC03、字节数 2、
+                    // 一个寄存器值 10）对那次请求本可以完美解码成 Good。只把事务号换成
+                    // 「不是这次请求」的号——于是不校验事务号的实现会把它当成 10 读成功，
+                    // 而真实现必须拒绝。这就是不校验事务号在线上最危险的后果：一次超时后的
+                    // 迟到响应被下一次读吞掉，值看起来「对」，其实张冠李戴。
+                    var response = Convert.FromHexString("000100000005000302000A");
+                    BinaryPrimitives.WriteUInt16BigEndian(response, (ushort)(requestTx + 1));
+
+                    await stream.WriteAsync(response);
+                    await stream.FlushAsync();
+                    await Task.Delay(100);
+                }
+                catch
+                {
+                    // 测试结束时会打断。
+                }
+            });
+
+            try
+            {
+                var (channel, device) = Setup(((IPEndPoint)listener.LocalEndpoint).Port);
+                await using var conn = Open(channel, device);
+
+                try
+                {
+                    await conn.ProbeAsync(t.Ct);
+                    t.Fail("a response with the wrong transaction id must not be accepted");
+                }
+                catch (DriverException ex)
+                {
+                    t.Equal(ErrorKind.Protocol, ex.Kind,
+                        "a mismatched transaction id is a protocol error, not a value");
+                    t.Contains(ex.Message, "transaction mismatch",
+                        "the reason names the transaction check");
+                }
             }
             finally
             {
