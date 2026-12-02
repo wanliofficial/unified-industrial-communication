@@ -96,6 +96,24 @@ type Config struct {
 	// acceptLoop 每条连接起一个协程解析不可信字节；没有上限时任何人都能开
 	// 大量 TCP 连接耗尽 goroutine/内存（远程 DoS）。超限连接立刻关闭而非排队。
 	MaxClients int
+
+	// HandshakeTimeout 是「连接建立到会话激活」这一段的读取上限，<=0 用默认
+	// 30s。真实客户端连上后立刻发 HEL、建安全通道、创建并激活会话，全程毫秒
+	// 级；给这一段设超时是为了回收「连上不发/发一半就停」的慢速耗尽连接——否则
+	// 这种连接会长期白占 MaxClients 名额，把连接上限变成「128 条死连接挡住所有
+	// 真客户端」。**激活后不设读取超时**：订阅 Publish 长轮询的合法静默期由
+	// 客户端 keepalive 决定、可能很长，不能被误关。
+	HandshakeTimeout time.Duration
+}
+
+// defaultHandshakeTimeout 见 Config.HandshakeTimeout。
+const defaultHandshakeTimeout = 30 * time.Second
+
+func (s *Server) handshakeTimeout() time.Duration {
+	if s.cfg.HandshakeTimeout > 0 {
+		return s.cfg.HandshakeTimeout
+	}
+	return defaultHandshakeTimeout
 }
 
 // Server 是 OPC UA 服务端。
@@ -400,7 +418,16 @@ func (s *Server) handleConn(conn net.Conn) {
 		}
 	}()
 	buf := make([]byte, 8)
+	hs := s.handshakeTimeout()
 	for {
+		// 会话激活前：读取带超时，回收「只连不发 / 发一半就停」的慢速耗尽连接，
+		// 否则它们会白占 MaxClients 名额。激活后清掉超时（time.Time{}），让订阅
+		// Publish 长轮询的合法静默期不被误关。
+		if !sess.activated {
+			_ = conn.SetReadDeadline(time.Now().Add(hs))
+		} else {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
 		if _, err := readFull(conn, buf); err != nil {
 			return
 		}

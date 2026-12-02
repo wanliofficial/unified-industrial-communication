@@ -347,6 +347,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `StateClosed`/`StateHijacked` 归还名额后可复用）、`TestHTTPConnLimiterMaxOne`（max=1
   时第二条即被拒）；6 个变异体（不拒绝、不记日志、关闭/劫持不归还名额、默认值改 512、
   上界改 99999、去掉配置期校验）均先编译通过再变红、还原复绿。
+- **北向 OPC UA 服务端补「激活前读取超时」，防慢速连接白占 MaxClients 名额**：上一项
+  给 OPC UA 服务端加了 `MaxClients` 数量上限，但一条连上后就再也不发（或发一半就停）的
+  连接会一直占着一个名额——攻击者开满 `MaxClients` 条「连上不发」的连接就能让所有真
+  客户端都连不进来，把数量上限变成「128 条死连接挡住所有人」。真实 OPC UA 客户端连上
+  后立刻 HEL→建安全通道→建会话→激活，全程毫秒级；因此 `opcuaserver.handleConn` 在
+  **会话激活前**给每次读取加超时（`Config.HandshakeTimeout`，默认 30s），**激活后清掉**
+  （`SetReadDeadline(time.Time{})`）——订阅 Publish 长轮询的合法静默期由客户端 keepalive
+  决定、可能很长，绝不能被误关。测试：`TestHandshakeTimeoutReapsIdleConnection`（连上不发
+  被回收）、`TestHandshakeTimeoutReapsStalledAfterChannel`（建好通道但停在激活前也被回收）、
+  `TestHandshakeTimeoutClearedAfterActivate`（激活后静默超过超时仍能正常请求）、
+  `TestHandshakeTimeoutDefault`（默认 30s）；4 个变异体（去掉超时、激活后不清超时、
+  `!activated` 条件取反、默认值改 1s）均先编译通过再变红、还原复绿。**仍如实的边界**：
+  已激活但长期空闲的连接不设超时（合法场景），其数量由 `MaxClients` 兜住；彻底按空闲
+  回收需要把「客户端可任意指定的 keepalive 周期」也纳入服务端修订，取舍后不做。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
