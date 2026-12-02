@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **报警引擎求值的 panic 收敛**：`evaluateLocked` 的输入是设备采样（不可信字节解码而来）与用户
+  配置的判据/窗口表达式。任何未预见的 panic 此前会沿 `OnSample` 冒到采集协程、或沿 `Sweep` 冒到
+  引擎定时协程，最终从后台协程冒到进程顶层、带走整个网关——一条坏样本或一条配错的窗口规则就能
+  做到。现在把 panic 关在**这一条规则**内：记 `alarm_evaluate_panic` 日志（含完整栈，不吞证据），
+  其余规则与后续采样照常求值，不像「整循环 recover 后退出」那样让报警静默停更。panic 展开时先经
+  这里的 recover、再回到调用方的 `defer e.mu.Unlock()` 解锁，故 recover 里不再取锁（不会自锁）。
+  测试 `TestEvaluatePanicIsContained`（必 panic 的窗口解析器，Sweep 与 OnSample 两条路径都断言：
+  不冒到调用方、排在 panic 规则后面的规则仍照常报警、日志含规则 ID 与栈）；4 个变异体（去掉
+  recover、中和 recover、不记日志、Sweep/OnSample 绕过 wrapper 直接调内层）均先编译通过再变红、
+  还原复绿。
 - **OPC UA 南向订阅发布循环的 panic 收敛**：opcua 驱动的订阅 `run` 跑在后台协程里，处理服务端
   （不可信）发来的通知。任何未预见的 panic 此前会从发布协程冒到进程顶层、带走整个网关。新增
   `publishSafe` 包一层 `recover`，把 panic 收敛成一条错误交回 `run` 的既有逻辑：`markDown` + 退避

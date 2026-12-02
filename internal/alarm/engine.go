@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -865,7 +866,28 @@ func (e *Engine) OnSample(s model.Sample) {
 	}
 }
 
+// evaluateLocked 调一次规则求值，并把求值里的 panic 关在**这一条规则**内。
+//
+// 求值的输入是设备采样（不可信字节解码而来）与用户配置的判据/窗口表达式。
+// 任何未预见的 panic 此前会沿着 OnSample 冒到采集协程、或沿着 Sweep 冒到
+// 引擎的定时协程，最终从后台协程冒到进程顶层、带走整个网关——一条坏样本
+// 或一条配错的窗口规则就能做到。这里收敛成「这条规则本轮不更新」：记日志
+// 与完整栈（不吞证据），其余规则与后续采样照常求值。不像「整循环 recover
+// 后退出」那样让报警静默停更。
+//
+// 调用方已持有 e.mu 并 defer 解锁，panic 展开时先经这里 recover、再回到
+// 调用方的 defer 解锁，因此 recover 里不能再取 e.mu。
 func (e *Engine) evaluateLocked(c *compiled, now time.Time) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			e.log.Error("alarm_evaluate_panic",
+				"rule", c.rule.ID, "panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	e.evaluateRuleLocked(c, now)
+}
+
+func (e *Engine) evaluateRuleLocked(c *compiled, now time.Time) {
 	st, ok := e.states[c.rule.ID]
 	if !ok {
 		return
