@@ -310,6 +310,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **看门狗循环的 panic 收敛**：`watchdog` 跑在裸后台协程里，每秒推进设备 stale
+  降级、灰度健康判定、调度器活性、系统时钟采样四个子系统。任何一处 panic 都会从
+  这个裸协程冒到进程顶层、带走整个网关——而看门狗恰恰是「进程还活着但采集卡死」的
+  最后一道观测，它自己反而不该成为新的崩溃源。新增 `safeWatchdogStep(op, fn)`，把
+  四步各自包一层 `recover`：panic 关在**这一步**内，记 `watchdog_panic` 日志（含 op
+  与完整栈，不吞证据）、计 `uic_watchdog_panics_total{op}`，下一步与下一次 tick 照常
+  推进（不让 watchdog 带着 panic 静默停摆，否则 stale 降级/卡死检测/时钟跳变全失效）。
+  `Start` 里的时钟播种也走同一收敛（`clock_seed`）：播种只是让 health 不空窗的优化，
+  失败不该让启动失败。测试 `TestWatchdogContainsClockPanic` 用 `Options.ClockSource`
+  注入「前两次采样必 panic、之后正常」的时钟源，覆盖 seed 与 tick 两处接线，断言
+  panic 未冒到进程、两个 op 各计数 +1、日志含栈，且循环仍活着（后续 tick 继续调用
+  时钟源）；6 个变异体（去掉 recover、`recover()` 换 `any(nil)`、不计数、不记日志、
+  两处接线各改回裸调用）均先编译通过再变红、还原复绿。
 - **审计外发循环的 panic 收敛**：`auditForwardLoop` 是裸后台协程，`flushForward` →
   `Forwarder.Flush` 会做 HMAC 签名、HTTP 外发，并通过 `ForwardOptions.Observe` 回调写
   指标。任何一处未预见的 panic 都会从这个裸协程冒到进程顶层、带走整个网关——而审计

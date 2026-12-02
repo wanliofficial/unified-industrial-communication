@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -668,7 +669,11 @@ func (r *Runtime) Start(ctx context.Context) {
 	// unknown——watchdog 的 1s tick 也要等一秒才第一次跑。这跟 scheduler 活性
 	// 看门狗「先种一次 LastTick 再开看门狗」是同一个道理：活性信号不能有空窗，
 	// 否则启动瞬间的 health 全是 unknown，接进告警系统会先产生一波假阳性。
-	r.sampleClock()
+	//
+	// 播种只是「让 health 不空窗」的优化，失败不该让启动失败：用 safeWatchdogStep
+	// 包住，异常时钟源只会记一次 watchdog_panic，Service 照常起来（后续 tick 会
+	// 再试）。
+	r.safeWatchdogStep("clock_seed", r.sampleClock)
 	r.ready.Store(true)
 	r.log.Info("runtime_started",
 		"config", r.cfg.Path(), "version", r.cfg.Version(),
@@ -785,6 +790,28 @@ func (r *Runtime) now() time.Time { return time.Now() }
 // 看门狗
 // ---------------------------------------------------------------------------
 
+// safeWatchdogStep 把看门狗里的一步包住，panic 收敛在当前这一步。
+//
+// watchdog 跑在裸后台协程里，每秒推进四个子系统：设备 stale 降级、灰度健康
+// 判定、调度器活性、系统时钟采样。它们都直接读配置与缓存状态、写指标或日志；
+// 任何一处对异常配置/状态的假设被打破，panic 都会从这个裸协程冒到进程顶层、
+// 带走整个网关。看门狗恰恰是「进程还活着但采集卡死」的最后一道观测，它自己
+// 反而不该成为新的崩溃源。这里把 panic 关在**这一步**内：记日志（含 op 与完整
+// 栈，不吞证据）与计数后继续下一轮（下一步与下一次 tick 照常），而不是让
+// watchdog 带着 panic 静默停摆——那会让 stale 降级、卡死检测、时钟跳变全部失效。
+func (r *Runtime) safeWatchdogStep(op string, fn func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_watchdog_panics_total", obs.Labels{"op": op})
+			}
+			r.log.Error("watchdog_panic", "op", op,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 func (r *Runtime) watchdog(ctx context.Context) {
 	defer r.wg.Done()
 	t := time.NewTicker(time.Second)
@@ -794,13 +821,13 @@ func (r *Runtime) watchdog(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			r.markStale(now)
+			r.safeWatchdogStep("stale", func() { r.markStale(now) })
 			// 灰度观察窗口结束后的健康判定：没人来推进时也要能自动回滚。
-			r.checkStagedHealth(ctx, now)
+			r.safeWatchdogStep("staged_health", func() { r.checkStagedHealth(ctx, now) })
 			// 采集中枢活性：检测「进程活着但调度器 tick 停摆」。
-			r.checkSchedulerLiveness(now)
+			r.safeWatchdogStep("scheduler_liveness", func() { r.checkSchedulerLiveness(now) })
 			// 系统时钟跳变：墙钟相对单调钟的一次性步进（见 internal/clockmon）。
-			r.sampleClock()
+			r.safeWatchdogStep("clock", r.sampleClock)
 		}
 	}
 }
