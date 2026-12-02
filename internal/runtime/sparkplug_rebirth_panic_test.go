@@ -11,6 +11,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
@@ -61,5 +62,33 @@ func TestHandleCommandRebirthPanicIsContained(t *testing.T) {
 	}
 	if s.closed {
 		t.Fatal("sink must not be marked closed by a contained rebirth panic")
+	}
+}
+
+// resync 由 MQTT 客户端的 OnConnect 协程调用（每次重连）。它编码 NBIRTH/
+// DBIRTH 并写 Broker；这个裸协程里的 panic 若冒到顶层会带走整个网关，且正好
+// 发生在「刚连上」的时刻，会让重连变成崩溃循环。用 client 为 nil 的 sink
+// 制造确定性 panic，断言被关住、计数与日志都在。
+func TestResyncPanicIsContained(t *testing.T) {
+	var logs bytes.Buffer
+	m := obs.New()
+	s := &sparkplugSink{
+		met:     m,
+		devices: map[string]*sparkplugDevice{},
+		log:     slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})),
+	}
+
+	// client 为 nil：ensureSession -> client.Connect 确定性 panic。
+	s.resync(context.Background())
+
+	if v := m.Value("uic_mqtt_publish_total", obs.Labels{"result": "resync_panic"}); v != 1 {
+		t.Fatalf("resync panic counter = %v, want 1", v)
+	}
+	got := logs.String()
+	if !strings.Contains(got, "sparkplug_resync_panic") || !strings.Contains(got, "stack=") {
+		t.Fatalf("panic log missing evidence: %q", got)
+	}
+	if s.closed {
+		t.Fatal("sink must not be marked closed by a contained resync panic")
 	}
 }

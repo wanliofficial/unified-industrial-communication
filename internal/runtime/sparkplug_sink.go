@@ -264,7 +264,20 @@ func (s *sparkplugSink) ensureSession(ctx context.Context) error {
 //
 // 它与 ensureSession 共用同一把锁与同一个代数判定：Broker 先完成连接、
 // 采集线程紧接着发数据时，两者只会有一个真正执行 BIRTH。
+//
+// resync 由 MQTT 客户端的 OnConnect 协程调用（每次 CONNECT/CONNACK 成功，
+// 含重连）。它编码 NBIRTH/DBIRTH 并写 Broker，任何一处未预见的 panic 都会
+// 从这个裸协程冒到进程顶层、带走整个网关——而它恰恰发生在「刚连上」的
+// 关键时刻，会让重连变成崩溃循环。这里把 panic 收敛成「这次补出生失败」：
+// 记 sparkplug_resync_panic（含完整栈）、计 resync_panic，下次重连仍会再试。
 func (s *sparkplugSink) resync(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.logger().Error("sparkplug_resync_panic",
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			s.count("resync_panic")
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	s.pubMu.Lock()

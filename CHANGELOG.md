@@ -301,6 +301,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **Sparkplug 重连补出生的 panic 收敛**：`resync` 由 MQTT 客户端的 `OnConnect` 裸协程
+  调用（每次 `CONNECT/CONNACK` 成功，含重连），负责编码 NBIRTH/DBIRTH 并写 Broker。
+  它正好发生在「刚连上」的时刻，任何一处未预见的 panic 都会从这个裸协程冒到进程
+  顶层、带走整个网关，并把重连变成崩溃循环。现在 `resync` 函数自身包一层 `recover`，
+  把 panic 收敛成「这次补出生失败」：记 `sparkplug_resync_panic` 日志（含完整栈，不
+  吞证据）、计 `uic_mqtt_publish_total{result="resync_panic"}`，下次重连仍会再试。
+  测试 `TestResyncPanicIsContained` 用 `client=nil` 制造确定性 panic，断言被关住、
+  计数 +1、日志含栈、sink 未被误标 closed；4 个变异体（去掉 recover、`recover()`
+  换 `any(nil)`、不计数、不记日志）均先编译通过再变红、还原复绿。
 - **报警事件循环的 panic 收敛**：`alarmEventLoop` 跑在裸后台协程里，输入是报警引擎
   根据设备采样（不可信字节解码而来）求值出的状态迁移，输出是日志、指标与北向发布。
   任何一处 panic 都会从这个裸协程冒到进程顶层、带走整个网关；即使协程带着 panic
