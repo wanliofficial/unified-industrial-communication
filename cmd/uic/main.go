@@ -417,6 +417,37 @@ func newHTTPConnLimiter(max int, log *slog.Logger) func(net.Conn, http.ConnState
 	}
 }
 
+// 管理 HTTP 服务端的超时与上限。集中成常量，既便于测试断言，也避免装配处
+// 与文档漂移。
+const (
+	httpReadHeaderTimeout = 10 * time.Second
+	// httpReadTimeout 覆盖「从连接开始读到请求体读完」的整段——ReadHeaderTimeout
+	// 只管头，IdleTimeout 只管两次请求之间的空闲。没有它，一个 POST 发完头、
+	// 声明 Content-Length 后慢速滴灌正文，就能让处理协程无限期阻塞在读 body 上
+	// （IdleTimeout 在「请求进行中」不生效），占住连接槽直到慢速耗尽全部名额。
+	httpReadTimeout    = 120 * time.Second
+	httpIdleTimeout    = 120 * time.Second
+	httpMaxHeaderBytes = 1 << 20
+)
+
+// newManagementServer 构造管理 HTTP 服务端（不含 TLS/ConnState 装配，那两项由
+// 调用方按启动分支补齐）。
+//
+// 刻意不设 WriteTimeout：SSE（/api/v1/stream、/api/v1/alarms/stream）是长连接，
+// 服务端要能持续写数小时。ReadTimeout 不影响它——SSE 只在建立时读一次请求，
+// 之后只写不读，过期的读截止时间不会切断写。抽出函数便于测试：慢速 drip 正文
+// 会被 ReadTimeout 切断，而超过 ReadTimeout 的长时间写（模拟 SSE）必须照常完成。
+func newManagementServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		IdleTimeout:       httpIdleTimeout,
+		MaxHeaderBytes:    httpMaxHeaderBytes,
+	}
+}
+
 // runCmd 启动完整服务。
 func runCmd(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -481,14 +512,7 @@ func runCmd(args []string) {
 	log := rt.Logger()
 
 	cfg := rt.ConfigManager().Current()
-	srv := &http.Server{
-		Addr:              rt.ListenAddr(),
-		Handler:           rt.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
-		// 不设置 WriteTimeout：SSE 是长连接。
-	}
+	srv := newManagementServer(rt.ListenAddr(), rt.Handler())
 
 	// TLS 配置显式钉死 MinVersion=TLS1.2（防 GODEBUG=tls10server=1 降级）。
 	// certFile/keyFile 分支由 ServeTLS 在启动时装载证书，auto 分支在下面

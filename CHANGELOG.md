@@ -431,6 +431,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   × 6 个 id 折叠到 6 个标签）、`TestRecordsUnknownPathsCollapsed`（经 `ServeHTTP` 请求 5
   条随机路径，指标全部记为同一哨兵）；3 个变异体（恢复 raw 回退、去掉 diagnostics 归一化、
   不登记固定路由）均先编译通过再变红、还原复绿。
+- **管理 HTTP 服务端补 `ReadTimeout`，堵住「慢速请求体」占满连接槽**：此前只设了
+  `ReadHeaderTimeout`（只管请求头）与 `IdleTimeout`（只管两次请求之间的空闲），**没有**
+  `ReadTimeout`。于是客户端发完头、声明 `Content-Length` 后慢速滴灌正文，处理协程就会
+  阻塞在读 body 上且不受 `IdleTimeout` 约束（该超时在「请求进行中」不生效），一条连接可
+  无限期占住一个槽位，`maxConnections` 条即可把管理端口拖成慢速耗尽（slowloris 变体）。
+  现装配 `ReadTimeout`（默认 120s，覆盖「从连接开始读到请求体读完」的整段），并把它连同
+  `ReadHeaderTimeout`/`IdleTimeout`/`MaxHeaderBytes` 收进 `newManagementServer` 便于测试。
+  刻意仍**不设** `WriteTimeout`：SSE 是长连接；`ReadTimeout` 不影响 SSE（建立时读一次请求，
+  之后只写不读，过期的读截止不切断写）。测试 `TestManagementServerConfig`（ReadTimeout
+  为正、WriteTimeout 为 0）、`TestManagementServerReadTimeoutCutsSlowBody`（发头+1 字节
+  后挂起，处理协程在 200ms 内被唤醒，证明不会泄漏）、
+  `TestManagementServerLongWriteSurvivesReadTimeout`（超过 ReadTimeout 的两段式写全部
+  送达，证明 SSE 不被误伤）；3 个变异体（去掉 ReadTimeout、常量改 0、误加 WriteTimeout）
+  均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
