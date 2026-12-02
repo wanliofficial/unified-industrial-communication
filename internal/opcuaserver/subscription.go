@@ -7,6 +7,16 @@ import (
 	ua "uic/internal/codec/opcua"
 )
 
+// 每个会话/订阅的数量上限，防止单个已激活客户端无界增长服务端内存。
+//
+// 真实 OPC UA 服务端都会修订并限制订阅与监视项数量；不设限时，一个客户端反复
+// CreateSubscription / CreateMonitoredItems 就能把 s.subs 与各 sub.items 撑爆
+// （远程内存 DoS）。上限取足够满足常规 SCADA 场景、又不至于失控的值。
+const (
+	maxSubscriptionsPerSession       = 64
+	maxMonitoredItemsPerSubscription = 1024
+)
+
 // 订阅：Publish 是长轮询，服务端要「有通知就回，没通知就等到发布周期」。
 //
 // 这里刻意保持了一个真实服务端该有的三个行为，因为它们正是客户端最容易
@@ -158,6 +168,18 @@ func (s *Server) pickSubscription(sessionID uint32) *subscription {
 	return nil
 }
 
+func (s *Server) countSubscriptions(sessionID uint32) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, sub := range s.subs {
+		if sub.sessionID == sessionID {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Server) dropSessionSubscriptions(sessionID uint32) {
 	s.mu.Lock()
 	var dropped []*subscription
@@ -184,6 +206,10 @@ func (s *Server) handleCreateSubscription(sess *session, body []byte) (uint32, [
 	}
 	if id, f := s.checkSession(sess, req.Header.AuthenticationToken, req.Header.RequestHandle); f != nil {
 		return id, f
+	}
+	if s.countSubscriptions(sess.sessionID) >= maxSubscriptionsPerSession {
+		return ua.SvcServiceFaultResponse, s.fault(nil, req.Header.RequestHandle,
+			ua.StatusBadTooManySubscriptions, "subscription limit per session exceeded")
 	}
 
 	interval := time.Duration(req.RequestedPublishingInterval) * time.Millisecond
@@ -279,6 +305,13 @@ func (s *Server) handleCreateMonitoredItems(sess *session, body []byte) (uint32,
 		}
 
 		sub.mu.Lock()
+		if len(sub.items) >= maxMonitoredItemsPerSubscription {
+			// 达到本订阅的监视项上限：逐项返回 BadTooManyMonitoredItems，而不是
+			// 让整条请求失败——前面已建成的项仍然有效（OPC UA 的 per-item 语义）。
+			sub.mu.Unlock()
+			results[i] = ua.MonitoredItemCreateResult{StatusCode: ua.StatusBadTooManyMonitoredItems}
+			continue
+		}
 		sub.nextItem++
 		mi := &monitoredItem{
 			id:           sub.nextItem,

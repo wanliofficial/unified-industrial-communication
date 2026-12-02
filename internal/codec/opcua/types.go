@@ -36,32 +36,34 @@ const (
 
 // 常用状态码。完整表在规范 Part 4；这里只收录会影响错误分类的那些。
 const (
-	StatusGood                  StatusCode = 0x00000000
-	StatusGoodClamped           StatusCode = 0x00300000
-	StatusUncertain             StatusCode = 0x40000000
-	StatusBadUnexpectedError    StatusCode = 0x80010000
-	StatusBadInternalError      StatusCode = 0x80020000
-	StatusBadCommunicationError StatusCode = 0x80050000
-	StatusBadTimeout            StatusCode = 0x800A0000
-	StatusBadServiceUnsupported StatusCode = 0x800B0000
-	StatusBadSecurityChecks     StatusCode = 0x80130000
-	StatusBadUserAccessDenied   StatusCode = 0x801F0000
-	StatusBadSecureChannelID    StatusCode = 0x80220000
-	StatusBadSessionIDInvalid   StatusCode = 0x80250000
-	StatusBadSessionClosed      StatusCode = 0x80260000
-	StatusBadNothingToDo        StatusCode = 0x800F0000
-	StatusBadTooManyOperations  StatusCode = 0x80100000
-	StatusBadNoCommunication    StatusCode = 0x80310000
-	StatusBadWaitingForData     StatusCode = 0x80320000
-	StatusBadNodeIDInvalid      StatusCode = 0x80330000
-	StatusBadNodeIDUnknown      StatusCode = 0x80340000
-	StatusBadAttributeInvalid   StatusCode = 0x80350000
-	StatusBadNotReadable        StatusCode = 0x803A0000
-	StatusBadNotWritable        StatusCode = 0x803B0000
-	StatusBadOutOfRange         StatusCode = 0x803C0000
-	StatusBadTypeMismatch       StatusCode = 0x80740000
-	StatusBadNotConnected       StatusCode = 0x808A0000
-	StatusBadNoData             StatusCode = 0x809B0000
+	StatusGood                     StatusCode = 0x00000000
+	StatusGoodClamped              StatusCode = 0x00300000
+	StatusUncertain                StatusCode = 0x40000000
+	StatusBadUnexpectedError       StatusCode = 0x80010000
+	StatusBadInternalError         StatusCode = 0x80020000
+	StatusBadCommunicationError    StatusCode = 0x80050000
+	StatusBadTimeout               StatusCode = 0x800A0000
+	StatusBadServiceUnsupported    StatusCode = 0x800B0000
+	StatusBadSecurityChecks        StatusCode = 0x80130000
+	StatusBadUserAccessDenied      StatusCode = 0x801F0000
+	StatusBadSecureChannelID       StatusCode = 0x80220000
+	StatusBadSessionIDInvalid      StatusCode = 0x80250000
+	StatusBadSessionClosed         StatusCode = 0x80260000
+	StatusBadNothingToDo           StatusCode = 0x800F0000
+	StatusBadTooManyOperations     StatusCode = 0x80100000
+	StatusBadNoCommunication       StatusCode = 0x80310000
+	StatusBadWaitingForData        StatusCode = 0x80320000
+	StatusBadNodeIDInvalid         StatusCode = 0x80330000
+	StatusBadNodeIDUnknown         StatusCode = 0x80340000
+	StatusBadAttributeInvalid      StatusCode = 0x80350000
+	StatusBadNotReadable           StatusCode = 0x803A0000
+	StatusBadNotWritable           StatusCode = 0x803B0000
+	StatusBadOutOfRange            StatusCode = 0x803C0000
+	StatusBadTypeMismatch          StatusCode = 0x80740000
+	StatusBadTooManySubscriptions  StatusCode = 0x80770000
+	StatusBadTooManyMonitoredItems StatusCode = 0x80DB0000
+	StatusBadNotConnected          StatusCode = 0x808A0000
+	StatusBadNoData                StatusCode = 0x809B0000
 )
 
 func (s StatusCode) Error() string { return s.Text() }
@@ -129,6 +131,10 @@ func (s StatusCode) Text() string {
 		return "BadOutOfRange"
 	case StatusBadTypeMismatch:
 		return "BadTypeMismatch"
+	case StatusBadTooManySubscriptions:
+		return "BadTooManySubscriptions"
+	case StatusBadTooManyMonitoredItems:
+		return "BadTooManyMonitoredItems"
 	case StatusBadNotConnected:
 		return "BadNotConnected"
 	case StatusBadNoData:

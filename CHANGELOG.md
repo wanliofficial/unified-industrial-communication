@@ -398,6 +398,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   随之上界为 `MaxClients`。测试 `TestRepeatedCreateSessionDoesNotLeak`（同连接连续建 10 个
   会话，会话表始终为 1；断连后清零）；2 个变异体（去掉替换、替换时不删表）均先编译通过
   再变红、还原复绿。
+- **北向 OPC UA 服务端补齐订阅 / 监视项数量上限**：即便在 `MaxClients` 之内，单个已激活
+  客户端反复 `CreateSubscription` / `CreateMonitoredItems` 也能让 `s.subs` 与各 `sub.items`
+  无界增长（远程内存 DoS）；此前两个处理器都没有任何数量约束。现加每会话订阅上限
+  `maxSubscriptionsPerSession`（64）与每订阅监视项上限 `maxMonitoredItemsPerSubscription`
+  （1024）：超订阅上限返回服务级故障 `BadTooManySubscriptions`，超监视项上限按 OPC UA 的
+  per-item 语义逐项返回 `BadTooManyMonitoredItems`（已建成的项仍有效，不拖垮整条请求）。
+  新增状态码 `StatusBadTooManySubscriptions`（0x80770000）/`StatusBadTooManyMonitoredItems`
+  （0x80DB0000）及 `String()` 名称。测试 `TestSubscriptionLimitPerSession`（建满后再建被
+  拒且不增长）、`TestMonitoredItemLimitPerSubscription`（建满后逐项报错且数量不超限）；
+  3 个变异体（去掉订阅上限、订阅上限差一、去掉监视项上限）均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
