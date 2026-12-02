@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **CoAP 观察泵的 panic 收敛**：coap 驱动的 `pump` 跑在后台协程里，读的是设备（不可信）推来的
+  CoAP 通知，再由 `handleMessage` 处理。任何未预见的 panic 此前会从泵协程冒到进程顶层、带走整个
+  网关。新增 `safeHandleMessage` 把 panic 关在**这一条通知**内：计 `uic_coap_observe_panics_total`、
+  丢掉当前链路（下一轮 `ensure` 重新注册观察；期间已沉淀的值仍会在新鲜期后过期退回真实 GET，不用
+  陈旧值冒充实时），循环继续服务下一条。`handleMessage` 自身的 `defer o.mu.Unlock()` 在 panic 展开
+  时先执行，故 recover 再拿锁不会自锁。测试 `TestSafeHandleMessageContainsPanic`（`Write` 即 panic
+  的 link 触发通知处理里的写入路径，断言不冒到调用方、计数 +1、链路被丢且关闭）与
+  `TestPumpContainsHandlePanic`（走真实 pump 循环，锁住「调用的是 safeHandleMessage 而非裸
+  handleMessage」的接线）；5 个变异体（接线改回裸调用、去掉 recover、中和 recover、不计数、不丢
+  链路）均先编译通过再变红、还原复绿。
 - **DNP3 驱动读循环的 panic 收敛**：dnp3 的 `readLoop` 跑在后台协程里，解码从站（不可信）发来的
   字节并 `handleFrame`。任何未预见的 panic 此前会从读循环冒到进程顶层、带走整个网关——对任何能
   连上从站端口的人就是远程 DoS。新增 `recover`，把 panic 收敛成一次链路错误（`failOn` 记

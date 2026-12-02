@@ -380,8 +380,28 @@ func (o *observeState) pump(ctx context.Context) {
 		if derr != nil {
 			continue
 		}
-		o.handleMessage(msg)
+		o.safeHandleMessage(msg)
 	}
+}
+
+// safeHandleMessage 把单条通知触发的 panic 关在这一条通知内。
+//
+// pump 跑在后台协程里，读的是设备（不可信）推来的 CoAP 通知。解码/处理里任何
+// 一处未预见的 panic 若冒到进程顶层，会带走整个网关。handleMessage 自身的
+// `defer o.mu.Unlock()` 会在 panic 展开时先执行，因此这里的 recover 再拿锁是
+// 安全的（不会自锁）。收敛策略：计一次 panic、丢掉当前链路（下一轮 ensure 会
+// 重新注册观察）；期间已沉淀的值仍会在新鲜期后过期、退回真实 GET，不会用陈旧
+// 值冒充实时。循环继续服务下一条通知，不像「整循环 recover 后退出」那样让观察
+// 静默停更。
+func (o *observeState) safeHandleMessage(msg coapcodec.Message) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			o.counter("uic_coap_observe_panics_total", map[string]string{"device": o.devID})(1)
+			o.dropLink()
+			_ = rec
+		}
+	}()
+	o.handleMessage(msg)
 }
 
 // nextWait 返回距下一个需要动作的注册时间还有多久。调用方持有 o.mu。
