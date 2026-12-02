@@ -301,6 +301,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **OPC UA 南向订阅发布循环的 panic 收敛**：opcua 驱动的订阅 `run` 跑在后台协程里，处理服务端
+  （不可信）发来的通知。任何未预见的 panic 此前会从发布协程冒到进程顶层、带走整个网关。新增
+  `publishSafe` 包一层 `recover`，把 panic 收敛成一条错误交回 `run` 的既有逻辑：`markDown` + 退避
+  + 重建订阅——与普通发布错误同路径，不会让这条订阅静默停更；`publishOnce` 持有 `c.mu` 时 panic，
+  其 `defer` 会先解锁，recover 不再碰那把锁。测试 `TestPublishSafeContainsPanic`（`Write` 即 panic
+  的 `transport.Stream`，断言收敛成错误、记了日志）与 `TestRunContainsPublishPanic`（走真实 `run`
+  循环，锁住「调用 publishSafe 而非裸 publishUntilError」的接线）；4 个变异体（接线改回裸调用、
+  去掉 recover、中和 recover、不记日志）均先编译通过再变红、还原复绿。
 - **Toledo 秤驱动收帧泵的 panic 收敛**：toledo 的 `pump` 跑在后台协程里，读的是衡器（不可信）
   发来的字节并解析成读数。任何未预见的 panic 此前会从泵协程冒到进程顶层、带走整个网关。新增
   `recover`，把 panic 收敛成一次链路错误（`setLinkErr`），与正常非超时读错误同路径、由上层重连/

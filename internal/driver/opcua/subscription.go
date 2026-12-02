@@ -272,7 +272,7 @@ func (s *subState) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		err := s.publishUntilError(ctx)
+		err := s.publishSafe(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -528,4 +528,23 @@ func statusKindOf(err error) driver.ErrorKind {
 		return statusKind(s)
 	}
 	return driver.KindOf(err)
+}
+
+// publishSafe 包一层 recover，把发布循环里的 panic 收敛成一条错误。
+//
+// run 跑在后台协程里，处理的是服务端（不可信）发来的通知。任何未预见的 panic
+// 若冒到进程顶层，会带走整个网关（南向、北向、所有连接一起退出）。收敛成错误
+// 交回 run 的既有逻辑：markDown(err) + 退避 + 重建订阅——与普通发布错误同路径，
+// 不会让这条订阅静默停更。publishOnce 持有 c.mu 时 panic，其 defer 会先解锁，
+// 这里的 recover 不会再碰那把锁。
+func (s *subState) publishSafe(ctx context.Context) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if s.log != nil {
+				s.log("opcua_subscription_panic", "device", s.deviceID, "panic", fmt.Sprint(rec))
+			}
+			err = fmt.Errorf("%w: subscription publish panic: %v", errProtocol, rec)
+		}
+	}()
+	return s.publishUntilError(ctx)
 }
