@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"time"
 
@@ -691,24 +692,49 @@ func (r *Runtime) Restore(data []byte) error {
 // ---------------------------------------------------------------------------
 
 // clusterLoop 跟随角色切换采集开关，并暴露 role/term/commitIndex 指标。
+// safeClusterStep 把集群循环里的一步包住，panic 收敛在当前这一步。
+//
+// clusterLoop 跑在裸后台协程里，每 500ms 推进角色判定、灰度/采集启停、指标、
+// ack 台账重放与成员对账。这些步骤会调共识层（raft 角色/任期/提交位）、调度器
+// 启停设备、把点位标记为 standby、写指标。任何一处对 raft 状态或配置的假设被
+// 打破，panic 都会从这个裸协程冒到进程顶层、带走整个网关——而集群路径恰恰是
+// 「多副本里任意一个坏状态」最容易触发异常的地方。这里把 panic 关在**这一步**
+// 内：记日志（含 op 与完整栈，不吞证据）与计数后继续下一轮，而不是让集群循环
+// 带着 panic 静默停摆（那会让角色切换、采集启停、ack 重放全部失效且毫无外部迹象）。
+func (r *Runtime) safeClusterStep(op string, fn func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_cluster_panics_total", obs.Labels{"op": op})
+			}
+			r.log.Error("cluster_loop_panic", "op", op,
+				"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 func (r *Runtime) clusterLoop(ctx context.Context) {
 	defer r.wg.Done()
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
 
-	r.applyRole(r.isLeader(), time.Now())
+	r.safeClusterStep("initial_role", func() { r.applyRole(r.isLeader(), time.Now()) })
 	lastReconcile := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			leader := r.isLeader()
-			r.applyRole(leader, now)
-			r.refreshClusterMetrics()
-			r.reapplyAckLedger()
+			leader := false
+			r.safeClusterStep("role", func() {
+				leader = r.isLeader()
+				r.applyRole(leader, now)
+			})
+			r.safeClusterStep("metrics", r.refreshClusterMetrics)
+			r.safeClusterStep("ack_ledger", r.reapplyAckLedger)
 			if leader && now.Sub(lastReconcile) >= 30*time.Second {
-				r.reconcileMembership()
+				r.safeClusterStep("reconcile", r.reconcileMembership)
 				lastReconcile = now
 			}
 		}

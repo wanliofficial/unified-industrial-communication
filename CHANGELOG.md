@@ -310,6 +310,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **集群循环的 panic 收敛**：`clusterLoop` 跑在裸后台协程里，每 500ms 推进角色判定、
+  灰度/采集启停、指标、ack 台账重放与成员对账，并调用共识层（raft 角色/任期/提交位）。
+  任何一处对 raft 状态或配置的假设被打破，panic 都会从这个裸协程冒到进程顶层、带走
+  整个网关——而集群路径恰恰是「多副本里任意一个坏状态」最容易触发异常的地方。新增
+  `safeClusterStep(op, fn)`，把 `initial_role`/`role`/`metrics`/`ack_ledger`/`reconcile`
+  各包一层 `recover`：panic 关在**这一步**内，记 `cluster_loop_panic` 日志（含 op 与
+  完整栈，不吞证据）、计 `uic_cluster_panics_total{op}`，下一轮照常推进（不让集群循环
+  带着 panic 静默停摆，否则角色切换/采集启停/ack 重放全失效且无外部迹象）。测试
+  `TestClusterLoopContainsConsensusPanic` 注入一个「第 2 次 `Healthy()` 必 panic」的
+  共识实现（第 1 次是 Start 同步初始化发布权，放行；第 2 次是 clusterLoop 的
+  `initial_role`），走真实 `clusterLoop`，断言 panic 未冒到进程、计数 +1、日志含栈，
+  且循环仍活着（后续 tick 继续把 raft 任期指标写出去）；5 个变异体（去掉 recover、
+  `recover()` 换 `any(nil)`、不计数、不记日志、`initial_role` 改回裸调用）均先编译
+  通过再变红、还原复绿。
 - **看门狗循环的 panic 收敛**：`watchdog` 跑在裸后台协程里，每秒推进设备 stale
   降级、灰度健康判定、调度器活性、系统时钟采样四个子系统。任何一处 panic 都会从
   这个裸协程冒到进程顶层、带走整个网关——而看门狗恰恰是「进程还活着但采集卡死」的
