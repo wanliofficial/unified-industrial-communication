@@ -256,6 +256,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Security
+- **升级包解压上限（防压缩炸弹）**：`upgrade.Open` 此前对 tar 条目直接
+  `io.ReadAll(tr)`，既不限制单条大小也不限制总量/条目数——gzip 的压缩比可以做到上千倍，
+  一个几十 KB 的包就能在 `uic pkg verify/apply` 时把内存吃光（甚至在被签名校验之前）。
+  现在按**解压后**规模设上限：总字节 128 MiB、文件数 1024；读取用
+  `io.LimitReader(remaining+1)`，多读 1 字节用来区分「刚好到上限」与「超限」，一旦超限
+  立即失败并提示疑似压缩炸弹，绝不先读完整份。上限以包级变量暴露给测试，边界语义是
+  「恰好等于上限通过、多 1 字节拒绝」。测试 `TestOpenEnforcesDecompressionLimits`
+  （恰好上限通过、超 1 字节拒绝、条目数超限拒绝）；4 个变异体（去掉总量检查、
+  `>` 改 `>=`、文件数 `>=` 改 `>`、去掉文件数检查）均先编译通过再变红、还原复绿。
 - **审计外发拒绝跟随 HTTP 重定向（堵 https→明文降级）**：`ValidateForwardURL` 只校验
   **配置的初始 URL** 必须是 https，但 `http.Client` 默认会跟随最多 10 次重定向——
   收集端（或能伪造其响应者）回一个 `302 Location: http://…` 就足以把整批审计记录

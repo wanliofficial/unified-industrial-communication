@@ -1,6 +1,9 @@
 package upgrade
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"encoding/hex"
 	"os"
@@ -359,5 +362,77 @@ func TestOpenRejectsGarbage(t *testing.T) {
 	os.WriteFile(p, []byte("not a gzip"), 0o644)
 	if _, err := Open(p); err == nil {
 		t.Fatal("垃圾输入应报错")
+	}
+}
+
+// rawPackage 把给定条目打成 gzip+tar 升级包（不做 manifest 校验），用于测试
+// Open 的解压上限。条目内容不压缩时才有意义：这里故意用零字节，gzip 会把
+// 它压得很小，而 Open 必须按解压后的大小判定。
+func rawPackage(t *testing.T, entries map[string][]byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for name, b := range entries {
+		if err := tw.WriteHeader(&tar.Header{
+			Name: name, Mode: 0o644, Size: int64(len(b)), Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "pkg.tar.gz")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestOpenEnforcesDecompressionLimits(t *testing.T) {
+	oldBytes, oldFiles := packageMaxBytes, packageMaxFiles
+	t.Cleanup(func() { packageMaxBytes, packageMaxFiles = oldBytes, oldFiles })
+
+	// 刚好到上限必须成功：上限是「最大允许值」，不是「必须小于」。
+	// manifest.json 本身也占解压后的大小，随包一起计入。
+	manifest := []byte("{}")
+	packageMaxBytes = int64(len(manifest)) + 1024
+	exact := rawPackage(t, map[string][]byte{
+		ManifestName: manifest,
+		"uic":        make([]byte, 1024),
+	})
+	if _, err := Open(exact); err != nil {
+		t.Fatalf("a package exactly at the size limit must be accepted: %v", err)
+	}
+
+	// 多 1 字节必须拒绝（压缩炸弹的最小可验证形态）。
+	over := rawPackage(t, map[string][]byte{
+		ManifestName: manifest,
+		"uic":        make([]byte, 1025),
+	})
+	if _, err := Open(over); err == nil {
+		t.Fatal("a package over the size limit must be rejected")
+	} else if !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("error = %v, want it to mention the limit", err)
+	}
+
+	// 海量小条目同样必须被文件数上限挡住。
+	packageMaxBytes = 1 << 20
+	packageMaxFiles = 1
+	many := rawPackage(t, map[string][]byte{
+		ManifestName: manifest,
+		"a":          []byte("a"),
+	})
+	if _, err := Open(many); err == nil {
+		t.Fatal("a package over the file-count limit must be rejected")
+	} else if !strings.Contains(err.Error(), "文件数") {
+		t.Fatalf("error = %v, want it to mention the file-count limit", err)
 	}
 }

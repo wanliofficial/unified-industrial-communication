@@ -208,6 +208,15 @@ func Build(dst string, spec BuildSpec) error {
 	return writeTarGz(dst, raw, sigBytes, files)
 }
 
+// 升级包解压上限。包来自运维人员从外部带入，可能损坏或被替换；gzip 的压缩比
+// 可以做到上千倍，不设上限时一个几十 KB 的包就能把进程内存吃光（压缩炸弹）。
+// 上限只约束「解压后」的规模：128 MiB 足以容纳 40 MiB 的二进制与附加文件，
+// 文件数上限则挡住「海量小条目」这种同样能把内存/时间拖垮的形态。
+var (
+	packageMaxBytes int64 = 128 << 20
+	packageMaxFiles       = 1024
+)
+
 // Open 读取并解析一份升级包（不解到磁盘，全部在内存）。
 func Open(path string) (*Package, error) {
 	f, err := os.Open(path)
@@ -223,6 +232,7 @@ func Open(path string) (*Package, error) {
 	tr := tar.NewReader(gr)
 
 	pkg := &Package{Files: map[string][]byte{}}
+	var total int64
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -231,13 +241,26 @@ func Open(path string) (*Package, error) {
 		if err != nil {
 			return nil, fmt.Errorf("upgrade: 读取 tar 条目: %w", err)
 		}
-		if hdr.Typeflag == tar.TypeReg {
-			b, err := io.ReadAll(tr)
-			if err != nil {
-				return nil, fmt.Errorf("upgrade: 读取条目 %s: %w", hdr.Name, err)
-			}
-			pkg.Files[cleanName(hdr.Name)] = b
+		if hdr.Typeflag != tar.TypeReg {
+			continue
 		}
+		if len(pkg.Files) >= packageMaxFiles {
+			return nil, fmt.Errorf("upgrade: 包内文件数超过上限 %d", packageMaxFiles)
+		}
+		remaining := packageMaxBytes - total
+		if remaining < 0 {
+			remaining = 0
+		}
+		// 多读 1 字节用来区分「刚好到上限」与「超限」，避免读完整个炸弹才发现。
+		b, err := io.ReadAll(io.LimitReader(tr, remaining+1))
+		if err != nil {
+			return nil, fmt.Errorf("upgrade: 读取条目 %s: %w", hdr.Name, err)
+		}
+		total += int64(len(b))
+		if total > packageMaxBytes {
+			return nil, fmt.Errorf("upgrade: 解压后总大小超过上限 %d 字节（疑似压缩炸弹）", packageMaxBytes)
+		}
+		pkg.Files[cleanName(hdr.Name)] = b
 	}
 	if err := gr.Close(); err != nil {
 		return nil, fmt.Errorf("upgrade: 关闭 gzip: %w", err)
