@@ -938,6 +938,15 @@ func (c *conn) sendASDU(asdu []byte) error {
 
 // readLoop 持续读取并分发帧。
 func (c *conn) readLoop() {
+	defer func() {
+		if rec := recover(); rec != nil {
+			// 从站发来的是不可信字节：解析与 dispatch 里任何一处未预见的越界
+			// panic 都不该崩掉整个网关。收敛成一次普通链路故障（c.fail 记
+			// linkErr、关闭链路、唤醒等待者、关 dead），由上层重连——与其它
+			// 畸形帧的处理完全一致，不静默吞掉证据。
+			c.fail(fmt.Errorf("iec104: read loop panic: %v", rec))
+		}
+	}()
 	head := make([]byte, 2)
 	for {
 		if _, err := io.ReadFull(c.link, head); err != nil {
