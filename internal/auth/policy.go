@@ -117,6 +117,15 @@ type failureState struct {
 	lockedUntil time.Time
 }
 
+// maxTrackedIPs 是 per-IP 失败表要跟踪的源地址数量硬上限。
+//
+// per-IP 表在每次认证失败时按源地址建记录；不设上限时，攻击者轮换源地址
+// （IPv6 下一台机器就能用出海量地址）即可让这张表无界增长，把「防爆破」本身
+// 变成一条内存 DoS。表满后不再为新地址建档：per-IP 精细锁定退化为不生效，但
+// **全局熔断仍在计数**（`globalMaxFailures`/窗口），分布式暴力破解仍被兜住，
+// 换来的是内存上界（每条约几十字节 × 上限）。
+const maxTrackedIPs = 8192
+
 // Policy 是认证安全策略的运行态（独立于 Store，Store 热更新时保留）。
 type Policy struct {
 	mu      sync.Mutex
@@ -124,6 +133,10 @@ type Policy struct {
 	trusted []*net.IPNet // 解析后的 trusted_proxies
 	// per-IP 失败状态
 	perIP map[string]*failureState
+	// maxTracked 是 per-IP 表的上限（默认 maxTrackedIPs，测试可调小）。
+	maxTracked int
+	// lastSweep 是上一次清理 per-IP 表的时刻（限频，见 prunePerIPLocked）。
+	lastSweep time.Time
 	// 全局熔断状态
 	globalCount     int
 	globalWindowEnd time.Time
@@ -154,10 +167,11 @@ func NewPolicy(cfg *AuthPolicy, trustedProxies []string) *Policy {
 		c = cfg.toConfig()
 	}
 	p := &Policy{
-		cfg:      c,
-		perIP:    make(map[string]*failureState),
-		sessions: make(map[[32]byte]time.Time),
-		now:      time.Now,
+		cfg:        c,
+		perIP:      make(map[string]*failureState),
+		maxTracked: maxTrackedIPs,
+		sessions:   make(map[[32]byte]time.Time),
+		now:        time.Now,
 	}
 	// 解析可信代理 CIDR。IPv4 用 /32、IPv6 用 /128 的主机掩码。
 	for _, s := range trustedProxies {
@@ -260,6 +274,25 @@ func (p *Policy) Allow(ip string) (bool, string) {
 	return true, ""
 }
 
+// prunePerIPLocked 清理 per-IP 表中「早已过了重置阈值」的记录（至多每个
+// lockoutDuration 执行一次，避免每次失败都 O(n) 扫描）。
+//
+// 为什么需要它：RecordFailure 只会重置某个 IP 的旧记录、不会删除「失败一次
+// 后再也不出现」的 IP；Allow 也只在该 IP 再次访问时才删。若没有清理，这些
+// 一次性攻击地址会永久占表——配合轮换源地址就是无界增长。
+func (p *Policy) prunePerIPLocked(now time.Time) {
+	if now.Sub(p.lastSweep) < p.cfg.lockoutDuration {
+		return
+	}
+	p.lastSweep = now
+	cutoff := now.Add(-2 * p.cfg.lockoutDuration)
+	for ip, st := range p.perIP {
+		if st.firstFail.Before(cutoff) {
+			delete(p.perIP, ip)
+		}
+	}
+}
+
 // RecordFailure 认证失败后调用。可能触发 per-IP 锁定或全局熔断。
 func (p *Policy) RecordFailure(ip string) {
 	p.mu.Lock()
@@ -277,11 +310,24 @@ func (p *Policy) RecordFailure(ip string) {
 	}
 	// per-IP 计数。
 	st, ok := p.perIP[ip]
-	if !ok || now.After(st.firstFail.Add(p.cfg.lockoutDuration*2)) {
+	if !ok {
+		// 新地址：先清理过期记录，再检查硬上限——否则轮换源地址会把表撑爆。
+		p.prunePerIPLocked(now)
+		if p.maxTracked > 0 && len(p.perIP) >= p.maxTracked {
+			// 表满：不再为新地址建档。per-IP 精细锁定退化为不生效，但全局熔断
+			// 已在上面计数，分布式暴力破解仍被兜住，内存保持有界。
+			return
+		}
 		p.perIP[ip] = &failureState{
 			failures:  1,
 			firstFail: now,
 		}
+		return
+	}
+	if now.After(st.firstFail.Add(p.cfg.lockoutDuration * 2)) {
+		st.failures = 1
+		st.firstFail = now
+		st.lockedUntil = time.Time{}
 		return
 	}
 	st.failures++

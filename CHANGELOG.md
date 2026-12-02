@@ -375,6 +375,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestWriteTimeoutDefault`（默认 10s）；3 个变异体（去掉超时、截止时间设成当前时刻、
   默认值改 1s）均先编译通过再变红、还原复绿。（`net.Pipe` 的同步语义让「对端不读」可
   确定性复现，不依赖真实 socket 缓冲大小。）
+- **per-IP 登录失败锁定表加上界，堵住「防爆破变内存 DoS」**：`Policy.RecordFailure`
+  按源地址建 per-IP 失败记录，此前**只有**「该 IP 再次访问且锁定已过期」（`Allow`）或
+  「该 IP 成功认证」（`RecordSuccess`）时才删。于是「失败一次后再也不出现」的地址会永久
+  占表——轮换源地址（IPv6 下一台机器就能用出海量地址）即可让这张表无界增长，把本来
+  用来防暴力的机制变成一条内存 DoS（全局熔断每窗口会重置计数，拦不住长期低频轮换）。
+  现加硬上限 `maxTrackedIPs`（默认 8192）并对陈旧记录定期清理（`prunePerIPLocked`，按
+  `lockoutDuration` 限频，删除 `firstFail` 超过 `2*lockoutDuration` 的记录）：表满后不再为
+  新地址建档（per-IP 精细锁定退化为不生效），但**全局熔断仍照常计数、照常触发**——
+  分布式暴力破解的兜底不失效，换来内存上界。测试：`TestPerIPTableBounded`（轮换 100 个
+  地址，表不超过 3）、`TestPerIPTableFullStillCountsGlobal`（表满时全局熔断仍触发）、
+  `TestPrunePerIPReclaimsStale`（陈旧记录被清理后可再建档）、
+  `TestRepeatFailureFromTrackedIPStillCounts`（表满不误伤已在表地址的累加与锁定）、
+  `TestPerIPDefaultCap`（默认上限为正）；4 个变异体（去掉上限、不清理、清理不删、默认上限
+  改小）均先编译通过再变红、还原复绿。
 - **串口从站重开路径的 panic 收敛**：`serveSerial`（Modbus 串口从站主循环）在断线后
   会调用 `reopenSerial` 关旧句柄、按配置重开端口。帧处理 panic 已由 `serveSerialOnce`
   收口，但 `reopenSerial` 跑在 `serveSerial` 主循环里、在 `serveSerialOnce` 的 recover
