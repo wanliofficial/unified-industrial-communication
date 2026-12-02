@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -262,7 +263,7 @@ func (r *Runtime) drain(ctx context.Context, sink string, deliver deliverFunc) {
 		if len(recs) == 0 {
 			return
 		}
-		n, err := deliver(ctx, recs)
+		n, err := r.deliverSafe(ctx, sink, deliver, recs)
 		if n > 0 {
 			if aerr := r.box.Ack(sink, recs[n-1].Seq); aerr != nil {
 				r.log.Warn("outbox_ack_failed", "sink", sink, "error", aerr)
@@ -277,6 +278,28 @@ func (r *Runtime) drain(ctx context.Context, sink string, deliver deliverFunc) {
 			return
 		}
 	}
+}
+
+// deliverSafe 调用一次投递，并把投递里的 panic 收敛成一条错误。
+//
+// dispatchLoop 为每个 sink 跑一个后台协程，投递闭包会做真实 I/O（journal 写盘、
+// webhook HTTP）。任何未预见的 panic 若冒到进程顶层，会带走整个网关；若只让它在
+// 协程里发生而未处理，那个 sink 的投递协程也会静默死掉——之后该 sink 的记录
+// 只入队不送出，比崩溃更难被发现。收敛成错误交回 drain：不推进确认位点、记日志
+// 与计数，dispatchLoop 在下一拍（200ms）自然重试，等于给了一个稳定退避，不会在
+// for 循环里热转。
+func (r *Runtime) deliverSafe(ctx context.Context, sink string, deliver deliverFunc, recs []outbox.Record) (n int, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if r.metrics != nil {
+				r.metrics.Inc("uic_outbox_deliver_panics_total", obs.Labels{"sink": sink})
+			}
+			r.log.Error("outbox_deliver_panic", "sink", sink, "panic", rec,
+				"stack", string(debug.Stack()))
+			n, err = 0, fmt.Errorf("outbox deliver panic: %v", rec)
+		}
+	}()
+	return deliver(ctx, recs)
 }
 
 func (r *Runtime) refreshQueueMetrics() {

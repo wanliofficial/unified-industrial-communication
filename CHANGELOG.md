@@ -301,6 +301,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **Outbox 投递后台协程的 panic 收敛**：`dispatchLoop` 为每个 sink 跑一个后台投递协程，
+  投递闭包做真实 I/O（journal 写盘、webhook HTTP）。投递里的 panic 此前没有 `recover`：
+  冒到进程顶层会带走整个网关；即使只在协程内发生而未处理，该 sink 的投递协程也会静默
+  死掉——之后它的记录只入队不送出，比崩溃更难发现。新增 `deliverSafe` 包一层 `recover`，
+  把 panic 收敛成错误交回 `drain`：不推进确认位点、记日志与完整栈、计
+  `uic_outbox_deliver_panics_total`，`dispatchLoop` 在下一拍（200ms）自然重试（等于稳定退避，
+  不会在 for 循环里热转）。测试 `TestDrainContainsDeliverPanic`（真实 `outbox.Store`：必 panic
+  的 deliver 跑一次 `drain`，断言不冒到调用方、计数 +1、记录仍待投递而未被错误确认；正对照用
+  正常 deliver 断言记录被消费且不误计）；4 个变异体（drain 接线改回裸 deliver、去掉 recover、
+  中和 recover、去掉计数）均先编译通过再变红、还原复绿。
 - **北向 OPC UA 推送后台协程的 panic 收敛**：北向 OPC UA 服务端的 `pushLoop` 跑在后台协程里，
   每条样本都来自南向驱动采上来的设备字节；样本值形态没有穷尽时，编码或地址空间更新仍可能 panic。
   此前 `pushLoop` 无 `recover`，一条异常样本 panic 就会从后台协程冒到进程顶层、带走整个网关

@@ -522,6 +522,7 @@ func (r *Runtime) declareMetrics() {
 	d("uic_outbox_pending", "gauge", "Outbox 待投递条数")
 	d("uic_outbox_pending_bytes", "gauge", "Outbox 待投递字节数")
 	d("uic_outbox_dropped_total", "counter", "Outbox 丢弃条数")
+	d("uic_outbox_deliver_panics_total", "counter", "Outbox 投递时被 recover 的 panic 次数")
 	d("uic_clock_jumps_total", "counter", "墙钟相对单调钟的跳变次数（按方向：forward/backward）")
 	d("uic_clock_offset_seconds", "gauge", "墙钟相对单调钟的累计偏移（秒）")
 	d("uic_clock_last_jump_seconds", "gauge", "最近一次时钟跳变的幅度（秒，有符号）")
