@@ -1077,7 +1077,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	code := 0
 	ww := &statusWriter{ResponseWriter: w, code: &code}
 	reqID := r.Header.Get("X-Request-Id")
-	if reqID == "" {
+	if !safeRequestID(reqID) {
 		reqID = fmt.Sprintf("req-%d-%d", start.UnixNano(), s.reqSeq.Add(1))
 	}
 	ww.Header().Set("X-Request-Id", reqID)
@@ -1347,6 +1347,34 @@ func (s *Server) authorized(r *http.Request) bool {
 }
 
 type ctxKeyRequestID struct{}
+
+// maxRequestIDLen 是接受客户端 X-Request-Id 的最大长度。请求 ID 只是关联与
+// 审计用的短标识；把它留给客户端意味着对方可以塞到 MaxHeaderBytes（默认 1MiB）
+// 那么长——原样回写响应头、写进每条审计记录的 RequestID 字段、写进日志，一个
+// 字段就被放大成每请求近 1MiB。配合审计保留策略，攻击者用少量超大 ID 请求就能
+// 把真实审计记录挤出保留窗口（等保「审计记录保护」的可用性面），也顺带把响应
+// 头撑大。超长或含非安全字符一律丢弃，改用服务端生成的 ID。
+const maxRequestIDLen = 128
+
+// safeRequestID 报告客户端提供的请求 ID 是否可直接采用。只放行常见关联 ID
+// 用到的可见字符（字母/数字与 - _ . : / = + @）：既挡住换行/控制字符（响应头
+// 注入与日志伪造），又把长度钉死在一个短标识的量级。不合法时不报错——请求 ID
+// 是便利功能，不值得让整个请求失败，退回服务端生成即可。
+func safeRequestID(s string) bool {
+	if s == "" || len(s) > maxRequestIDLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-', c == '_', c == '.', c == ':', c == '/', c == '=', c == '+', c == '@':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 func requestID(r *http.Request) string {
 	if v, ok := r.Context().Value(ctxKeyRequestID{}).(string); ok {

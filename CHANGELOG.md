@@ -787,6 +787,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （viewer/operator/admin/大小写均接受）、`TestValidateUsersRoleUnknown`（未知角色仍按
   未知报错而非误报缺失）；2 个变异体（去掉空校验、改用不 TrimSpace 的裸比较）均先编译
   通过再变红、还原复绿。
+- **客户端 `X-Request-Id` 有界，堵住审计记录被超大字段放大后挤出保留窗口**：
+  `ServeHTTP` 此前直接采用客户端提供的 `X-Request-Id`：原样回写响应头、并写进
+  每条审计记录的 `RequestID` 字段。请求 ID 本应只是关联用的短标识，但这个入口
+  让对方能把它塞到 `MaxHeaderBytes`（默认 1MiB）那么长——一条请求就能把一个
+  字段放大成近 1MiB 的审计记录；配合审计保留策略，攻击者用少量超大 ID 请求即可
+  把真实审计记录挤出保留窗口（等保「审计记录保护」的可用性面），也顺带把响应头
+  撑大、并留下响应头注入/日志伪造的空间。现在 `ServeHTTP` 只采用通过
+  `safeRequestID` 校验（长度 ≤128、仅字母/数字与 `- _ . : / = + @`）的客户端 ID，
+  超长或含控制字符一律丢弃、改用服务端生成的 `req-...`，不因此让请求失败。测试
+  `TestRequestIDRejectsOversized`（5KB ID 既不被回写也不进审计、审计里是服务端
+  短 ID）、`TestRequestIDRejectsControlChars`（含 `\r\n` 的注入串被丢弃）、
+  `TestRequestIDAcceptsValid`（合法 trace id 原样透传）、
+  `TestSafeRequestIDBoundary`（恰好上限接受、超一字节拒绝）；3 个变异体（接受任意
+  非空、去掉长度上限、放行控制字符）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 
