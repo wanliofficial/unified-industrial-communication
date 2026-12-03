@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **Modbus TCP 从站入站数量上限的回归测试**（资源滥用/输入校验）：从站在**触碰
+  映射表之前**先校验主站请求的数量与字节数（FC03/04 寄存器 ≤125、FC01/02 位
+  ≤2000、FC15 线圈 ≤1968、FC16 寄存器 ≤123，且 FC15/16 的数量字段必须与字节数
+  字段自洽，地址区间 `addr+qty>65536` 回 0x02、数量非法回 0x03）。这些上限此前
+  已在代码里，但**没有任何回归测试钉住**——一次重构删掉某条判定，一条 qty=65535
+  的 FC03 就会让从站按 qty 预分配并循环 qty 次做映射查找（单条请求的 CPU/分配
+  放大）。新增 `TestReadQuantityBoundsRejected`（FC03/04 超 125、FC01/02 超 2000、
+  读数量 0、地址越界回 0x02）与 `TestWriteQuantityBoundsRejected`（FC15 超 1968、
+  FC16 数量/字节数不一致、写数量 0），并断言被拒的写**不会**下发到驱动。6 个
+  变异体（逐条删除 125/2000/1968 上限、删字节数一致性、删读/写 `qty<1`）均先
+  编译通过再变红、还原复绿。
 - **审计 fail-closed 模式**（`storage.audit.required`，收窄等保 2.1.3 c「审计中断，
   确保日志记录受到保护」）：默认行为不变（审计写失败只让 `/healthz` 降级，
   不阻断业务）；显式打开 `required` 后，审计**第一次**写失败即关门，变更类请求

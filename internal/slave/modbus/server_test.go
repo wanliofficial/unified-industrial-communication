@@ -573,3 +573,113 @@ func TestNewRejectsInvalidMapping(t *testing.T) {
 		t.Fatal("overlapping mappings must be rejected")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 入站数量上限（资源滥用）
+// ---------------------------------------------------------------------------
+
+// readPDU 构造一条读请求 PDU（FC01/02/03/04 同为 [fc, addr2, qty2]）。
+func readPDU(fc byte, addr, qty int) []byte {
+	pdu := []byte{fc, 0, 0, 0, 0}
+	binary.BigEndian.PutUint16(pdu[1:3], uint16(addr))
+	binary.BigEndian.PutUint16(pdu[3:5], uint16(qty))
+	return pdu
+}
+
+// writeMultiplePDU 构造一条多写 PDU，**数量字段与字节数字段分别显式给出**——
+// 正常主站两者一致，但畸形/恶意报文可能让它们对不上（数量说 10 个、实际只带
+// 2 字节），这正是从站必须拒绝的输入。
+func writeMultiplePDU(fc byte, addr, qty int, raw []byte) []byte {
+	pdu := []byte{fc, 0, 0, 0, 0, byte(len(raw))}
+	binary.BigEndian.PutUint16(pdu[1:3], uint16(addr))
+	binary.BigEndian.PutUint16(pdu[3:5], uint16(qty))
+	return append(pdu, raw...)
+}
+
+// TestReadQuantityBoundsRejected 钉住从站对读请求数量的上限。没有这道上限，
+// 一个主站发 qty=65535 的 FC03 就会让从站按 qty 预分配并循环 qty 次做映射查找
+// ——单条请求就能把 CPU/内存放大到协议上限。规范上限：寄存器 125、位 2000。
+//
+// 数量校验在查映射表**之前**执行，所以这里不需要真的铺满 125/2000 个点位：
+// 只看「超限必须回非法数据值（0x03）」这一条被守住。
+func TestReadQuantityBoundsRejected(t *testing.T) {
+	points := map[string]model.Point{"plc/a": pt(model.TypeUint16, 1, false)}
+	s := newServer(t, model.Slave{ID: "s", Units: []model.SlaveUnit{{
+		UnitID:   1,
+		Mappings: []model.SlaveMapping{{Point: "plc/a", Area: model.MappingHolding, Offset: 0}},
+	}}}, points, &fakeSource{}, &fakeWriter{})
+	c := dial(t, s, 1)
+
+	cases := []struct {
+		name string
+		pdu  []byte
+		fc   byte
+	}{
+		{"FC03 registers 126", readPDU(mb.FCReadHoldingRegs, 0, 126), mb.FCReadHoldingRegs},
+		{"FC04 input 126", readPDU(mb.FCReadInputRegs, 0, 126), mb.FCReadInputRegs},
+		{"FC01 coils 2001", readPDU(mb.FCReadCoils, 0, 2001), mb.FCReadCoils},
+		{"FC02 discrete 2001", readPDU(mb.FCReadDiscreteInputs, 0, 2001), mb.FCReadDiscreteInputs},
+		{"FC03 qty 0", readPDU(mb.FCReadHoldingRegs, 0, 0), mb.FCReadHoldingRegs},
+		{"FC01 qty 0", readPDU(mb.FCReadCoils, 0, 0), mb.FCReadCoils},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expectException(t, c.roundTrip(t, 1, tc.pdu), tc.fc, 0x03)
+		})
+	}
+
+	// 地址区间溢出：addr+qty 超过 65536 必须回非法地址（0x02），不能回绕成
+	// addr=0 的合法读——回绕会读到完全不相干的点位。
+	t.Run("FC03 addr overflow", func(t *testing.T) {
+		expectException(t, c.roundTrip(t, 1, readPDU(mb.FCReadHoldingRegs, 65535, 2)), mb.FCReadHoldingRegs, 0x02)
+	})
+	t.Run("FC01 addr overflow", func(t *testing.T) {
+		expectException(t, c.roundTrip(t, 1, readPDU(mb.FCReadCoils, 65535, 2)), mb.FCReadCoils, 0x02)
+	})
+}
+
+// TestWriteQuantityBoundsRejected 钉住从站对多写请求的数量/字节数一致性。
+//
+// FC15 一次最多 1968 个线圈（0x7B0），FC16 最多 123 个寄存器（0x7B）。更关键的
+// 是**数量字段与字节数字段必须自洽**：当数量说 10、正文只有 2 字节时，按数量
+// 去切 raw 会越界；这里的 `len(raw) != qty*2` 把它收敛成非法数据值（0x03）。
+func TestWriteQuantityBoundsRejected(t *testing.T) {
+	points := map[string]model.Point{
+		"plc/a": pt(model.TypeUint16, 1, true),
+		"plc/b": pt(model.TypeBool, 1, true),
+	}
+	w := &fakeWriter{}
+	s := newServer(t, model.Slave{ID: "s", Units: []model.SlaveUnit{{
+		UnitID: 1,
+		Mappings: []model.SlaveMapping{
+			{Point: "plc/a", Area: model.MappingHolding, Offset: 0, Writable: true},
+			{Point: "plc/b", Area: model.MappingCoil, Offset: 0, Writable: true},
+		},
+	}}}, points, &fakeSource{}, w)
+	c := dial(t, s, 1)
+
+	// FC15：数量 1969 超过 0x7B0，正文按 (qty+7)/8=247 字节给出（帧长正好在
+	// TCP 上限内），从站必须在数量检查处回 0x03，而不是按 1969 个线圈去循环。
+	t.Run("FC15 coils 1969", func(t *testing.T) {
+		pdu := writeMultiplePDU(mb.FCWriteMultipleCoils, 0, 1969, make([]byte, (1969+7)/8))
+		expectException(t, c.roundTrip(t, 1, pdu), mb.FCWriteMultipleCoils, 0x03)
+	})
+	// FC16：数量 10 但只带 2 字节——字节数不一致必须拒绝，绝不能按 10 个寄存器
+	// 去切那 2 字节（会越界）。
+	t.Run("FC16 count/byte mismatch", func(t *testing.T) {
+		pdu := writeMultiplePDU(mb.FCWriteMultipleRegs, 0, 10, make([]byte, 2))
+		expectException(t, c.roundTrip(t, 1, pdu), mb.FCWriteMultipleRegs, 0x03)
+	})
+	// FC16：数量 0 是非法值（规范要求 1..123）。
+	t.Run("FC16 qty 0", func(t *testing.T) {
+		expectException(t, c.roundTrip(t, 1, writeMultiplePDU(mb.FCWriteMultipleRegs, 0, 0, nil)), mb.FCWriteMultipleRegs, 0x03)
+	})
+	// FC15：数量 0 同理。
+	t.Run("FC15 qty 0", func(t *testing.T) {
+		expectException(t, c.roundTrip(t, 1, writeMultiplePDU(mb.FCWriteMultipleCoils, 0, 0, nil)), mb.FCWriteMultipleCoils, 0x03)
+	})
+
+	if len(w.got) != 0 {
+		t.Fatalf("rejected writes must not reach the driver, forwarded %d: %+v", len(w.got), w.got)
+	}
+}
