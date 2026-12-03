@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestMetricsTextFormat(t *testing.T) {
@@ -99,6 +100,63 @@ func TestRingEvictsOldest(t *testing.T) {
 	got := ring.Query("", "", 10)
 	if len(got) != 4 {
 		t.Fatalf("query = %d", len(got))
+	}
+}
+
+// 环形缓冲是常驻内存的「最近 N 条日志」，单条内容却可能由外部输入决定：
+// 设备/Broker 回的错误会被 scheduler 记成 lastErr 再落日志，而解码错误的串里
+// 会嵌入原始 payload。没有上限时，一条 MB 级日志乘上 2000 条容量会长期占住
+// 内存，并随每次 /api/v1/logs 查询整段返回。这里钉住单条 Message/属性的封顶。
+func TestRingCapsEntryField(t *testing.T) {
+	ring := NewRing(8)
+	log := NewLogger(&bytes.Buffer{}, NewLevelVar("debug"), ring)
+
+	longStr := strings.Repeat("中", 4000) // 12000 字节，远超 4 KiB
+	longBytes := bytes.Repeat([]byte("中"), 4000)
+	exact := strings.Repeat("a", maxRingFieldBytes) // 恰好等于上界，不应被改写
+	log.Error(longStr, "error", longStr, "raw", longBytes, "exact", exact, "ok", "short")
+
+	got := ring.Query("", "", 10)
+	if len(got) != 1 {
+		t.Fatalf("query = %d", len(got))
+	}
+	e := got[0]
+
+	// 超长 Message 被截到上界以内并带标记。
+	if len(e.Message) > maxRingFieldBytes+len(ringTruncMark) {
+		t.Fatalf("message len = %d, want <= %d", len(e.Message), maxRingFieldBytes+len(ringTruncMark))
+	}
+	if !strings.HasSuffix(e.Message, ringTruncMark) {
+		t.Fatalf("message missing truncation mark: len=%d", len(e.Message))
+	}
+	if !utf8.ValidString(e.Message) {
+		t.Fatal("message truncation split a rune")
+	}
+
+	// 超长字符串属性同样封顶。
+	s, ok := e.Attrs["error"].(string)
+	if !ok {
+		t.Fatalf("error attr = %#v", e.Attrs["error"])
+	}
+	if len(s) > maxRingFieldBytes+len(ringTruncMark) || !strings.HasSuffix(s, ringTruncMark) {
+		t.Fatalf("string attr not capped: len=%d", len(s))
+	}
+
+	// []byte 属性也封顶。
+	raw, ok := e.Attrs["raw"].([]byte)
+	if !ok {
+		t.Fatalf("raw attr = %#v", e.Attrs["raw"])
+	}
+	if len(raw) > maxRingFieldBytes+len(ringTruncMark) || !bytes.HasSuffix(raw, []byte(ringTruncMark)) {
+		t.Fatalf("[]byte attr not capped: len=%d", len(raw))
+	}
+
+	// 恰好等于上界的值、以及短值都必须原样保留：只封顶，不许无差别改写。
+	if e.Attrs["exact"] != exact {
+		t.Fatalf("exact-length attr altered: len=%d", len(e.Attrs["exact"].(string)))
+	}
+	if e.Attrs["ok"] != "short" {
+		t.Fatalf("short attr = %#v", e.Attrs["ok"])
 	}
 }
 

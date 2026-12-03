@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **日志环形缓冲的单条字段体积上限**（资源滥用）：ring 是常驻内存的「最近 2000
+  条日志」，单条内容却可能由外部输入决定——设备/Broker 返回的错误会被 scheduler
+  记成 `lastErr` 再落日志，而 `textval` 等解码错误的串里会嵌入原始 payload
+  （`cannot parse %q as …`）。原先 `Ring.Handle` 对 `Message` 与 `string`/`[]byte`
+  属性**没有任何体积上限**，一条 MB 级日志乘上 2000 条容量即可长期占住几十 MB，
+  并随每次 `/api/v1/logs` 查询整段返回。现在在唯一累积点统一封顶：单字段截到
+  4 KiB，按 rune 边界回退并追加 `…(truncated)` 标记（劈开多字节字符会让 JSON
+  响应出现 U+FFFD 乱码）；数字/布尔/时间等定长类型原样保留，恰好等于上界的值
+  不被动。测试 `TestRingCapsEntryField` 覆盖超长 `Message`、`string` 属性、`[]byte`
+  属性、边界值不变与短值不变；4 个变异体（去 Message 截断、去属性截断、`<=` 改
+  `<`、去掉 rune 回退）均先编译通过再变红、还原复绿。
 - **Modbus TCP 从站入站数量上限的回归测试**（资源滥用/输入校验）：从站在**触碰
   映射表之前**先校验主站请求的数量与字节数（FC03/04 寄存器 ≤125、FC01/02 位
   ≤2000、FC15 线圈 ≤1968、FC16 寄存器 ≤123，且 FC15/16 的数量字段必须与字节数

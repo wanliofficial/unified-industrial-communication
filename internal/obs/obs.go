@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // ---------------------------------------------------------------------------
@@ -342,13 +343,59 @@ func NewRing(max int) *Ring {
 	return &Ring{buf: &ringBuf{max: max}}
 }
 
+// 环形缓冲是进程内常驻的「最近 N 条日志」，单条内容却可能由外部输入直接
+// 决定：设备/Broker 回的错误会被 scheduler 记成 `d.lastErr` 再落日志，而
+// textval 等解码错误的串里会嵌入原始 payload（`cannot parse %q as …`）。
+// 没有上限时，一条 MB 级错误乘上 2000 条容量就能长期占住几十 MB，且每次
+// 查询 /api/v1/logs 都把它整段发出去。因此把「单条日志的每个字段」钉住：
+// 这是唯一累积点，无论上游哪个调用方漏了界，ring 都不会被单条日志撑大。
+const (
+	maxRingFieldBytes = 4 << 10 // 4 KiB，足够容下正常日志文本
+	ringTruncMark     = "…(truncated)"
+)
+
+// capRingString 把 s 按 rune 边界截到至多 max 字节并加截断标记。按 rune 边界
+// 是硬要求：日志会被 json.Marshal 成 /api/v1/logs 的响应，劈开多字节字符会
+// 产生 U+FFFD 乱码。
+func capRingString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ringTruncMark
+}
+
+// capRingValue 对属性叶子值做同样的体积封顶，只处理可能无界的 string/[]byte，
+// 其余类型（数字、布尔、时间等）本就定长，原样返回。
+func capRingValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return capRingString(x, maxRingFieldBytes)
+	case []byte:
+		if len(x) <= maxRingFieldBytes {
+			return x
+		}
+		cut := maxRingFieldBytes
+		for cut > 0 && !utf8.RuneStart(x[cut]) {
+			cut--
+		}
+		out := make([]byte, 0, cut+len(ringTruncMark))
+		out = append(out, x[:cut]...)
+		return append(out, ringTruncMark...)
+	}
+	return v
+}
+
 func (r *Ring) Enabled(context.Context, slog.Level) bool { return true }
 
 func (r *Ring) Handle(_ context.Context, rec slog.Record) error {
 	e := Entry{
 		Time:    rec.Time,
 		Level:   levelName(rec.Level),
-		Message: rec.Message,
+		Message: capRingString(rec.Message, maxRingFieldBytes),
 		Attrs:   map[string]any{},
 	}
 	for _, a := range r.attrs {
@@ -473,7 +520,7 @@ func addAttr(dst map[string]any, a slog.Attr) {
 			addAttr(dst, sub)
 		}
 	default:
-		dst[a.Key] = a.Value.Any()
+		dst[a.Key] = capRingValue(a.Value.Any())
 	}
 }
 
