@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"uic/internal/audit"
 	"uic/internal/model"
@@ -129,7 +130,6 @@ func TestAuditRecordsAlarmAck(t *testing.T) {
 		}}
 	})
 	h.waitPointGood("sim01", "reg0")
-
 	h.actor = toks["operator"]
 	if code, body := h.do(http.MethodPost, "/api/v1/alarms/ack", `{"all":true,"by":"alice"}`); code != http.StatusOK {
 		t.Fatalf("ack = %d %s", code, body)
@@ -384,5 +384,67 @@ func TestSlaveWriteIsAuditedAsSlave(t *testing.T) {
 	}
 	if writes[0].User != "system" {
 		t.Fatalf("user = %q, want system for internal writes", writes[0].User)
+	}
+}
+
+// TestWriteAuditFieldsBounded 守护写审计的字段上界：写入的 point 与 value 都来自
+// 客户端 body（value 为 string/bytes 时可任意长，仅受 MaxBodyBytes 约束）。审计
+// 原样落这两个字段，会让一条写请求把近 4MB 的字符串塞进审计记录（批量时逐项各
+// 一条），几百条即可把真实审计记录挤出保留窗口（等保「审计记录保护」的可用性面），
+// 并放大内存。这里走两条路径：超长 point 名（必得 point.not_found，但仍留审计）
+// 与超长 string value（写入 write_me 时类型不匹配，但审计仍记录其值）。断言审计
+// 字段被截断到上界内且带截断标记。
+func TestWriteAuditFieldsBounded(t *testing.T) {
+	h, toks := newAuthHarness(t, nil)
+	h.waitPointGood("sim01", "reg0")
+	h.actor = toks["operator"]
+
+	hugePoint := strings.Repeat("p", 5000)
+	hugeValue := strings.Repeat("v", 5000)
+	body := `{"writes":[{"point":"` + hugePoint + `","value":{"type":"string","text":"` + hugeValue + `"}}]}`
+	code, resp := h.do(http.MethodPost, "/api/v1/points/sim01/write", body)
+	if code != http.StatusOK {
+		t.Fatalf("write = %d %s", code, resp)
+	}
+
+	writes := findAction(auditItems(t, h.rt, 50), "point.write")
+	if len(writes) == 0 {
+		t.Fatal("oversized write left no audit record")
+	}
+	rec := writes[0]
+	// marker 是 "…(truncated)"（14 字节），留 64 字节余量足够。
+	if len(rec.Target) > len("sim01/")+maxAuditPointLen+64 {
+		t.Fatalf("audit target not bounded: %d bytes", len(rec.Target))
+	}
+	if len(rec.Detail["point"]) > maxAuditPointLen+64 {
+		t.Fatalf("audit detail.point not bounded: %d bytes", len(rec.Detail["point"]))
+	}
+	if len(rec.Detail["value"]) > maxAuditValueLen+64 {
+		t.Fatalf("audit detail.value not bounded: %d bytes", len(rec.Detail["value"]))
+	}
+	// 截断要留下可辨认的标记，而不是静默丢数据。
+	if !strings.Contains(rec.Detail["value"], "truncated") {
+		t.Fatalf("value truncation not marked: %q", rec.Detail["value"])
+	}
+}
+
+// TestTruncateForAuditRuneSafe 守护截断的 UTF-8 安全：审计链的 Hash 用原文计算，
+// 而 json.Marshal 会把非法 UTF-8 替换成 U+FFFD，若截断劈开多字节字符，存盘内容
+// 与哈希原文不一致，Verify 会误判断链。截断必须落在 rune 边界上。
+func TestTruncateForAuditRuneSafe(t *testing.T) {
+	s := strings.Repeat("中", 100)  // 每个 3 字节，共 300 字节
+	got := truncateForAudit(s, 10) // 10 不是 3 的倍数 → 必须回退到 9 字节
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated result is not valid UTF-8: %q", got)
+	}
+	if n := len(got); n > 10+len("…(truncated)") {
+		t.Fatalf("truncated length %d exceeds bound", n)
+	}
+	if !strings.Contains(got, "truncated") {
+		t.Fatalf("no truncation marker: %q", got)
+	}
+	// 未超界：原样返回，不加标记。
+	if got := truncateForAudit("short", 10); got != "short" {
+		t.Fatalf("under-limit changed: %q", got)
 	}
 }

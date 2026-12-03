@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"uic/internal/alarm"
 	"uic/internal/audit"
@@ -1922,19 +1923,29 @@ func (r *Runtime) Write(ctx context.Context, device string, items []httpapi.Writ
 	// 无法回答事后最重要的问题——**到底哪个点没写进去**。
 	for i, it := range items {
 		res := results[i]
+		// point 与 value 都来自客户端 body（point 是请求里的字符串、value 是
+		// string/bytes 时可任意长，仅受 MaxBodyBytes 约束）。审计里原样落这两个
+		// 字段，会让一条写请求把近 4MB 的字符串塞进审计记录（批量时逐项各一条），
+		// 几百条即可把真实审计记录挤出保留窗口（等保「审计记录保护」的可用性面），
+		// 并放大内存。配置里 point.id 最多 64 字节（model.idRe），更长的名字不可能
+		// 是真实点位；value 只需一个有界可读前缀。截断只影响审计摘要，不影响真正
+		// 写进设备的值。按 rune 边界截断，避免把多字节字符劈开——json.Marshal 会把
+		// 非法 UTF-8 替换成 U+FFFD，导致存盘内容与 chainDigest 计算的原文不一致、
+		// Verify 误报断链。
+		apt := truncateForAudit(it.Point, maxAuditPointLen)
 		detail := map[string]string{
 			"device": device,
-			"point":  it.Point,
-			"value":  it.Value.String(),
+			"point":  apt,
+			"value":  truncateForAudit(it.Value.String(), maxAuditValueLen),
 		}
 		if old, ok := r.Point(device, it.Point); ok && old.Quality == model.QualityGood {
-			detail["oldValue"] = old.Value.String()
+			detail["oldValue"] = truncateForAudit(old.Value.String(), maxAuditValueLen)
 		}
 		result, code, msg := "ok", "", ""
 		if !res.OK {
 			result, code, msg = "error", res.Code, res.Message
 		}
-		r.auditFrom(ctx, "point.write", device+"/"+it.Point, result, code, msg, detail)
+		r.auditFrom(ctx, "point.write", device+"/"+apt, result, code, msg, detail)
 	}
 	// 最后提交写结果：审计先落，保证「本地确实执行过」这件事有留痕，即使
 	// 提交失败。幂等键缺失时不提交——没有可重放的结论，也没有必要让一次
@@ -1947,6 +1958,30 @@ func (r *Runtime) Write(ctx context.Context, device string, items []httpapi.Writ
 		}
 	}
 	return results, nil
+}
+
+// maxAuditPointLen / maxAuditValueLen 是写审计里 point 与 value 摘要的最大字节
+// 数。配置里 point.id 最多 64 字节（model.idRe），故 point 取一个略大的上界即可；
+// value 取 512 字节足够容纳常见字符串/数值的可读表示。两者都只约束「审计摘要」，
+// 真正的写入值不受影响。见 Write 审计循环处的说明。
+const (
+	maxAuditPointLen = 128
+	maxAuditValueLen = 512
+)
+
+// truncateForAudit 把 s 截断到至多 max 字节，并在末尾标注截断。按 rune 边界
+// 截断，保证结果是合法 UTF-8——审计链的 Hash 由原文计算，而 json.Marshal 会把
+// 非法 UTF-8 替换成 U+FFFD，若截断劈开多字节字符，存盘内容与哈希原文不一致，
+// Verify 会误判断链。
+func truncateForAudit(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…(truncated)"
 }
 
 func (r *Runtime) idemGet(key string) ([]httpapi.WriteResult, bool) {

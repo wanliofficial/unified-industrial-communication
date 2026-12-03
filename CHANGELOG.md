@@ -310,6 +310,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **写审计字段有界（防审计日志撑爆与内存放大）**：`POST /api/v1/points/{device}/write` 的
+  写审计此前把客户端提供的 `point`（点位名）与 `value`（string/bytes 值）原样写入审计
+  记录的 `Target` / `detail.point` / `detail.value`。这两个字段仅受 `MaxBodyBytes` 约束、
+  可任意长（批量写逐项各记一条），一个客户端就能把数 MB 字符串塞进单条审计记录——几百条
+  即可把真实审计记录挤出保留窗口（等保「审计记录保护」的可用性面），并放大内存。
+
+  现在对写审计里的 `point`（`maxAuditPointLen`=128 字节）与 `value`（`maxAuditValueLen`=
+  512 字节）按 rune 安全截断，超长时追加 `…(truncated)` 标记（`internal/runtime`
+  `truncateForAudit`）。截断按 rune 边界回退，保证结果是合法 UTF-8——审计链的 Hash 用
+  原文计算、而 `json.Marshal` 会把非法 UTF-8 替换成 U+FFFD，若截断劈开多字节字符会导致
+  存盘内容与哈希原文不一致、`Verify` 误判断链。测试 `TestWriteAuditFieldsBounded`
+  （超长 point/value 均被截断到界内且带标记）、`TestTruncateForAuditRuneSafe`（多字节
+  截断仍合法 UTF-8）；3 个变异体（去 point 截断、去 value 截断、去掉 rune 边界回退改裸字节
+  切片）均先编译通过再变红、还原复绿。
+
 - **报警引擎定时协程的 panic 收敛**：`alarm.Engine.loop` 每 `sweep` 周期调 `Sweep`。
   per-rule recover（`evaluateLocked`）只覆盖单条规则的求值，`Sweep` 自身还持有 `e.mu`、
   调用 `e.now()`——这一层若 panic（例如一次异常的时间源实现），会从引擎定时协程冒到
