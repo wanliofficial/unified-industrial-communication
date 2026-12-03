@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **S7 驱动 TPKT 长度上界的回归测试**（资源滥用/输入校验）：S7（ISO-on-TCP）
+  的 TPKT 长度字段由对端给出，`readFrame` 会按它 `ReadFull(n-4)` 读取正文。长度
+  已收紧到 `[4, 8192]`（`if n < 4 || n > 8192`），但**没有测试钉住**：去掉任一侧
+  或把比较符写成 `<=`/`>=` 都不会被发现。新增
+  `TestReadFrameRejectsOversizeTPKTLength`（0/3/8193/65535 均在该正文之前判协议错，
+  断言没有去 `ReadFull` 那段并不存在的正文）与
+  `TestReadFrameAcceptsBoundaryTPKTLength`（恰为下限 4 的空帧与上限 8192 放行）；
+  4 个变异体（去上界、去下界、上界改 `>=`、下界改 `>`）均先编译通过再变红、还原复绿。
 - **MC（3E）驱动数据长度上界的回归测试**（资源滥用/输入校验）：MC 副头部之后
   的 16 位「数据长度」由对端决定，`framing.RoundTrip` 会按它 `ReadFull` 一段等长
   缓冲。长度此前已收紧到 `[2, 4096]`（`if dataLen < 2 || dataLen > 4096`），但
