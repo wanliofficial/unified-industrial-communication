@@ -392,9 +392,13 @@ func validateWatchdogFlags(stallAfter, heartbeat time.Duration) error {
 // 加并发连接硬上限（防远程 DoS）。
 //
 // 语义：
-//   - StateNew：计数 +1；若超过 max，立刻回退计数、关连接并记一条
-//     http_conn_rejected 日志（不排队、不排队等待）。正常突发不受影响——只有
-//     真的超过 max 的那部分新连接被拒。
+//   - StateNew：计数 +1；若超过 max，立刻关连接并记一条 http_conn_rejected
+//     日志（不排队、不等待）。**这里不能顺手把计数 -1**：net/http 的
+//     conn.serve 在 defer 里必然调用 setState(StateClosed)，连接被关掉后
+//     计数会在那里回退。若在拒绝分支先 -1、StateClosed 再 -1，每拒一条连接
+//     计数就净减 1——扫描器每撞一次上限就把有效上限悄悄抬高一个，累计下来
+//     open 变为负数，`open > max` 永不成立，这道防 DoS 的连接上限就被彻底
+//     解除（且过程完全静默：日志只看到「拒绝」，看不到上限已失效）。
 //   - StateClosed / StateHijacked：计数 -1（连接生命周期结束，释放名额）。
 //
 // 计数用 atomic，回调在 net/http 的多个 goroutine 上被并发调用。max 由配置
@@ -406,7 +410,7 @@ func newHTTPConnLimiter(max int, log *slog.Logger) func(net.Conn, http.ConnState
 		switch st {
 		case http.StateNew:
 			if open.Add(1) > limit {
-				open.Add(-1)
+				// 只关连接，不回退计数：随后的 StateClosed 负责回退，避免双扣。
 				log.Warn("http_conn_rejected", "reason", "max_connections",
 					"limit", max, "remote", c.RemoteAddr())
 				_ = c.Close()

@@ -310,6 +310,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **HTTP 管理端并发连接上限不再被双扣绕过（防远程 DoS 上限失效）**：`newHTTPConnLimiter`
+  用 `http.Server.ConnState` 回调给北向管理 HTTP 服务端加并发连接硬上限
+  （`server.maxConnections`，默认 1024）。此前 `StateNew` 超限分支在 `Close()` 之外又
+  `open.Add(-1)`，而 net/http 的 `conn.serve` 在 defer 里对每条被拒（已 `Close`）的
+  连接**必然**补发 `StateClosed` 再 `-1`——于是每拒一条连接计数就净减 1：扫描器每撞
+  一次上限就把有效上限悄悄抬高一个，累计后 `open` 变负、`open > max` 永不成立，这道
+  防 DoS 的连接上限被彻底解除且过程完全静默（日志只看到「拒绝」，看不到上限已失效）。
+  现拒绝分支只关连接，回退交给随后的 `StateClosed`。
+  `TestHTTPConnLimiterRejectsBeyondMax`/`TestHTTPConnLimiterMaxOne`/
+  `TestHTTPConnLimiterNoDoubleDecrementOnReject`（占满名额→拒一条→补发 `StateClosed`→
+  新连接仍被拒）；4 变异体（恢复双扣、删掉 `StateClosed` 回退、`>` 改 `>=`、彻底禁用
+  上限）均先编译通过再变红、还原复绿。
+
 - **审计查询游标加偏移上界（越界游标不再算出负数 `total`）**：`GET /api/v1/audit` 的
   `?cursor=` 是客户端可任意构造的输入（`?cursor=o<数字>`）。没有上界时，一个接近 `MaxInt`
   的偏移会让 `audit.Store.Query` 里的 `offset + limit + 1` **溢出成负数**：扫描循环立刻退出，

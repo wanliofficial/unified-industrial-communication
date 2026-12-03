@@ -72,7 +72,9 @@ func TestHTTPConnLimiterRejectsBeyondMax(t *testing.T) {
 		t.Fatal("connections within the limit must not be closed")
 	}
 
-	// 第三条超限：必须被关闭 + 记日志。
+	// 第三条超限：必须被关闭 + 记日志。真实生命周期里，这条被拒的连接在 conn.serve
+	// 的 defer 里随后也会发 StateClosed——名额正是靠它回退，拒绝分支不得抢先 -1。
+	buf.Reset()
 	cs(c3, http.StateNew)
 	if !c3.isClosed() {
 		t.Fatal("connection beyond the limit must be closed")
@@ -83,8 +85,12 @@ func TestHTTPConnLimiterRejectsBeyondMax(t *testing.T) {
 	if !strings.Contains(buf.String(), "10.0.0.3:3") {
 		t.Fatalf("rejection log must carry the remote addr, got: %s", buf.String())
 	}
+	buf.Reset()
+	cs(c3, http.StateClosed)
 
 	// c1 关闭后释放一个名额；再开一条新的应当放行（证明计数正确回退）。
+	// 真实生命周期：conn.serve 的 defer 在 c.close() 之后必然补发 StateClosed，
+	// 名额正是在这里回退（拒绝分支不得抢先 -1，否则会被双扣）。
 	cs(c1, http.StateClosed)
 	c4 := &fakeConn{id: 4, addr: "10.0.0.4:4"}
 	cs(c4, http.StateNew)
@@ -123,5 +129,40 @@ func TestHTTPConnLimiterMaxOne(t *testing.T) {
 	cs(c2, http.StateNew)
 	if !c2.isClosed() {
 		t.Fatal("second connection must be rejected when max=1")
+	}
+}
+
+// TestHTTPConnLimiterNoDoubleDecrementOnReject 守护一个双扣缺陷：net/http 在
+// conn.serve 的 defer 里对每条被拒（已被 Close）的连接也会发 StateClosed。若拒绝
+// 分支「先 -1、随后 StateClosed 再 -1」，每拒一条连接计数就净减 1，累计后 open 变
+// 负、`open > max` 永不成立，这道连接上限会被彻底解除。
+//
+// 复现场景：占满 max 个名额 → 再开一条被拒 → 模拟真实生命周期补发 StateClosed →
+// 此时名额必须仍然满（新的连接仍被拒）。旧实现在此会放行新连接。
+func TestHTTPConnLimiterNoDoubleDecrementOnReject(t *testing.T) {
+	log, _ := newTestLogger()
+	const max = 2
+	cs := newHTTPConnLimiter(max, log)
+
+	c1 := &fakeConn{addr: "10.0.0.1:1"}
+	c2 := &fakeConn{addr: "10.0.0.2:2"}
+	c3 := &fakeConn{addr: "10.0.0.3:3"}
+	cs(c1, http.StateNew)
+	cs(c2, http.StateNew)
+
+	// 第三条超限：拒绝并关连接。
+	cs(c3, http.StateNew)
+	if !c3.isClosed() {
+		t.Fatal("third connection must be rejected when limit is full")
+	}
+	// 真实 net/http 会随后发 StateClosed（serve defer 里 c.close() 后 setState）。
+	// 拒绝分支不得再 -1，否则与这次 -1 叠加成净 -2。
+	cs(c3, http.StateClosed)
+
+	// 名额仍被 c1/c2 占满：新的连接必须继续被拒。若计数被双扣漂成 0，这里会放行。
+	c4 := &fakeConn{addr: "10.0.0.4:4"}
+	cs(c4, http.StateNew)
+	if !c4.isClosed() {
+		t.Fatal("after a rejected connection's StateClosed, a new connection must still be rejected: the counter drifted negative and the cap is no longer enforced")
 	}
 }
