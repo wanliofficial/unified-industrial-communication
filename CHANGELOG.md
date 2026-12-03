@@ -775,6 +775,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestRevokedTokenDoesNotResetLockoutOrSession`（吊销后连发必须一路累积到 429 锁定，且
   `DumpState()` 的 sessions 必须为 0——证明吊销判定早于 `SessionAlive` 登记）；2 个变异体
   （吊销判定移回副作用之后 / 吊销前先 `SessionAlive`）均先编译通过再变红、还原复绿。
+- **`server.users[]` 省略 role 不再静默提权成 admin**：`validateServer` 原先把角色校验
+  直接委托给 `rbac.Parse(u.Role)`，而 `Parse("")` 为兼容「只有 `server.token` 一个凭据」
+  的老部署返回 admin。但该历史单凭据路径并不经过 `Parse`（由 `NewStore` 的 `legacyToken`
+  参数直接建 admin），`server.users[]` 则是引入 RBAC 时一起出现的多身份入口、从无「省略
+  role 也合法」的历史。于是「忘了写 role」的一条 `users[]` 条目会静默拿到 admin——把一次
+  配置笔误变成一次提权，且往往只在线上权限失控时才被发现。现在 `validateServer` 对
+  `users[]` 显式拒绝空白 role（`role is required (viewer/operator/admin)`），配置期
+  fail-closed（`Open` 启动加载与热更新 apply 都走 `Validate`）。测试
+  `TestValidateUsersRoleRequired`（空串与纯空白都拒绝）、`TestValidateUsersRoleValid`
+  （viewer/operator/admin/大小写均接受）、`TestValidateUsersRoleUnknown`（未知角色仍按
+  未知报错而非误报缺失）；2 个变异体（去掉空校验、改用不 TrimSpace 的裸比较）均先编译
+  通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

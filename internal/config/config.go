@@ -725,6 +725,15 @@ func (f *File) validateServer() error {
 			return fmt.Errorf("server.users[%d]: duplicate name %q", i, name)
 		}
 		seenUser[name] = true
+		// 角色必须显式声明。rbac.Parse("") 为兼容「只有 server.token 一个凭据」
+		// 的老部署返回 admin，但 server.users[] 是引入 RBAC 时才一起出现的多身份
+		// 产物、从来没有「省略 role 也合法」的历史；两者是不同的入口。若让 users[]
+		// 继承 Parse 的空串默认，一个「忘了写 role」的配置会静默拿到 admin——
+		// 把「少写一个字段」变成提权，且只在线上权限失控时才被发现。这里在配置期
+		// 直接拒绝，逼部署方显式选择最小权限角色。
+		if strings.TrimSpace(u.Role) == "" {
+			return fmt.Errorf("server.users[%d] (%s): role is required (viewer/operator/admin)", i, name)
+		}
 		if _, err := rbac.Parse(u.Role); err != nil {
 			return fmt.Errorf("server.users[%d] (%s): %w", i, name, err)
 		}
