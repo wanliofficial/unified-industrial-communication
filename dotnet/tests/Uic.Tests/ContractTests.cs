@@ -150,6 +150,8 @@ internal static class ContractTests
             OutboxDropReportsNotImplementedInsteadOfSilentSuccess));
         tests.Add(new TestCase("contract/diagnostics_network_reports_channel",
             DiagnosticsNetworkReportsChannel));
+        tests.Add(new TestCase("contract/logs_endpoint_filters_by_level_and_device",
+            LogsEndpointFiltersByLevelAndDevice));
     }
 
     // ------------------------------------------------------------------
@@ -5441,6 +5443,78 @@ internal static class ContractTests
                 "the channel protocol is reported");
             t.Equal("none", root.GetProperty("transport").GetString(),
                 "the channel transport is reported");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §诊断 :993 明写：`GET /api/v1/logs` 是「环形缓冲日志，按
+    /// <c>level</c> / <c>device</c> / <c>limit</c> 过滤」。这个端点上**零 HTTP 覆盖**：
+    /// 日志端点没有任何 contract 用例发过它；provider 级的 <c>RingBufferReturnsNewestFirst</c>
+    /// 只测了 limit / 最新在前 / capacity，从没测过 <c>level</c> 这一维，也没走 HTTP。
+    ///
+    /// 三个参数各自是一行独立过滤逻辑（端点 <c>level</c>/<c>device</c>/<c>limit</c> 与
+    /// provider 里 <c>Severity &lt; Severity(min)</c> 的「最低级别」语义），逐条扰动互不牵连：
+    /// <c>level</c> 传 <c>warning</c> 时按最低级别过滤、要排除更低的 Information（不是精确匹配）；
+    /// <c>device</c> 精确匹配、排除别的设备；<c>limit</c> 截断。用两台不同设备、都带可区分的
+    /// 级别与消息，才能把「过滤掉了什么」逐条证出来。边缘设备上「翻日志」是最常见的排障动作，
+    /// 过滤失效会返回一堆别的设备或更低级别的噪声，很难第一时间定位。
+    /// </summary>
+    private static Task LogsEndpointFiltersByLevelAndDevice(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 直接往运行时共用的环形缓冲里播种，绕过采样噪声，保证用例确定可证。
+            // host.Runtime.Logs 与端点 ctx.Logs 是同一个 ring 实例。
+            var ring = host.Runtime.Logs;
+            ring.Add(new LogEntry(ring.NextSeq(), DateTimeOffset.UtcNow, "Information", "uic.test",
+                "alpha-info", null, "logdev-a"));
+            ring.Add(new LogEntry(ring.NextSeq(), DateTimeOffset.UtcNow, "Warning", "uic.test",
+                "alpha-warn", null, "logdev-a"));
+            ring.Add(new LogEntry(ring.NextSeq(), DateTimeOffset.UtcNow, "Warning", "uic.test",
+                "beta-warn", null, "logdev-b"));
+            ring.Add(new LogEntry(ring.NextSeq(), DateTimeOffset.UtcNow, "Error", "uic.test",
+                "beta-error", null, "logdev-b"));
+
+            // ① device 过滤 + 排序 + 级别字段：只剩 logdev-a 的两条，logdev-b 的
+            //    beta-warn/beta-error 被排除。
+            using (var byDevice = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/logs?device=logdev-a"), t.Ct)))
+            {
+                var items = byDevice.RootElement.GetProperty("items");
+                t.Equal(2, items.GetArrayLength(), "the device filter excludes the other device's entries");
+                t.Contains(items[0].GetProperty("message").GetString(), "alpha-warn",
+                    "entries come back newest-first");
+                t.Equal("Warning", items[0].GetProperty("level").GetString(),
+                    "the level name is carried through");
+            }
+
+            // ② level 是最低级别：warning 排除更低的 Information，logdev-a 只剩 1 条。
+            //    （删掉 level 过滤会返回 2 条；把比较方向反过来会返回 0 条，两个方向都会 FAIL。）
+            using (var byLevel = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/logs?device=logdev-a&level=warning"), t.Ct)))
+            {
+                t.Equal(1, byLevel.RootElement.GetProperty("items").GetArrayLength(),
+                    "level filters out lower severities (Information excluded under 'warning')");
+            }
+
+            // ③ level 是「最低级别」而非精确匹配：warning 放行 Warning 与更高的 Error，
+            //    所以 logdev-b 的 beta-warn + beta-error 都在（改成精确匹配只剩 1 条）。
+            using (var warnAndAbove = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/logs?device=logdev-b&level=warning"), t.Ct)))
+            {
+                t.Equal(2, warnAndAbove.RootElement.GetProperty("items").GetArrayLength(),
+                    "level is a minimum floor: Warning and higher Error both pass");
+            }
+
+            // ④ limit 截断：logdev-b 有两条，limit=1 只回 1 条。
+            using (var limited = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/logs?device=logdev-b&limit=1"), t.Ct)))
+            {
+                t.Equal(1, limited.RootElement.GetProperty("items").GetArrayLength(),
+                    "limit caps the number of entries returned");
+            }
         });
     }
 

@@ -999,6 +999,16 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 `logging.file.enabled`，即可额外得到按大小轮转的 JSON 行文件（见
 [configuration.md](configuration.md#logging)）。
 
+`/api/v1/logs` 的三个过滤参数由 `contract/logs_endpoint_filters_by_level_and_device` 逐条钉住
+（此前该端点零 HTTP 覆盖，provider 级用例也从未测过 `level`）：`level` 是**最低级别**而非精确
+匹配（`warning` 放行 Warning 与更高的 Error，排除更低的 Information）；`device` 精确匹配、排除
+别的设备；`limit` 截断且默认 200。用两台设备播种可区分的级别/消息，六条断言各对应一处独立
+分支——设备过滤（删后 `<2>, got <4>`）、按时间倒序（改最旧在前 → 首条变成 `alpha-info`）、
+`level` 字段透传（错误地取自 category → `expected <"Warning">, got <"uic.test">`）、`level` 最低
+级别过滤（删后 `<1>, got <2>`）、`level` 是下界而非精确匹配（改成精确匹配 → `<2>, got <1>`）、
+`limit` 截断（忽略后 `<1>, got <2>`），六处分别扰动、恢复后 PASS。过滤失效会返回一堆别的设备
+或更低级别的噪声，把一条本该一眼定位的报错埋进几百行里。
+
 ## SSE
 
 `GET /api/v1/stream?points=meter-1/voltage,meter-2/*&quality=good&heartbeat=15`
