@@ -28,6 +28,9 @@ internal static class OpcUaTests
         tests.Add(new TestCase("opcua/anonymous_session_read_write_subscribe", RunAsync, Flag: "opcua"));
     }
 
+    /// <summary>自定义设备对象类型名，须与 UicNodeManager 的 DeviceTypeName 常量一致。</summary>
+    private const string DeviceTypeName = "DeviceType";
+
     private static async Task RunAsync(TestContext t)
     {
         const string site = "opcua-site";
@@ -82,6 +85,18 @@ internal static class OpcUaTests
             t.Equal("虚拟设备", devices[0].DisplayName.Text, "device display name comes from the config");
             t.Equal($"{site}.v1", devices[0].NodeId.Identifier?.ToString(), "device node id is site-scoped");
 
+            // 设备节点必须带「自定义类型定义」：TypeDefinition 是网关自定义的 DeviceType
+            //（FolderType 的子类型），不是裸 FolderType。§3.3「设备节点带类型定义」此前零断言：
+            // 把 device 的 TypeDefinitionId 改回 FolderType，OPC UA 客户端按类型筛选就找不到设备，
+            // 而 browse 只看 DisplayName/node id 的用例照常全绿。
+            var deviceType = ExpandedNodeId.ToNodeId(devices[0].TypeDefinition, session.NamespaceUris);
+            t.Equal(new NodeId(DeviceTypeName, uicNode.NamespaceIndex), deviceType,
+                "the device node carries the custom DeviceType, not a bare FolderType");
+            // 自定义类型本身也要真的存在并能被浏览到（否则客户端按类型反查会扑空）。
+            var typeFolder = Browse(session, ObjectIds.ObjectTypesFolder, ReferenceTypeIds.HasSubtype);
+            t.Ok(typeFolder.Any(r => r.DisplayName.Text == DeviceTypeName),
+                "the custom DeviceType is registered under ObjectTypes");
+
             var points = Browse(session,
                 ExpandedNodeId.ToNodeId(devices[0].NodeId, session.NamespaceUris),
                 ReferenceTypeIds.HasComponent);
@@ -89,6 +104,16 @@ internal static class OpcUaTests
             var pointIds = points.Select(p => p.NodeId.Identifier?.ToString()).ToArray();
             t.Ok(pointIds.Contains($"{site}.v1.temp"), $"the device exposes temp (got {string.Join(", ", pointIds)})");
             t.Ok(pointIds.Contains($"{site}.v1.flag"), "the device exposes flag");
+
+            // 点位必须是 BaseDataVariableState（BaseDataVariableType），§3.3「点位是 BaseDataVariableState」
+            // 此前零断言：把 point 的 TypeDefinitionId 换成 FolderType，客户端按变量类型筛选就取不到点位，
+            // browse 照常列出它们。逐点核对类型定义，证明它们确实是变量节点而非被摆错的文件夹节点。
+            foreach (var point in points)
+            {
+                var type = ExpandedNodeId.ToNodeId(point.TypeDefinition, session.NamespaceUris);
+                t.Equal(VariableTypeIds.BaseDataVariableType, type,
+                    $"point {point.NodeId.Identifier} is a BaseDataVariableState");
+            }
 
             // ---- 读 ----
             var temperatureId = new NodeId($"{site}.v1.temp", uicNode.NamespaceIndex);
