@@ -459,6 +459,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   不发数据，首读被截止唤醒）、`TestAcceptReapsSilentPeer`（端到端：只 TCP 连上
   不发 ClientHello，Accept 侧首读超时回收）；3 个变异体（不设截止、清截止改成
   未来时刻、Accept 退回裸连接）均先编译通过再变红、还原复绿。
+- **OPC UA Read/Write 请求补应用层操作数上限，收窄单条请求的最坏工作量**：codec 层
+  已用 `decodeArrayLen` 给数组设了硬上限（`BrowseRequest.Nodes` 256、
+  `ReadRequest`/`WriteRequest.Nodes` 4096），所以「单条请求塞进十万个操作」并不成立。
+  但 4096 对 **Write** 仍过于宽松：网关模式下每个可写节点的 `OnWrite` 会串行走到
+  南向设备（单次可达秒级），一条 4096 节点的 Write 请求就能让这条连接占用数小时并
+  反复捶打同一设备（可用性 DoS）。现加统一的 `maxOperationsPerRequest`（1000，比
+  codec 的 4096 更紧）：超限即整条回 `BadTooManyOperations`、不进入逐操作处理，
+  单条请求的最坏工作量被收窄；Read 侧同时限制一次性分配的结果切片大小，Browse 因
+  codec 已限 256 而本就不会触发。测试 `TestReadOverLimitFaults`/
+  `TestReadAtLimitSucceeds`（恰好等于上限仍正常处理，锁住「>」而非「>=」的边界）/
+  `TestWriteOverLimitFaults`/`TestBrowseAlreadyBoundedByCodec`（锁住 codec 既有 256
+  硬上限，诚实登记）；3 个变异体（去 Read 上限、去 Write 上限、边界写成 >=）均先
+  编译通过再变红、还原复绿。
 - **OPC UA Publish 并发上限 + 订阅参数修订封顶，堵住「单条连接内协程放大」与
   「长轮询挂数年」**：两处相互放大的远程资源缺口。①`handleConn` 为每条 Publish 请求
   各开一个长轮询协程（挂到订阅生命周期），而 `MaxClients` 封的是连接数、封不住单条

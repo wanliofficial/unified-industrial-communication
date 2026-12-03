@@ -33,6 +33,18 @@ import (
 // 一个站点的 SCADA/诊断客户端，又给误开连接的洪水留了硬边界。
 const defaultMaxClients = 128
 
+// maxOperationsPerRequest 限制单条 Read/Write/Browse 请求里携带的节点数（应用层
+// 上限，比 codec 层的数组硬上限更紧）。
+//
+// 事实核对：codec 的 decodeArrayLen 已给各数组设了硬上限——BrowseRequest.Nodes 为
+// 256、ReadRequest/WriteRequest.Nodes 为 4096，所以「单条请求塞进 10^5 个操作」
+// 并不成立。但 4096 对 Write 仍过于宽松：网关模式下每个可写节点的 OnWrite 会串行
+// 走到南向设备（单次可达秒级），一条 4096 节点的 Write 请求就能让这条连接占用
+// 数小时并反复捶打同一设备（可用性 DoS）。这里在应用层再加一道更紧的统一上限，
+// 把单条请求的最坏工作量收窄；Read 侧主要限制一次性分配的结果切片大小，Browse
+// 因 codec 已限 256 而本就不会触发。1000 对常规 SCADA 批量操作足够宽裕。
+const maxOperationsPerRequest = 1000
+
 // Node 是地址空间里的一个节点。
 //
 // 只有两种节点：对象（目录，靠 Parent 组成树）与变量（有值、可读、可能
@@ -705,6 +717,15 @@ func (s *Server) fault(h *ua.RequestHeader, handle uint32, code ua.StatusCode, m
 	return f.Encode()
 }
 
+// tooManyOperations 在单条请求的操作数超过 maxOperationsPerRequest 时返回一条
+// BadTooManyOperations 服务级故障（code 非零）。调用方据此直接回包，不再进入
+// 逐操作处理——把「超大批量」在入口挡住，避免后续的 O(操作数×地址空间) CPU
+// 放大与超长持锁。返回 (responseServiceID, body)。
+func (s *Server) tooManyOperations(handle uint32, n int) (uint32, []byte) {
+	return ua.SvcServiceFaultResponse, s.fault(nil, handle, ua.StatusBadTooManyOperations,
+		fmt.Sprintf("too many operations in one request: %d > %d", n, maxOperationsPerRequest))
+}
+
 func (s *Server) checkSession(sess *session, token ua.NodeID, handle uint32) (uint32, []byte) {
 	if sess.sessionID == 0 || token.IsNull() || token.ID != sess.sessionID {
 		return ua.SvcServiceFaultResponse, s.fault(nil, handle, ua.StatusBadSessionIDInvalid, "session not found")
@@ -818,6 +839,9 @@ func (s *Server) handleRead(sess *session, body []byte) (uint32, []byte) {
 	if id, f := s.checkSession(sess, req.Header.AuthenticationToken, req.Header.RequestHandle); f != nil {
 		return id, f
 	}
+	if len(req.Nodes) > maxOperationsPerRequest {
+		return s.tooManyOperations(req.Header.RequestHandle, len(req.Nodes))
+	}
 
 	now := time.Now()
 	values := make([]ua.DataValue, len(req.Nodes))
@@ -881,6 +905,9 @@ func (s *Server) handleWrite(sess *session, body []byte) (uint32, []byte) {
 	}
 	if id, f := s.checkSession(sess, req.Header.AuthenticationToken, req.Header.RequestHandle); f != nil {
 		return id, f
+	}
+	if len(req.Nodes) > maxOperationsPerRequest {
+		return s.tooManyOperations(req.Header.RequestHandle, len(req.Nodes))
 	}
 
 	type planned struct {
@@ -976,6 +1003,9 @@ func (s *Server) handleBrowse(sess *session, body []byte) (uint32, []byte) {
 	}
 	if id, f := s.checkSession(sess, req.Header.AuthenticationToken, req.Header.RequestHandle); f != nil {
 		return id, f
+	}
+	if len(req.Nodes) > maxOperationsPerRequest {
+		return s.tooManyOperations(req.Header.RequestHandle, len(req.Nodes))
 	}
 
 	s.mu.RLock()
