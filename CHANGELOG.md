@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **MC（3E）驱动数据长度上界的回归测试**（资源滥用/输入校验）：MC 副头部之后
+  的 16 位「数据长度」由对端决定，`framing.RoundTrip` 会按它 `ReadFull` 一段等长
+  缓冲。长度此前已收紧到 `[2, 4096]`（`if dataLen < 2 || dataLen > 4096`），但
+  **没有测试钉住**：去掉任一侧或把 `<`/`>` 写成 `<=`/`>=` 都不会被发现。新增
+  `TestRoundTripRejectsOversizeDataLen`（0/1/4097/65535 均在该正文之前判协议错）
+  与 `TestRoundTripAcceptsBoundaryDataLen`（恰为下限 2 与上限 4096 放行）；4 个
+  变异体（去上界、去下界、上界改 `>=`、下界改 `>`）均先编译通过再变红、还原复绿。
 - **OPC UA 驱动入站报文上界的回归测试**（资源滥用/输入校验）：驱动的
   `readSecureMessage`/`readConnMessage` 在 `transport.Stream.ReadFull(int(ch.Size)-8)`
   之前，把服务端声明的 `MessageSize` 收紧到协商的接收缓冲 **`bufferSize`(65535)**。
