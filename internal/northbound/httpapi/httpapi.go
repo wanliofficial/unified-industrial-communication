@@ -1369,7 +1369,20 @@ const maxRequestIDLen = 128
 // 注入与日志伪造），又把长度钉死在一个短标识的量级。不合法时不报错——请求 ID
 // 是便利功能，不值得让整个请求失败，退回服务端生成即可。
 func safeRequestID(s string) bool {
-	if s == "" || len(s) > maxRequestIDLen {
+	return isSafeHeaderToken(s, maxRequestIDLen)
+}
+
+// maxIdempotencyKeyLen 是接受客户端 X-Idempotency-Key 的最大长度。幂等键是写入
+// 去重的短标识（通常就是 UUID）：它会进入 runtime 的幂等表（512 条上限）作为
+// map key，集群模式下还会随写请求进 raft 日志与快照复制到各副本。把它留给客户端
+// 意味着对方可塞到 MaxHeaderBytes（默认 1MiB）那么长——几百条这样的请求即可撑出
+// 数百 MiB 内存，集群里还会把超大键复制进日志/快照。与 X-Request-Id 同量级定长。
+const maxIdempotencyKeyLen = 128
+
+// isSafeHeaderToken 报告 s 是否是可安全采用的短标识（长度有界、仅可见安全字符）。
+// 同时挡住换行/控制字符（响应头注入与日志伪造）与超长放大。空串返回 false。
+func isSafeHeaderToken(s string, max int) bool {
+	if s == "" || len(s) > max {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -1701,6 +1714,13 @@ func (s *Server) writeBatch(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) doWrite(w http.ResponseWriter, r *http.Request, device string, items []WriteItem) error {
 	ctx := r.Context()
 	if idem := r.Header.Get("X-Idempotency-Key"); idem != "" {
+		// 幂等键会被当作 runtime 幂等表的 map key、并在集群模式下随写请求进
+		// raft 日志/快照。与 X-Request-Id 不同，这里不静默丢弃：静默忽略会让客户端
+		// 以为「已去重」而实际没有，重试语义被破坏。长度/字符不合规一律 400。
+		if !isSafeHeaderToken(idem, maxIdempotencyKeyLen) {
+			return Errf(http.StatusBadRequest, "request.invalid",
+				"X-Idempotency-Key must be 1..%d characters of [A-Za-z0-9-_.:/=+@]", maxIdempotencyKeyLen)
+		}
 		ctx = context.WithValue(ctx, idemKey{}, idem)
 	}
 	results, err := s.be.Write(ctx, device, items)

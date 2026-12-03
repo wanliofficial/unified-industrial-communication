@@ -580,6 +580,61 @@ func TestWriteOneAndBatch(t *testing.T) {
 	}
 }
 
+// TestWriteRejectsBadIdempotencyKey 守护 X-Idempotency-Key 的有界与字符集：该键
+// 会作为 runtime 幂等表的 map key（512 条上限）、集群模式下还随写请求进 raft
+// 日志/快照复制。此前未做任何校验，客户端可塞到 MaxHeaderBytes（默认 1MiB）那么
+// 长——几百条即可撑出数百 MiB 内存、把超大键复制进日志/快照（与 X-Request-Id
+// 放大同类）。与 X-Request-Id 不同，非法键不静默丢弃而是 400：静默忽略会让客户端
+// 以为「已去重」而实际没有，破坏重试语义。
+func TestWriteRejectsBadIdempotencyKey(t *testing.T) {
+	s, be := newServer(t, Options{})
+	called := false
+	be.writeFn = func(_ context.Context, _ string, items []WriteItem) ([]WriteResult, error) {
+		called = true
+		return []WriteResult{{Point: items[0].Point, OK: true, Quality: model.QualityGood}}, nil
+	}
+	body := `{"point":"p1","value":{"type":"float32","num":1}}`
+
+	post := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/points/d1/p1/write", strings.NewReader(body))
+		req.Header.Set("X-Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 正常键：放行，且键透传到后端。
+	if rec := post("idem-1"); rec.Code != http.StatusOK {
+		t.Fatalf("valid key code = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !called {
+		t.Fatal("valid key must reach the backend")
+	}
+
+	// 超长：1MiB 级别的键必须被拒，且后端不被调用。
+	called = false
+	if rec := post(strings.Repeat("x", maxIdempotencyKeyLen+1)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized key code = %d, want 400", rec.Code)
+	}
+	if called {
+		t.Fatal("oversized key must be rejected before reaching the backend")
+	}
+
+	// 含控制字符（换行）：挡住头注入/日志伪造。
+	called = false
+	if rec := post("idem\ninjected"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("control-char key code = %d, want 400", rec.Code)
+	}
+	if called {
+		t.Fatal("control-char key must be rejected before reaching the backend")
+	}
+
+	// 恰好等于上限：放行（边界）。
+	if rec := post(strings.Repeat("y", maxIdempotencyKeyLen)); rec.Code != http.StatusOK {
+		t.Fatalf("at-limit key code = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestBadJSONRejected(t *testing.T) {
 	s, _ := newServer(t, Options{})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/points/d1/write", strings.NewReader(`{"writes":`))

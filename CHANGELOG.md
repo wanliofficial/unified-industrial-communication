@@ -853,6 +853,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   测试 `TestQueryAggregatesScanBounded`（超限置 Truncated 且扫描量止于上限、
   恰好上限不命中边界）；3 个变异体（去掉上限、边界写 `>=`、置停但不置
   `Truncated`）均先编译通过再变红、还原复绿。
+- **`X-Idempotency-Key` 有界且仅含安全字符**：写请求的幂等键此前不校验，直接
+  拼进 runtime 幂等表的 map key（512 条上限），集群模式下还随写请求进 raft 日志
+  与快照复制到各副本。它来自客户端头、可达 `MaxHeaderBytes`（默认 1MiB），几百条
+  即可撑出数百 MiB 内存、并把超大键复制进日志/快照（与 `X-Request-Id` 放大同类）。
+  
+  现在 `doWrite` 用 `isSafeHeaderToken`（长度 ≤128、仅 `[A-Za-z0-9-_.:/=+@]`）校验；
+  与 `X-Request-Id` 不同，非法键不静默丢弃而是整条 400——静默忽略会让客户端以为
+  「已去重」而实际没有、破坏重试语义。
+  
+  测试 `TestWriteRejectsBadIdempotencyKey`（正常键透传、超长拒且后端不被调用、
+  含换行控制字符拒、恰好上限放行）；3 个变异体（去掉校验、边界写 `>=`、去掉
+  字符集检查）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 
