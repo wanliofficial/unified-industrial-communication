@@ -2107,10 +2107,44 @@ func TestAuthRevokeAllRejectsMalformedBody(t *testing.T) {
 		t.Fatalf("admin got revoked by a malformed body: %d", rec.Code)
 	}
 
-	// 空 body 仍然合法：等价于无豁免（这是文档化行为，不能因噎废食）。
+	// 空 body 仍然合法：等价于 except 为空。但调用方自己始终豁免——旧实现把
+	// 「空 except」当成「无豁免全部吊销」，会把执行 revoke-all 的管理员也一起踢
+	// 下线，多副本部署里等于把所有 admin 锁死。现在空 body 也必须保住调用方。
 	code, body = doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all", "")
 	if code != http.StatusOK {
 		t.Fatalf("empty body = %d %s, want 200", code, body)
+	}
+	if rec := doGet(t, s, tokAdmin, "192.0.2.1:1234"); rec.Code != http.StatusOK {
+		t.Fatalf("calling admin was locked out by empty-except revoke-all: %d", rec.Code)
+	}
+}
+
+// TestAuthRevokeAllEmptyExceptKeepsCaller 专门守护「吊销全部时调用方自动豁免」：
+// 无论 except 是否提供，执行吊销的管理员自己的会话都必须存活，否则一次忘传
+// except 的调用就能把所有 admin 锁死。
+func TestAuthRevokeAllEmptyExceptKeepsCaller(t *testing.T) {
+	tokAdmin := "admin-selfkeep-123456"
+	tokOther := "otheradmin-12345678"
+	users := []auth.User{
+		{Name: "admin", Role: rbac.RoleAdmin, Token: tokAdmin},
+		{Name: "backup", Role: rbac.RoleAdmin, Token: tokOther},
+	}
+	st, err := auth.NewStore(users, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(t, Options{Auth: auth.NewReloadable(st)})
+
+	// 空 except：吊销「非调用方」的所有会话，但调用方 admin 必须存活。
+	code, body := doAs(t, s, tokAdmin, http.MethodPost, "/api/v1/auth/revoke-all", "")
+	if code != http.StatusOK {
+		t.Fatalf("revoke-all (empty except) = %d %s", code, body)
+	}
+	if rec := doGet(t, s, tokAdmin, "192.0.2.1:1234"); rec.Code != http.StatusOK {
+		t.Fatalf("calling admin locked out by empty-except revoke-all: %d", rec.Code)
+	}
+	if rec := doGet(t, s, tokOther, "192.0.2.1:1234"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("non-calling admin should be revoked, got %d", rec.Code)
 	}
 }
 

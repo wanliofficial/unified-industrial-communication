@@ -155,9 +155,9 @@ func (r *Reloadable) RevokeUser(user string) int {
 }
 
 // RevokeAll 吊销全部会话，except 除外（用于「吊销所有会话但保留调用方自己」，
-// 避免管理员在处置事件时把自己踢下线）。返回被吊销的 Token 条数（幂等：已吊销
-// 的 Token 不计入返回值）。
-func (r *Reloadable) RevokeAll(except [32]byte) int {
+// 避免管理员在处置事件时把自己踢下线）。except 可传多个（调用方 + 请求里额外
+// 豁免的他人 Token）。返回被吊销的 Token 条数（幂等：已吊销的 Token 不计入返回值）。
+func (r *Reloadable) RevokeAll(except ...[32]byte) int {
 	if r == nil {
 		return 0
 	}
@@ -165,9 +165,19 @@ func (r *Reloadable) RevokeAll(except [32]byte) int {
 	r.revMu.Lock()
 	defer r.revMu.Unlock()
 	now := time.Now()
+	// 豁免集合：调用方与请求里额外指定的 Token 都不吊销。用切片线性查找即可——
+	// except 至多两三个，远小于凭据表规模，不值得为它建 map。
+	exempt := func(s [32]byte) bool {
+		for _, e := range except {
+			if s == e {
+				return true
+			}
+		}
+		return false
+	}
 	n := 0
 	for _, s := range sums {
-		if s == except {
+		if exempt(s) {
 			continue
 		}
 		if _, exists := r.revoked[s]; !exists {

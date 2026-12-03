@@ -73,8 +73,8 @@ type Credentials interface {
 	Revoked(sum [32]byte) bool
 	// RevokeUser 吊销指定用户的全部会话，返回吊销条数。
 	RevokeUser(user string) int
-	// RevokeAll 吊销全部会话（except 除外），返回吊销条数。
-	RevokeAll(except [32]byte) int
+	// RevokeAll 吊销全部会话（except 可多个：调用方 + 请求额外豁免），返回吊销条数。
+	RevokeAll(except ...[32]byte) int
 }
 
 // Auditor 是 HTTP 层的审计出口。runtime 实现它；测试可以用假实现。
@@ -642,6 +642,10 @@ type Actor struct {
 	Role      rbac.Role
 	Remote    string
 	RequestID string
+	// TokenHash 是当前会话 Token 的 sha256（不落明文）。用于「吊销全部会话时
+	// 自动豁免调用方自己」——否则一次忘传 except 的 revoke-all 就会把执行它的
+	// 管理员也一起踢下线，多副本部署里等于把所有 admin 锁死。
+	TokenHash [32]byte
 }
 
 // ActorFrom 从 context 取出调用方身份。ok=false 表示请求未经过认证流程
@@ -769,7 +773,7 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 		}
 		s.opt.Policy.RecordSuccess(s.clientIP(r), sum)
 	}
-	return Actor{User: p.User, Role: p.Role}, true
+	return Actor{User: p.User, Role: p.Role, TokenHash: sum}, true
 }
 
 // clientIP 提取真实客户端 IP。policy 已配置时用它（支持可信代理 XFF）；
@@ -925,7 +929,7 @@ func (s *Server) authRevokeAll(w http.ResponseWriter, r *http.Request) error {
 	}
 	actor, _ := ActorFrom(r.Context())
 	var req struct {
-		Except string `json:"except"` // 要豁免的 Token 原文（明文），留空=全部吊销
+		Except string `json:"except"` // 额外豁免的 Token 原文（明文），留空=仅豁免调用方自己
 	}
 	// 空 body 合法（等价于 except 为空）；但畸形/超大 body 必须拒绝——旧实现
 	// 用 `_ = Decode` 吞掉错误，一个截断的 `{"except":` 会被当成「无豁免」，
@@ -934,11 +938,15 @@ func (s *Server) authRevokeAll(w http.ResponseWriter, r *http.Request) error {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		return Errf(http.StatusBadRequest, "auth.bad_request", "invalid JSON body: %v", err)
 	}
-	var except [32]byte
+	// 调用方自己始终豁免：except 只用于「额外豁免他人」，绝不用于「把自己踢掉」。
+	// 忘传 except 时若只按请求里的 except 吊销，会把执行吊销的管理员一并下线——
+	// revoke-all 的语义本就是「保住处置者、清掉其它会话」，把调用方一起吊销是一个
+	// 把全部 admin 锁死的脚枪。请求里显式给了 except 时以它为准，并叠加调用方底线。
+	except := [][32]byte{actor.TokenHash}
 	if req.Except != "" {
-		except = sha256.Sum256([]byte(req.Except))
+		except = append(except, sha256.Sum256([]byte(req.Except)))
 	}
-	n := s.opt.Auth.RevokeAll(except)
+	n := s.opt.Auth.RevokeAll(except...)
 	if s.opt.Audit != nil {
 		s.opt.Audit.AuditHTTP(r.Context(), AuditEvent{
 			User:      actorName(actor),

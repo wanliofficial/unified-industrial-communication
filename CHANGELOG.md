@@ -816,6 +816,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   拒绝 / legacy 同哈希跳过且只留一条）、`TestValidateUsersDuplicateCredentialByHash`
   （配置期同样三态）；4 个变异体（去掉 `NewStore` 的 seenSum 检查、legacy 不再
   查 seenHash、去掉配置期哈希检查、去掉 legacy 跳过）均先编译通过再变红、还原复绿。
+- **`POST /auth/revoke-all` 始终豁免调用方，堵住把所有 admin 锁死的脚枪**：
+  `revoke-all` 的 `except` 是可选字段，旧实现把「空 except」当成「无豁免、全部
+  吊销」——于是执行吊销的管理员自己也被一并下线。多副本部署里一次忘传 `except`
+  就能把所有 admin 全部锁死，把一个「及时关闭会话」的处置动作变成可用性事故。
+  现在 `authenticate` 把当前会话 Token 的 sha256 放进 `Actor.TokenHash`，
+  `authRevokeAll` 把它作为**恒定豁免**再叠加请求里额外的 `except`（`RevokeAll`
+  改为可变参、支持多豁免）：调用方自己永远保活，其余会话照常吊销。测试
+  `TestAuthRevokeAllEmptyExceptKeepsCaller`（空 except：调用方存活、非调用方
+  admin 被吊销）；3 个变异体（不豁免调用方、`authenticate` 不填 `TokenHash`、
+  `RevokeAll` 忽略豁免集）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 
