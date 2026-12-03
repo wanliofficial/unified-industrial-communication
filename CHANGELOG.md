@@ -310,6 +310,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **审计查询游标加偏移上界（越界游标不再算出负数 `total`）**：`GET /api/v1/audit` 的
+  `?cursor=` 是客户端可任意构造的输入（`?cursor=o<数字>`）。没有上界时，一个接近 `MaxInt`
+  的偏移会让 `audit.Store.Query` 里的 `offset + limit + 1` **溢出成负数**：扫描循环立刻退出，
+  而 `total` 被算成 `offset+limit`（负数）返回——审计复核工具会拿到「总数为负、页为空」的
+  自相矛盾结果，且溢出绕过了「多取一条判断下一页」的不变量。存储的字节上限把真实记录数钉在
+  几十万条，因此新增 `maxCursorOffset`（`1<<24`，约 1677 万）远超任何可达偏移：超出即判非法
+  游标（`ErrInvalidQuery` → 400），恰好上限仍是合法偏移，真实分页不受影响。
+  `TestQueryRejectsAbsurdCursor` 断言 `MaxInt` 与超限游标被拒、恰好上限放行且 `total` 非负、
+  `o1` 正常分页；4 个变异体（去掉上界、`>` 改 `>=`、上界放大 1024 倍、上界归零）均先编译
+  通过再变红、还原复绿。
+
 - **拒绝类审计限速与计数聚合（防未授权者淹没/覆盖审计记录）**：`guard` 的三条拒绝路径
   （429 per-IP 锁定、401 未认证、403 越权）都经 `auditDenied` 写审计，其中 401/429 **不需要
   凭据**，换源地址即可无限重复。此前每条拒绝都落一条审计记录，等于把一次低成本 HTTP 请求

@@ -1437,6 +1437,16 @@ func encodeCursor(off int) string {
 	return "o" + strconv.Itoa(off)
 }
 
+// maxCursorOffset 是分页游标允许的最大偏移。
+//
+// 游标是客户端可任意构造的输入（`?cursor=o<数字>`）。不做上界时，一个接近
+// MaxInt 的偏移会让 Query 里的 `offset + limit + 1` 溢出成负数——扫描循环
+// 立刻退出、`total` 被算成 `offset+limit`（负数）返回给调用方。虽然不会 panic，
+// 但审计复核工具会拿到「总数为负、页为空」这种自相矛盾的结果，且溢出绕过了
+// 「多取一条判断下一页」的不变量。真实记录数被存储的字节上限钉在几十万条，
+// 1<<24（约 1677 万）远超任何可达偏移；超出即视为非法游标。
+const maxCursorOffset = 1 << 24
+
 func decodeCursor(s string) (int, error) {
 	if s == "" {
 		return 0, nil
@@ -1445,7 +1455,7 @@ func decodeCursor(s string) (int, error) {
 		return 0, fmt.Errorf("%w: bad cursor", ErrInvalidQuery)
 	}
 	n, err := strconv.Atoi(s[1:])
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > maxCursorOffset {
 		return 0, fmt.Errorf("%w: bad cursor", ErrInvalidQuery)
 	}
 	return n, nil

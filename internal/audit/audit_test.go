@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -339,6 +340,37 @@ func TestQueryRejectsBadInput(t *testing.T) {
 	now := time.Now()
 	if _, err := s.Query(Filter{From: now, To: now.Add(-time.Hour)}); err == nil {
 		t.Fatal("inverted range accepted")
+	}
+}
+
+// TestQueryRejectsAbsurdCursor 守护游标偏移上界。
+//
+// 游标是客户端可任意构造的输入。没有上界时，一个接近 MaxInt 的偏移会让
+// Query 的 `offset + limit + 1` 溢出成负数：扫描循环立刻退出，而
+// `total` 被算成 `offset+limit`（负数）返回——审计复核工具会拿到「总数为负、
+// 页为空」的自相矛盾结果，且溢出绕过了「多取一条判断下一页」的不变量。
+func TestQueryRejectsAbsurdCursor(t *testing.T) {
+	s := openStore(t, Options{})
+	appendN(t, s, 3, "alice")
+
+	// 远超可达记录数的偏移必须被当成非法游标。
+	if _, err := s.Query(Filter{Cursor: "o9223372036854775807"}); !errors.Is(err, ErrInvalidQuery) {
+		t.Fatalf("absurd cursor err = %v, want ErrInvalidQuery", err)
+	}
+	if _, err := s.Query(Filter{Cursor: "o" + strconv.Itoa(maxCursorOffset+1)}); !errors.Is(err, ErrInvalidQuery) {
+		t.Fatalf("over-cap cursor err = %v, want ErrInvalidQuery", err)
+	}
+	// 恰好上限仍是合法偏移（锁住「>」而非「>=」），且 total 不为负。
+	res, err := s.Query(Filter{Cursor: "o" + strconv.Itoa(maxCursorOffset)})
+	if err != nil {
+		t.Fatalf("at-cap cursor rejected: %v", err)
+	}
+	if res.Total < 0 || len(res.Items) != 0 {
+		t.Fatalf("at-cap result = total %d items %d, want 0/0", res.Total, len(res.Items))
+	}
+	// 真实游标仍然可用：上界只在「不可达」时才拒绝，不能把正常分页一起挡掉。
+	if res, err := s.Query(Filter{Cursor: "o1", Limit: 10}); err != nil || res.Total != 3 || len(res.Items) != 2 {
+		t.Fatalf("real cursor broken: total %d items %d err %v, want 3/2/nil", res.Total, len(res.Items), err)
 	}
 }
 
