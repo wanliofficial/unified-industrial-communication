@@ -311,6 +311,15 @@ internal static class OpcUaClientTests
             () => OpcUaValues.Encode(DomainValue.Number(DataType.Float32, 1), array),
             "a scalar cannot be written into an array point");
 
+        // 反向也不许：数组值写进标量点位。§3.4「写」行说「越界/类型不符在发到线上之前就被拒绝」，
+        // 「类型不符」的数组→标量这条分支此前零断言：把 Encode 里那道 value.Array 判断删掉，
+        // 会退化成 AsNumber() 取 0、把 0 写进标量节点（既不报错、也读不到传入的数组），
+        // 客户端还以为写成功了。
+        var arrayInto = t.Throws<DriverException>(
+            () => OpcUaValues.Encode(DomainValue.Numbers(DataType.Float32, new double[] { 1, 2 }), f32),
+            "an array cannot be written into a scalar point before it reaches the wire");
+        t.Equal(ErrorKind.Address, arrayInto.Kind, "writing an array into a scalar point is an address error");
+
         var bcd = new PointRef("bcd", Address.Symbol("ns=2;s=Bcd"), DataType.Bcd16, ByteOrder.ABCD, 2);
         var unsupported = t.Throws<DriverException>(
             () => OpcUaValues.Encode(DomainValue.Number(DataType.Bcd16, 12), bcd),

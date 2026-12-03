@@ -250,7 +250,7 @@ MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南�
 | 安全 | `labels.securityPolicy` = `None` / `Basic256Sha256`，`labels.securityMode` = `None` / `Sign` / `SignAndEncrypt`；**端点按配置精确匹配，找不到就报错并列出服务端实际档位，绝不静默降级** |
 | 身份 | 匿名（`UserIdentity` 空实例）。用户名/口令链路没有接进驱动，配置了也不会试图登录 |
 | 读 | 一轮的点位合并成一次 Read 服务调用，按服务端 `MaxNodesPerRead` 分片；地址写错的点位单独落 `address_error`，不拖累同批其他点 |
-| 写 | Write 服务，逐点裁决；越界/类型不符在**发到线上之前**就被拒绝 |
+| 写 | Write 服务，逐点裁决；越界/类型不符（如数组值写进标量点位、标量写进数组点位、元素个数不符）在**发到线上之前**就被拒绝（`OpcUaValues.Encode` 抛 `DriverException`，报 `address_error`；由 `opcua/encode_writes_values` 断言数组→标量点与标量→数组点两侧都抛，且越界/类型不符各归 `ErrorKind.Address`） |
 | 订阅 | MonitoredItem + Subscription，通过 `Uic.Driver` 的可选接口 `ISubscriptionConn` 暴露 |
 | 证书 | PKI 默认落在 `<dataDir>/opcua-client-pki`（`labels.pkiDir` 可覆盖，相对路径按数据目录解析）；首次连接自动生成客户端自签证书 |
 
