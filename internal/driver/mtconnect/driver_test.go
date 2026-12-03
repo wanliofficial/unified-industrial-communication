@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -832,6 +834,45 @@ func TestReadBodyGzipMagicFallback(t *testing.T) {
 	}
 	if out[0].Value.Num != 7.5 {
 		t.Fatalf("decompressed value = %v", out[0].Value.Num)
+	}
+}
+
+// readBody 是 MTConnect 驱动读响应的唯一入口，Agent 返回多大文档由现场
+// 决定，两个上限必须钉住。
+func TestReadBodyCapsRawSize(t *testing.T) {
+	mk := func(n int) *http.Response {
+		return &http.Response{Body: io.NopCloser(strings.NewReader(strings.Repeat("a", n)))}
+	}
+	// 恰好等于上限应通过：边界值不误伤。
+	if b, err := readBody(mk(8), 8); err != nil || len(b) != 8 {
+		t.Fatalf("exact limit: len=%d err=%v", len(b), err)
+	}
+	// 超过上限即拒，且错误必须是 errBodyTooLarge（调用方据此给出「地址指向了
+	// 资产/日志端点」的提示，而不是当成普通协议错）。
+	if _, err := readBody(mk(9), 8); !errors.Is(err, errBodyTooLarge) {
+		t.Fatalf("oversize body err = %v, want errBodyTooLarge", err)
+	}
+}
+
+// 压缩后很小、解开巨大（gzip 炸弹）：不能以「读到的压缩字节数」为准，
+// 必须以解压后的长度再判一次上限。
+func TestReadBodyCapsGzipExpansion(t *testing.T) {
+	gz := func(plain []byte) *http.Response {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(plain); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{Body: io.NopCloser(bytes.NewReader(buf.Bytes()))}
+	}
+	if _, err := readBody(gz(bytes.Repeat([]byte("a"), 1000)), 100); !errors.Is(err, errBodyTooLarge) {
+		t.Fatalf("gzip bomb err = %v, want errBodyTooLarge", err)
+	}
+	if b, err := readBody(gz(bytes.Repeat([]byte("a"), 100)), 100); err != nil || len(b) != 100 {
+		t.Fatalf("gzip exact limit: len=%d err=%v", len(b), err)
 	}
 }
 

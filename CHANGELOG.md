@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **MTConnect 响应体上限的回归测试**（资源滥用/输入校验）：MTConnect 驱动把
+  `transport.address` 指向的 Agent 返回的文档整份读入内存，`readBody` 有两道
+  上限——原始字节与 **gzip 解压后**字节各不得超过 `maxDocumentBytes`（32 MiB）。
+  后者是真缺口：`gzip` 压缩比可达上千倍，一个几十字节的响应体解开就是 GB 级，
+  只按「读到的压缩字节数」判断等于没有上限（被入侵或误配置的 Agent 可把驱动
+  撑爆）。这两道上限此前**没有任何回归测试钉住**。新增 `TestReadBodyCapsRawSize`
+  （恰好等于上限放行、超 1 字节报 `errBodyTooLarge`）与
+  `TestReadBodyCapsGzipExpansion`（gzip 炸弹被解压后上限拦下、解压后正好等于
+  上限放行），用小 limit 直接测 `readBody`，无需真造 32 MiB；3 个变异体（去
+  原始上限、去解压后上限、`>` 改 `>=`）均先编译通过再变红、还原复绿。
 - **日志环形缓冲的单条字段体积上限**（资源滥用）：ring 是常驻内存的「最近 2000
   条日志」，单条内容却可能由外部输入决定——设备/Broker 返回的错误会被 scheduler
   记成 `lastErr` 再落日志，而 `textval` 等解码错误的串里会嵌入原始 payload
