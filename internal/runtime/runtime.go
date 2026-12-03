@@ -1987,11 +1987,12 @@ func truncateForAudit(s string, max int) string {
 	return s[:cut] + "…(truncated)"
 }
 
+// idemGet 返回某幂等键此前的结果。超过 idemTTL 视为未命中并顺手删掉。
 func (r *Runtime) idemGet(key string) ([]httpapi.WriteResult, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.idem[key]
-	if !ok || time.Since(e.at) > 5*time.Minute {
+	if !ok || time.Since(e.at) > idemTTL {
 		delete(r.idem, key)
 		return nil, false
 	}
@@ -1999,6 +2000,24 @@ func (r *Runtime) idemGet(key string) ([]httpapi.WriteResult, bool) {
 	copy(out, e.results)
 	return out, true
 }
+
+// 幂等表的容量与过期。
+//
+// 旧实现只在 len(idem) > 512 时扫一遍「已过期」的条目，但**最近的**条目一条
+// 都不会过期——于是同一 5 分钟窗口内连续用不同 key 写入时，表会无界增长（内存），
+// 而且每次插入都会 O(n) 扫全表（n 越大越慢，突发写入下退化成 O(n²) CPU）。写入
+// 的目标点即使不存在、类型不匹配（快速失败、不打设备 I/O）也仍会走到这里，所以
+// 这条路径可被廉价请求廉价放大。现在加硬上限：插入**新** key 且已达上限时，先清
+// 过期、再淘汰最旧的到低水位；淘汰按批做，插入摊还 O(1)，不会每次都全表扫。
+//
+// 上限 4096 对「重试保护」足够：幂等键保护的是客户端在自身超时（通常几十秒）后
+// 的重试，最近的 4096 条足以覆盖正常重试窗口；只有异常高并发的写入才会把更旧的
+// 条目挤掉，那时「牺牲极旧键的幂等」好于「无界内存/CPU」。
+const (
+	idemTTL        = 5 * time.Minute
+	maxIdemEntries = 4096
+	idemLowWater   = maxIdemEntries * 3 / 4
+)
 
 func (r *Runtime) idemPut(key string, res []httpapi.WriteResult) {
 	r.idemPutAt(key, res, time.Now())
@@ -2010,17 +2029,41 @@ func (r *Runtime) idemPut(key string, res []httpapi.WriteResult) {
 func (r *Runtime) idemPutAt(key string, res []httpapi.WriteResult, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.idem) > 512 {
+	// 只对「新 key」做容量治理：同 key 覆盖不增长表，不必为此扫全表。
+	if _, exists := r.idem[key]; !exists && len(r.idem) >= maxIdemEntries {
 		now := time.Now()
 		for k, e := range r.idem {
-			if now.Sub(e.at) > 5*time.Minute {
+			if now.Sub(e.at) > idemTTL {
 				delete(r.idem, k)
 			}
+		}
+		if len(r.idem) >= maxIdemEntries {
+			r.evictOldestIdemLocked(idemLowWater)
 		}
 	}
 	cp := make([]httpapi.WriteResult, len(res))
 	copy(cp, res)
 	r.idem[key] = idemEntry{at: at, results: cp}
+}
+
+// evictOldestIdemLocked 把幂等表淘汰到 target 条以下，优先删最旧（at 最早）的。
+// 按批淘汰到低水位，使「插入时的全表扫描」摊还到多次插入上，而不是每次插入都扫。
+func (r *Runtime) evictOldestIdemLocked(target int) {
+	type kv struct {
+		k  string
+		at time.Time
+	}
+	items := make([]kv, 0, len(r.idem))
+	for k, e := range r.idem {
+		items = append(items, kv{k: k, at: e.at})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+	for _, it := range items {
+		if len(r.idem) <= target {
+			break
+		}
+		delete(r.idem, it.k)
+	}
 }
 
 // ---------------------------------------------------------------------------

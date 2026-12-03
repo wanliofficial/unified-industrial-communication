@@ -22,6 +22,7 @@
 ；**写审计字段有界**——写审计把客户端 `point`/`value`(仅受 MaxBodyBytes 界)原样落盘，单条可撑数 MB、几百条挤出真实记录；按 rune 边界截断 point(128B)/value(512B) 加标记（rune 边界防 U+FFFD 致 Verify 断链），2 测试 3 变异体 |
 ；**命令审计参数截断 rune 安全**——`Command` 对客户端 `params` 裸 `s[:128]` 截断会劈开多字节字符留下非法 UTF-8，`json.Marshal` 替换 U+FFFD 使存盘与 `chainDigest` 原文不一致、`Verify` 假报断链；改用 `truncateForAudit`，`TestCommandParamTruncationRuneSafe`，3 变异体 |
 ；**审计存储层兜底单条记录有界**——审计字段大多来自客户端（仅受 4MB body 界），`authRevoke.user`/`alarm.ack` ids 拼接/命令 `params` 条目数（数万键逐个成 Detail）此前未封顶；`Append` 经 `boundRecord` 逐字段 rune 边界截断+Detail 键值/条目数(64,排序取前N+`detail_truncated`)封顶，`TestAppendBoundsRecordFields`，3 变异体 |
+；**写幂等表硬上限**——`idemPutAt` 旧逻辑只在 len>512 时扫过期项、最近条目不过期，5 分钟窗口内不同幂等键使表无界增长+每次 O(n) 扫全表（突发 O(n²) CPU），目标点不存在/类型不匹配的廉价请求也能放大；加 `maxIdemEntries`(4096) 达上限时清过期+按 at 淘汰最旧到低水位(3072) 批淘汰摊还 O(1)，`TestIdemMapBounded`/`TestIdemMapKeepsAllBelowCap`，3 变异体 |
 ；**`Accept-Language` 解析有界**——错误响应路径解析客户端头（可达 1MiB），无界 split+sort 是每请求放大；`preferredTags` 截断到 512 字节并最多 16 候选，`TestPreferredTagsBounded`，2 变异体；顺带补 9 条 `Errf` 中文译文 |
 ；**`X-Idempotency-Key` 有界且仅含安全字符**——幂等键进 runtime 幂等表 map key（512 上限）并随写请求进 raft 日志/快照，客户端头可达 1MiB；`doWrite` 用 `isSafeHeaderToken`（≤128、安全字符集）校验，非法键整条 400（不静默丢弃以免破坏重试语义），`TestWriteRejectsBadIdempotencyKey`，3 变异体 |
 ；**历史聚合查询扫描上界**——`Step>0` 聚合分支只受 `MaxBuckets`(5000) 约束、不约束扫描量，高频点位整保留窗口可达百万行；加 `MaxScanRecords`(1<<20，与审计同量级)，超限置 `Truncated`，`TestQueryAggregatesScanBounded`，3 变异体 |

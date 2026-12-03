@@ -672,3 +672,47 @@ func TestValuesMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestIdemMapBounded 守护幂等表的硬上限：旧实现只在 len>512 时扫一遍「已过期」
+// 的条目，但最近的条目一条都不会过期——同一 5 分钟窗口内连续用不同 key 写入时，
+// 表会无界增长（内存），且每次插入都 O(n) 扫全表（突发下退化成 O(n²) CPU）。这里
+// 用远超上限的互不相同 key（同一到期窗口内）压测，断言表被钉在上限内、最新 key
+// 仍可命中、最旧 key 已被淘汰。
+func TestIdemMapBounded(t *testing.T) {
+	rt := &Runtime{idem: map[string]idemEntry{}}
+	base := time.Now()
+	total := maxIdemEntries * 3
+	for i := 0; i < total; i++ {
+		// 每条用递增的时刻，让「最旧/最新」有明确定义——否则所有 at 相同、
+		// 排序序不确定，就抓不住「淘汰方向写反（淘汰最新）」这类变异。
+		rt.idemPutAt(fmt.Sprintf("k%d", i), nil, base.Add(time.Duration(i)*time.Millisecond))
+	}
+	if n := len(rt.idem); n > maxIdemEntries {
+		t.Fatalf("idem map grew to %d (> %d): 无界增长", n, maxIdemEntries)
+	}
+	// 最新写入的 key 必须仍可命中：近期写入的幂等保护不能被老化淘汰挤掉。
+	if _, ok := rt.idemGet(fmt.Sprintf("k%d", total-1)); !ok {
+		t.Fatal("most recent key was evicted")
+	}
+	// 最早的 key 应已被淘汰（按 at 老化优先）。
+	if _, ok := rt.idemGet("k0"); ok {
+		t.Fatal("oldest key should have been evicted first")
+	}
+}
+
+// TestIdemMapKeepsAllBelowCap 守护「未达上限时不淘汰任何条目」：正常负载下
+// 幂等表不应为了省内存而牺牲近期写入的重试保护。
+func TestIdemMapKeepsAllBelowCap(t *testing.T) {
+	rt := &Runtime{idem: map[string]idemEntry{}}
+	base := time.Now()
+	n := maxIdemEntries - 1
+	for i := 0; i < n; i++ {
+		rt.idemPutAt(fmt.Sprintf("k%d", i), nil, base)
+	}
+	if got := len(rt.idem); got != n {
+		t.Fatalf("idem size = %d, want %d (below cap must not evict)", got, n)
+	}
+	if _, ok := rt.idemGet("k0"); !ok {
+		t.Fatal("below cap must keep all keys")
+	}
+}
