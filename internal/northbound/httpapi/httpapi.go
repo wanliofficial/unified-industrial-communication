@@ -1473,12 +1473,32 @@ func negotiateLocale(r *http.Request) i18n.Locale {
 	return i18n.Negotiate(r.URL.Query().Get(localeParam), r.Header.Get("Accept-Language"))
 }
 
+// responseWriteTimeout 是非 SSE 响应单次写回的上限。管理 HTTP 刻意不设全局
+// WriteTimeout（SSE 要能写数小时），普通请求/响应因此缺一道「整体写时限」：
+// 客户端打开响应后停止读取、又不主动断开时，写会随内核发送缓冲区填满而阻塞，
+// 处理协程与连接槽被无限期占住——慢速耗尽。给这次写设一个保守的截止时间，把
+// 占用时长从「无限」压到「有界」。取值偏大，是给慢链路上合法的大响应下载
+// （如 diagnostics bundle）留足时间，只有真正「卡住不动」的读者才会被切断。
+// 做成变量便于测试注入更短的值。
+var responseWriteTimeout = 60 * time.Second
+
+// writeWithDeadline 在写回前设一个写截止时间，写不动的客户端会被断开而不是
+// 无限占住连接槽；写完（无论成败）立即把截止清成零值，避免误伤同一条 keep-alive
+// 连接上的后续请求（残留的过期截止会让下一次读/写立刻打回）。若底层不支持写
+// 截止（如测试里的 ResponseRecorder）则忽略错误、退化为普通写，不影响正常功能。
+func writeWithDeadline(w http.ResponseWriter, write func() error) error {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(responseWriteTimeout))
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	return write()
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	_ = writeWithDeadline(w, func() error { return enc.Encode(v) })
 }
 
 func writeOK(w http.ResponseWriter, v any) { writeJSON(w, http.StatusOK, v) }
@@ -1874,7 +1894,7 @@ func (s *Server) configGet(w http.ResponseWriter, _ *http.Request) error {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	_ = writeWithDeadline(w, func() error { _, err := w.Write(raw); return err })
 	return nil
 }
 
@@ -1956,7 +1976,7 @@ func (s *Server) configVersion(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	_ = writeWithDeadline(w, func() error { _, err := w.Write(raw); return err })
 	return nil
 }
 
@@ -2207,7 +2227,7 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_ = writeWithDeadline(w, func() error { _, err := w.Write(data); return err })
 	return nil
 }
 
@@ -2251,7 +2271,7 @@ func (s *Server) diagnosticsArtifact(w http.ResponseWriter, r *http.Request) err
 	w.Header().Set("Content-Disposition", `attachment; filename="uic-diag-`+artifact+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_ = writeWithDeadline(w, func() error { _, err := w.Write(data); return err })
 	return nil
 }
 

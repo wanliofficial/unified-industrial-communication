@@ -459,6 +459,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   不发数据，首读被截止唤醒）、`TestAcceptReapsSilentPeer`（端到端：只 TCP 连上
   不发 ClientHello，Accept 侧首读超时回收）；3 个变异体（不设截止、清截止改成
   未来时刻、Accept 退回裸连接）均先编译通过再变红、还原复绿。
+- **非 SSE 响应补「单次写回截止时间」，堵住慢读者无限占住连接槽**：管理 HTTP 刻意
+  不设全局 `WriteTimeout`（SSE 要能写数小时），普通请求/响应因此缺一道整体写时限：
+  客户端打开响应后停止读取、又不主动断开时，写会随内核发送缓冲区填满而阻塞，处理
+  协程与连接槽被无限期占住（慢速耗尽；`maxConnections` 只封住数量、不封住单条占用
+  时长）。现新增 `writeWithDeadline`：写回前经 `http.ResponseController` 设
+  `responseWriteTimeout`（默认 60s，取值偏大以给慢链路上合法的大响应下载留足时间）
+  的写截止，写完（成败与否）立即清成零值，避免误伤同一条 keep-alive 连接上的后续
+  请求。`writeJSON`（metrics/devices/audit/history 等大响应的公共出口）与四个直接写
+  字节的端点（configGet/configVersion/bundle/diagnosticsArtifact）统一改走该 helper；
+  SSE 不经过它（走 `sseFlushWrite` 自管每写截止），互不干扰。测试
+  `TestWriteWithDeadlineSetsThenClears`（设未来截止后清零值）、
+  `TestWriteWithDeadlinePropagatesError`、`TestNonSSESlowReaderReaped`（真实连接客户端
+  零读取 8MB 响应，写截止触发后 handler 在 0.25s 内返回）、
+  `TestResponseWriteClearsDeadlineKeepsConnectionUsable`（同一 keep-alive 连接跨过原
+  截止后再发请求仍成功）、`TestWriteJSONAppliesWriteDeadline`、
+  `TestConfigGetAppliesWriteDeadline`（经 `ServeHTTP` 断言截止时间经 `statusWriter.Unwrap`
+  抵达底层 writer）；4 个变异体（不设截止、不清截止、writeJSON 绕过、configGet 绕过）
+  均先编译通过再变红、还原复绿。
 - **SSE 每次写入设写截止时间，让「只看不读」的客户端连接及时被回收**：管理 HTTP 刻意
   不设全局 `WriteTimeout`（SSE 要能持续写数小时），于是 SSE 写入没有「整体超时」保护。
   客户端打开流后停止读取、又不主动断开时，服务端写会随内核发送缓冲区填满而阻塞，
