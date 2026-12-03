@@ -748,11 +748,19 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 	if !ok {
 		return Actor{}, false
 	}
-	// R-3：会话闲置超时检查与保活。sum 是 Token 哈希（不落明文），与凭据表
-	// 的存储方式一致——内存里留哈希不留 Token 原文。
+	// R-2.4 b) 主动吊销会话：Token 哈希已在吊销表里时直接拒绝，且必须在任何
+	// 「认证成功」的副作用之前判定。否则一个被吊销的 Token 仍会走到下面的
+	// SessionAlive（登记/刷新会话）与 RecordSuccess（delete 掉该 IP 的失败
+	// 计数）——等于给持有旧 Token 的攻击者一个「清空锁定计数」的后门：每次
+	// 用它触发一次，per-IP 失败计数就被清零一次，brute-force 锁定永远攒不起。
+	// 哈希不落明文，与凭据表存储方式一致。sum 在下面 Policy 判定里复用。
+	sum := sha256.Sum256([]byte(token))
+	if s.opt.Auth.Revoked(sum) {
+		return Actor{}, false
+	}
+	// R-3：会话闲置超时检查与保活；R-4：口令到期检查。均只读或副作用有界，
+	// 放在吊销判定之后，确保被吊销的 Token 不刷新会话、不重置失败计数。
 	if s.opt.Policy != nil {
-		sum := sha256.Sum256([]byte(token))
-		// R-4：口令到期检查。未配置 maxAge 或 Token 无创建时间时不强制过期。
 		if !s.opt.Policy.TokenFresh(s.opt.Auth.Store(), sum) {
 			return Actor{}, false
 		}
@@ -760,13 +768,6 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 			return Actor{}, false
 		}
 		s.opt.Policy.RecordSuccess(s.clientIP(r), sum)
-	}
-	// R-2.4 b) 主动吊销会话：Token 哈希已在吊销表里时直接拒绝，不等超时。
-	if s.opt.Auth != nil {
-		sum := sha256.Sum256([]byte(token))
-		if s.opt.Auth.Revoked(sum) {
-			return Actor{}, false
-		}
 	}
 	return Actor{User: p.User, Role: p.Role}, true
 }

@@ -764,6 +764,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   即 panic 的假串口，断言转成 error 且计数）、`TestConnPanicIsContained`（OPC UA
   的 `Read` 即 panic 的 `net.Conn`）；4 个变异体（TCP/串口 recover 被中和、OPC UA
   去掉 recover 与中和 recover）均先编译通过再变红。
+- **被吊销的 Token 不得刷新会话、不得重置 per-IP 失败计数（R-3 锁定被架空的修复）**：
+  `authenticate` 此前把「Token 哈希已在吊销表」的拒绝判定放在 `Policy.SessionAlive`
+  （登记/刷新会话）与 `Policy.RecordSuccess`（`delete(p.perIP, ip)`）**之后**。而吊销是
+  独立集合、不从凭据库删除，被吊销的 Token 仍能通过 `Authenticate`——于是它每发一次请求，
+  成功路径都先把该 IP 的失败计数清零一次，per-IP 计数永远攒不到 `maxAuthFailures`，
+  brute-force 锁定被彻底架空（每换一次 Token 只清一次旧记录，但持有旧 Token 的攻击者可
+  无限次触发清零）。现将 `Revoked(sum)` 判定**前置到一切「认证成功」副作用之前**：被吊销的
+  Token 直接 401，既不登记/刷新会话，也不重置 per-IP 计数。测试
+  `TestRevokedTokenDoesNotResetLockoutOrSession`（吊销后连发必须一路累积到 429 锁定，且
+  `DumpState()` 的 sessions 必须为 0——证明吊销判定早于 `SessionAlive` 登记）；2 个变异体
+  （吊销判定移回副作用之后 / 吊销前先 `SessionAlive`）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 
