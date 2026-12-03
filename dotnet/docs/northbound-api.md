@@ -961,6 +961,12 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 `diag.bundle` 与 `GET /api/v1/diagnostics/bundle` 共用同一份构建逻辑，
 区别只是前者把 zip 写到 `{dataDir}/diagnostics/` 并返回路径：
 现场排障时容器可能随时被替换，操作员需要能在下一次重启前把文件拷走。
+这条「真的落盘到 `dataDir/diagnostics`、返回的路径可打开且含 `manifest.json`」由
+`contract/diag_bundle_command_writes_a_real_zip_under_data_dir` 打真实命令钉住——既有
+`mqtt/command_diag_bundle_is_whitelisted` 用的是 stub control（只回 `ok=true` 与一个写死的假路径），
+`contract/diagnostics_bundle_carries_the_four_parts` 打的是 GET 端点拿字节流，都不经过
+`GenerateDiagnosticsAsync` 的落盘分支：把它改成写临时目录、返回不存在的路径、或落一个空 zip，
+两条既有用例都不会失败，而现场恰恰靠这个磁盘文件在容器被替换前拷走。
 
 ### 诊断
 

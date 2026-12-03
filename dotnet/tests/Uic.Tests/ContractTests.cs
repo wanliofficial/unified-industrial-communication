@@ -129,6 +129,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
+        tests.Add(new TestCase("contract/diag_bundle_command_writes_a_real_zip_under_data_dir",
+            DiagBundleCommandWritesARealZipUnderDataDir));
         tests.Add(new TestCase("contract/opcua_restart_failure_is_counted",
             OpcUaRestartFailureIsCounted));
         tests.Add(new TestCase("contract/command_rejects_missing_parameter",
@@ -4687,6 +4689,53 @@ internal static class ContractTests
             t.Ok(devices.RootElement.ValueKind == JsonValueKind.Array
                  && devices.RootElement.GetArrayLength() > 0,
                 "devices.json lists the configured devices");
+        });
+    }
+
+    /// <summary>
+    /// REST 命令 `diag.bundle` 与 GET /api/v1/diagnostics/bundle 共用同一份构建逻辑，
+    /// 区别是前者把 zip **写到 {dataDir}/diagnostics/ 并返回路径**（northbound-api.md §命令：
+    /// 「现场排障时容器可能随时被替换，操作员需要能在下一次重启前把文件拷走」）。
+    ///
+    /// 为什么单独立一条：`diagnostics_bundle_carries_the_four_parts` 打的是 GET 端点（拿字节流），
+    /// `mqtt/command_diag_bundle_is_whitelisted` 用的是 stub control（只回 ok=true + 一个写死的假路径
+    /// `/tmp/uic-diagnostics-test.zip`）。真正「把文件落到 dataDir/diagnostics、让操作员拷走」这条
+    /// 命令路径此前零断言——把 `GenerateDiagnosticsAsync` 改成写临时目录、或返回一个不存在的路径、
+    /// 或只回消息不落盘，两条既有用例都不会失败。这里打真实命令、从 detail 里取回路径，断言文件真的
+    /// 存在、落在 dataDir/diagnostics 下、且是一个含 manifest.json 的有效 zip（= 与 GET 同一份内容）。
+    /// </summary>
+    private static Task DiagBundleCommandWritesARealZipUnderDataDir(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var dataDir = Path.Combine(t.TempDir, "diag-run");
+            await using var host = await Host.StartAsync(t, dataDir: dataDir);
+
+            var response = await host.Client.SendAsync(
+                Post("/api/v1/commands", """{"action":"diag.bundle"}"""), t.Ct);
+            t.Equal(HttpStatusCode.OK, response.StatusCode, "the diag.bundle command answers");
+
+            using var body = await ReadJsonAsync(t, response);
+            t.Equal(true, body.RootElement.GetProperty("ok").GetBoolean(), "the command reports success");
+
+            var detail = body.RootElement.GetProperty("detail").GetString()!;
+            const string marker = "written to ";
+            var at = detail.IndexOf(marker, StringComparison.Ordinal);
+            t.Ok(at >= 0, "the detail says where the bundle was written");
+            var path = detail[(at + marker.Length)..].Trim();
+
+            // 文件必须真的在磁盘上：容器随时会被替换，操作员只有这一次机会拷走。
+            t.Ok(File.Exists(path), "the returned path points at a file that actually exists");
+
+            // 且落在 {dataDir}/diagnostics/ 下，而不是临时目录——临时目录会随进程消失。
+            var expectedDir = Path.GetFullPath(Path.Combine(dataDir, "diagnostics"));
+            t.Ok(Path.GetFullPath(path).StartsWith(expectedDir, StringComparison.Ordinal),
+                "the bundle is written under dataDir/diagnostics, not a throwaway temp dir");
+
+            // 内容与 GET 端点同源：是一个可打开、含 manifest.json 的有效 zip，不是空壳或占位文件。
+            using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+            t.Ok(zip.GetEntry("manifest.json") is not null, "the written zip carries manifest.json");
+            t.Ok(zip.GetEntry("metrics.txt") is not null, "the written zip carries metrics.txt");
         });
     }
 
