@@ -41,6 +41,37 @@ internal static class TestCertificates
             DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddYears(1));
     }
 
+    /// <summary>
+    /// 生成一张 SAN 只含指定 DNS 名（**不含** 127.0.0.1）的自签证书，用来验「链可信但
+    /// 主机名对不上」时仍必须拒绝——校验主机名而不是只看证书链。
+    /// </summary>
+    public static X509Certificate2 CreateForHost(string dnsName)
+    {
+        using var rsa = RSA.Create(2048);
+
+        var request = new CertificateRequest(
+            $"CN={dnsName}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(certificateAuthority: true, false, 0, critical: true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment |
+                X509KeyUsageFlags.KeyCertSign, critical: true));
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(
+                new OidCollection { new("1.3.6.1.5.5.7.3.1") }, critical: false));
+
+        // 故意只放一个 DNS 名、不放 127.0.0.1：客户端连的是 127.0.0.1，
+        // 于是主机名必然对不上，而证书链（自签 + 当信任根）是可信的。
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName(dnsName);
+        request.CertificateExtensions.Add(names.Build());
+
+        return request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddYears(1));
+    }
+
     /// <summary>写出 PFX（带私钥），REST 服务端用。</summary>
     public static string WritePfx(string directory, X509Certificate2 certificate, string? password = null)
     {

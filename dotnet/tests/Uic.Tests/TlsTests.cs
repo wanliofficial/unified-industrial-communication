@@ -27,6 +27,7 @@ internal static class TlsTests
         tests.Add(new TestCase("contract/tls_rest_serves_https", TlsRestServesHttps));
         tests.Add(new TestCase("mqtt/tls_publishes_over_custom_ca", MqttPublishesOverCustomCa));
         tests.Add(new TestCase("mqtt/tls_rejects_untrusted_broker", MqttRejectsUntrustedBroker));
+        tests.Add(new TestCase("mqtt/tls_rejects_hostname_mismatch", MqttRejectsHostnameMismatch));
     }
 
     /// <summary>
@@ -279,6 +280,38 @@ internal static class TlsTests
 
         t.Ok(!client.IsConnected, "a broker signed by an untrusted CA is rejected");
         t.Equal(0, broker.Connects.Count, "the MQTT CONNECT frame is never sent over an unauthenticated link");
+    }
+
+    /// <summary>
+    /// 证书链可信、但证书 SAN 与连接的主机名对不上时必须拒绝。§3.2 明写 TLS「校验服务端
+    /// 证书链**与主机名**」；既有用例只测了「链不可信」这一半，从没测过「链可信但主机名不符」。
+    /// 这是防中间人的关键：攻击者用一张任何 CA 都签得出、但 CN/SAN 不是目标机器的合法证书，
+    /// 只要客户端「链对了就放行」，加密就只剩防窃听、不防冒充。
+    /// </summary>
+    private static async Task MqttRejectsHostnameMismatch(TestContext t)
+    {
+        // 证书 SAN 只有 broker.local，不含 127.0.0.1；同一张证书当信任根，链一定可信。
+        var brokerCertificate = TestCertificates.CreateForHost("broker.local");
+        var caFile = TestCertificates.WritePem(t.TempDir, brokerCertificate);
+
+        await using var broker = new FakeMqttBroker(brokerCertificate);
+        await using var client = new MqttClient(
+            Options(broker.Port, new MqttTlsOptions { Enabled = true, CaFile = caFile }),
+            "site-a", NullLogger.Instance, t.TempDir);
+
+        client.Start();
+
+        // 对端证书链在自定义根下能建起来（既有 tls_publishes_over_custom_ca 已证明），
+        // 所以这里若仍连上，只可能是主机名校验被绕过。给足退避重连的时间证明「不是慢」。
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            if (client.IsConnected) break;
+            await Task.Delay(50, t.Ct);
+        }
+
+        t.Ok(!client.IsConnected,
+            "a trusted cert whose SAN does not match the connected host is still rejected");
     }
 
     private static MqttOptions Options(int port, MqttTlsOptions tls) => new()

@@ -220,7 +220,7 @@ validate/apply/versions/diff/rollback/export/import、模板 CRUD 与批量实�
 | 重连 | 指数退避（起始 ≥500 ms，可配；逐次翻倍、上限 30 s，成功后重置回起始值）；重连后重发 `$birth` 与全部 `$state`，并重订阅 |
 | 设备下线 | 清 `$state` 的 retained（空载荷 + retain），并从重连补发集合中移除 |
 | 下行命令 | 请求/结果双主题，按 `id` 做 5 分钟进程内幂等（按单调时钟计时，校时跳变不影响窗口）；只放行 `driver.restart`、`device.selftest`、`outbox.flush`、`log.level`、`diag.bundle` |
-| 传输 | 明文 TCP 或 TLS（`northbound.mqtt.tls`，校验服务端证书链与主机名，支持自定义 CA）；WebSocket 未内置 |
+| 传输 | 明文 TCP 或 TLS（`northbound.mqtt.tls`，校验服务端证书链**与主机名**，支持自定义 CA）；WebSocket 未内置。证书链半分由 `mqtt/tls_publishes_over_custom_ca` / `mqtt/tls_rejects_untrusted_broker` 钉住，主机名半分由 `mqtt/tls_rejects_hostname_mismatch` 钉住（链可信但 SAN 不含连接主机 → 仍拒绝，否则中间人可用任意同一 CA 签发的合法证书冒充） |
 
 MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南向订阅各持有一个
 客户端实例，生命周期互不相干（北向 sink 随配置重载重建，南向连接跟着设备走）。
