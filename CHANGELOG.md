@@ -879,6 +879,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   
   顺带补齐 9 条此前遗漏的 `Errf` 中文译文（`internal/i18n` 校验此前未纳入受影响
   包测试集而暴露）。
+- **SSE 订阅 points 模式数有界**：`/api/v1/stream` 的 `parsePatterns` 此前无模式
+  数上限，`patterns.match` 对 `p.list` 逐条匹配，而 `filter` 对 `cache.Set` 发布的
+  每个采样都调用一次——`cache.Set` 在采集主链路上。一个带超大 `points` 列表的 SSE
+  连接（`PermRead` 即可）会让每条样本都做 O(N) 匹配，拖慢所有节点的样本写入（跨
+  连接放大，资源滥用面）。
+  
+  现在加 `maxStreamPatterns`（256）：超限 `parsePatterns` 返回 400；实时订阅点位
+  数实际很小（或用通配符一条覆盖），256 已远超实际需要。测试 `TestStreamPatternCap`
+  （恰好上限放行锁边界、超限 400 且错误串含 `at most`）；3 个变异体（去掉上限、
+  边界写 `>`、check 移到 append 后并写 `>=`）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

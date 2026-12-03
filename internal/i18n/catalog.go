@@ -114,4 +114,5 @@ var zhCatalog = map[string]string{
 	"channel %q: start driver process %q: %v":                                                 "通道 %q: 启动驱动进程 %q 失败: %v",
 	"driver process manager not initialized":                                                  "驱动进程管理器未初始化",
 	"audit storage is unavailable and storage.audit.required=true: point writes are rejected": "审计存储不可用且 storage.audit.required=true: 已拒绝点位写入",
+	"too many points patterns (at most %d)":                                                   "points 匹配串过多（最多 %d 个）",
 }

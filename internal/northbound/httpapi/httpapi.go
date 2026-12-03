@@ -2561,6 +2561,14 @@ type patterns struct {
 	all  bool
 }
 
+// maxStreamPatterns 是单条 SSE 订阅允许的最大 points 模式数。
+//
+// p.list 的每个元素都会在 filter 里被 pat.match 逐条匹配，而 filter 对 cache.Set
+// 发布的每个采样都会调用一次——cache.Set 在采集主链路上。一个带超大 points 列表的
+// SSE 连接（PermRead 即可）会让每条样本都做 O(N) 匹配，拖慢写入路径。实时订阅点位数
+// 实际很小（或用通配符一条覆盖），256 已远超实际需要——把单连接最坏匹配量钉住。
+const maxStreamPatterns = 256
+
 func parsePatterns(s string) (patterns, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -2571,6 +2579,15 @@ func parsePatterns(s string) (patterns, error) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
+		}
+		// 模式数量封顶：p.list 每个元素都会在 filter 里被 pat.match 逐条匹配，
+		// 而 filter 对 cache.Set 发布的每个采样都会调用一次（采集热路径）。一个带
+		// 超大 points 列表的 SSE 连接（PermRead 即可）会让每条样本都做 O(N) 匹配，
+		// 拖慢采集主链路。实时订阅点位数实际很小（或用通配符一条覆盖），256 已远超
+		// 实际需要——把单连接最坏匹配量钉住（资源滥用面）。
+		if len(p.list) >= maxStreamPatterns {
+			return p, Errf(http.StatusBadRequest, "request.invalid",
+				"too many points patterns (at most %d)", maxStreamPatterns)
 		}
 		i := strings.Index(part, "/")
 		if i <= 0 || i == len(part)-1 {

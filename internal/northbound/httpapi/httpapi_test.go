@@ -1176,6 +1176,40 @@ func TestSSEPatternParsing(t *testing.T) {
 	}
 }
 
+// TestStreamPatternCap 守护单条 SSE 订阅的 points 模式数上限：p.list 的每个元素都会
+// 在 filter 里被 pat.match 逐条匹配，而 filter 对 cache.Set 发布的每个采样都调用
+// 一次（采集热路径）。一个带超大 points 列表的连接（PermRead 即可）会让每条样本做
+// O(N) 匹配，拖慢采集主链路。256 已远超实际需要。
+func TestStreamPatternCap(t *testing.T) {
+	// 恰好等于上限：放行（边界，锁住「>=」而非「>」的边界）。
+	atCap := buildPatterns(maxStreamPatterns)
+	if _, err := parsePatterns(atCap); err != nil {
+		t.Fatalf("at-cap patterns rejected: %v", err)
+	}
+	// 超过上限：拒绝，且错误串点明「at most」。
+	over := buildPatterns(maxStreamPatterns + 1)
+	_, err := parsePatterns(over)
+	if err == nil {
+		t.Fatalf("over-cap patterns must be rejected")
+	}
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+		t.Fatalf("over-cap status = %v, want 400", err)
+	}
+	if !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("over-cap error %q must mention the limit", err.Error())
+	}
+}
+
+// buildPatterns 造 n 个合法 device/point 模式。
+func buildPatterns(n int) string {
+	parts := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		parts = append(parts, "d"+strconv.Itoa(i)+"/p")
+	}
+	return strings.Join(parts, ", ")
+}
+
 func TestWriteResultsShape(t *testing.T) {
 	s, be := newServer(t, Options{})
 	be.writeFn = func(ctx context.Context, device string, items []WriteItem) ([]WriteResult, error) {
