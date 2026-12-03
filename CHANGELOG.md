@@ -310,6 +310,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **basePath 不匹配的 404 也带统一安全响应头**：配了反向代理前缀（`BasePath`）时，
+  路径不在前缀下的请求会被判 404。此前这条分支在设置安全响应头**之前**直接写原始
+  `ResponseWriter` 并 `return`，绕过了 `X-Content-Type-Options: nosniff`、
+  `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`
+  与 `X-Request-Id`，也跳过了指标统计——正好制造「404 路径不带安全头」的绕过面
+  （`http.NotFound` 只补了 `Content-Type` 与 `nosniff`）。现把前缀归一移到安全头
+  设置之后，这条 404 与其它响应同经 `ww` 写出并记账。
+  `TestBasePathMismatchKeepsSecurityHeaders`；4 变异体（恢复原顺序、返回 200、去掉
+  `X-Request-Id`、去掉 `X-Frame-Options`）均先编译通过再变红、还原复绿。
+
 - **HTTP 管理端并发连接上限不再被双扣绕过（防远程 DoS 上限失效）**：`newHTTPConnLimiter`
   用 `http.Server.ConnState` 回调给北向管理 HTTP 服务端加并发连接硬上限
   （`server.maxConnections`，默认 1024）。此前 `StateNew` 超限分支在 `Close()` 之外又

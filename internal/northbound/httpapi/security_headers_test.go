@@ -52,3 +52,31 @@ func TestHSTSHeaderOnlyWhenTLS(t *testing.T) {
 		t.Fatalf("plaintext server must not send HSTS, got %q", got)
 	}
 }
+
+// TestBasePathMismatchKeepsSecurityHeaders 守护「打错前缀的 404 也要带安全头」。
+//
+// 配了 basePath（反代前缀）时，路径不在前缀下的请求会被判 404。此前这条分支
+// 直接写原始 ResponseWriter 并 return，绕过了 ServeHTTP 统一设置的安全响应头
+// 与指标统计——正好制造「404 路径不带 nosniff/DENY/no-store/X-Request-Id」的
+// 缺口。现在它经由同一层 ww 写出。
+func TestBasePathMismatchKeepsSecurityHeaders(t *testing.T) {
+	s, _ := newServer(t, Options{BasePath: "/uic"})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("outside base path = %d, want 404", rec.Code)
+	}
+	for k, v := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":          "no-store",
+	} {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
+	if rec.Header().Get("X-Request-Id") == "" {
+		t.Error("404 outside base path must still carry a request id")
+	}
+}

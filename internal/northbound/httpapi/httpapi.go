@@ -1128,21 +1128,6 @@ func (s *Server) routes() {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := s.opt.Now()
-	path := r.URL.Path
-	if s.opt.BasePath != "" {
-		if path == s.opt.BasePath {
-			path = "/"
-		} else if strings.HasPrefix(path, s.opt.BasePath+"/") {
-			path = strings.TrimPrefix(path, s.opt.BasePath)
-		} else {
-			http.NotFound(w, r)
-			return
-		}
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = path
-		r = r2
-	}
-
 	code := 0
 	ww := &statusWriter{ResponseWriter: w, code: &code}
 	reqID := r.Header.Get("X-Request-Id")
@@ -1167,6 +1152,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ww.Header().Set("Strict-Transport-Security", "max-age=31536000")
 	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyRequestID{}, reqID))
+
+	// 反向代理前缀归一。前缀不匹配的请求是「打错门」的 404，也必须经由 ww
+	// 与 s.record：否则它会绕过本函数统一设置的安全响应头（nosniff/DENY/
+	// no-referrer/no-store/X-Request-Id）与指标统计，成为「404 路径不带安全头」
+	// 的缺口——此前这条分支直接写 w 并 return，正是这样的绕过面。
+	path := r.URL.Path
+	if s.opt.BasePath != "" {
+		switch {
+		case path == s.opt.BasePath:
+			path = "/"
+		case strings.HasPrefix(path, s.opt.BasePath+"/"):
+			path = strings.TrimPrefix(path, s.opt.BasePath)
+		default:
+			http.NotFound(ww, r)
+			s.record(r, ww.status(), start)
+			return
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = path
+		r = r2
+	}
 
 	if s.opt.AllowedOrigin != "" {
 		ww.Header().Set("Access-Control-Allow-Origin", s.opt.AllowedOrigin)
