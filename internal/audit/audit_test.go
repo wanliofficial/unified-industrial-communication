@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func openStore(t *testing.T, o Options) *Store {
@@ -746,4 +748,108 @@ func TestVerifyLocalBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAppendBoundsRecordFields 守护存储层的「单条记录有界」兜底：审计字段大多
+// 来自客户端（点位名、命令参数、确认人、请求 ID、被吊销用户……），仅受请求体
+// 上限约束。一条数 MB 的记录会挤占真实审计的保留窗口（等保「审计记录保护」
+// 的可用性面）并放大内存；命令 params 还可能是数万个键、逐个成 Detail 条目。
+// 这里用超大且「第 N 字节劈开多字节字符」的字段，断言 Append 落盘前把它们截到
+// 上界、保留合法 UTF-8、Detail 条目数被封顶并标注丢弃计数，且哈希链仍能通过
+// Verify（劈开多字节字符若原样落盘会因 json.Marshal 的 U+FFFD 替换导致假断链）。
+func TestAppendBoundsRecordFields(t *testing.T) {
+	s := openStore(t, Options{})
+
+	// target 的第 1024 字节正好劈开一个 3 字节汉字（1023 个 t + 中）。
+	target := strings.Repeat("t", 1023) + "中" + strings.Repeat("t", 100)
+	detail := map[string]string{}
+	for i := 0; i < 100; i++ {
+		detail["k"+itoa3(i)] = strings.Repeat("v", 1000)
+	}
+	rec := Record{
+		User:      strings.Repeat("u", 5000),
+		Role:      strings.Repeat("r", 5000),
+		Action:    "point.write",
+		Target:    target,
+		Result:    ResultOK,
+		Message:   strings.Repeat("m", 5000),
+		Remote:    strings.Repeat("o", 5000),
+		RequestID: strings.Repeat("q", 5000),
+		Detail:    detail,
+	}
+	if _, err := s.Append(rec); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	// 追加一条正常记录，验证「有界记录」与「普通记录」能接成一条合法链。
+	if _, err := s.Append(Record{Action: "test.small", Result: ResultOK}); err != nil {
+		t.Fatalf("append small: %v", err)
+	}
+
+	res, err := s.Query(Filter{Limit: 10})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var got *Record
+	for i := range res.Items {
+		if res.Items[i].Action == "point.write" {
+			got = &res.Items[i]
+			break
+		}
+	}
+	if got == nil {
+		t.Fatal("bounded record not found")
+	}
+	mark := len(auditTruncMark)
+	check := func(name, v string, max int) {
+		t.Helper()
+		if len(v) > max+mark {
+			t.Fatalf("%s not bounded: %d bytes (max %d)", name, len(v), max)
+		}
+		if !utf8.ValidString(v) {
+			t.Fatalf("%s is not valid UTF-8: %q", name, v)
+		}
+	}
+	check("user", got.User, maxAuditUserLen)
+	check("role", got.Role, maxAuditRoleLen)
+	check("target", got.Target, maxAuditTargetLen)
+	check("message", got.Message, maxAuditMessageLen)
+	check("remote", got.Remote, maxAuditRemoteLen)
+	check("requestId", got.RequestID, maxAuditRequestIDLen)
+
+	// Detail 条目数封顶：保留前 maxAuditDetailCount 条 + 一条丢弃计数标记。
+	if len(got.Detail) != maxAuditDetailCount+1 {
+		t.Fatalf("detail entries = %d, want %d", len(got.Detail), maxAuditDetailCount+1)
+	}
+	if got.Detail[detailTruncatedKey] != strconv.Itoa(100-maxAuditDetailCount) {
+		t.Fatalf("detail_truncated = %q, want %d", got.Detail[detailTruncatedKey], 100-maxAuditDetailCount)
+	}
+	for k, v := range got.Detail {
+		if k == detailTruncatedKey {
+			continue
+		}
+		if len(v) > maxAuditDetailValLen+mark {
+			t.Fatalf("detail[%q] value not bounded: %d bytes", k, len(v))
+		}
+		if !utf8.ValidString(v) {
+			t.Fatalf("detail[%q] not valid UTF-8", k)
+		}
+	}
+
+	// 最强断言：劈开的多字节字符若原样落盘会让链校验失败；有界+合法 UTF-8 后必须 OK。
+	vr, err := s.Verify()
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !vr.OK {
+		t.Fatalf("chain broken by bounded record: %s (brokenAt=%d)", vr.Reason, vr.BrokenAt)
+	}
+}
+
+// itoa3 把 0..999 格式化成 3 位定宽字符串，保证 Detail 键排序稳定。
+func itoa3(i int) string {
+	s := strconv.Itoa(i)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
 }

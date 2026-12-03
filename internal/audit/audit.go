@@ -40,6 +40,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -600,6 +601,90 @@ func (s *Store) createSegmentLocked() error {
 	return errors.New("audit: cannot allocate a unique segment name")
 }
 
+// 审计记录单字段上界（存储层兜底）。这些字段大多来自客户端——点位名、命令
+// 参数、确认人、请求 ID、远程地址、被吊销用户等——仅受请求体上限（默认 4MB）
+// 约束。一条数 MB 的记录会挤占真实审计的保留窗口（等保「审计记录保护」的
+// 可用性面）并放大内存；命令的 params 还可能是数万个键，逐项成 Detail 条目。
+// 因此在存储层唯一写入口 Append 统一截断：无论哪个调用方（点位写、命令、报警
+// 确认、会话吊销……）漏了界，审计库本身都不会被一条超大记录撑爆。
+//
+// 取值按「字段语义够用即可」：标识类（user/role/action/code/requestId/remote）
+// 都远小于 256；target/message 留 1KB 给人读；Detail 每条键值 128/512、条目数
+// 64（正常审计 Detail 只有个位数条目）。
+const (
+	maxAuditUserLen      = 256
+	maxAuditRoleLen      = 64
+	maxAuditActionLen    = 128
+	maxAuditTargetLen    = 1024
+	maxAuditResultLen    = 32
+	maxAuditCodeLen      = 128
+	maxAuditMessageLen   = 1024
+	maxAuditRemoteLen    = 256
+	maxAuditRequestIDLen = 256
+	maxAuditDetailKeyLen = 128
+	maxAuditDetailValLen = 512
+	maxAuditDetailCount  = 64
+)
+
+// auditTruncMark 是字段被截断时追加的标记；detailTruncatedKey 记录被丢弃的
+// Detail 条目数。
+const (
+	auditTruncMark     = "…(truncated)"
+	detailTruncatedKey = "detail_truncated"
+)
+
+// truncateField 把 s 按 rune 边界截到至多 max 字节并加截断标记。按 rune 边界
+// 是硬要求：审计链的 Hash 用原文计算，而 json.Marshal 会把非法 UTF-8 替换成
+// U+FFFD；若截断劈开多字节字符，存盘内容与哈希原文不一致，Verify 会误判断链。
+func truncateField(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + auditTruncMark
+}
+
+// boundRecord 把一条记录的各字符串字段截到上界，并把 Detail 的条目数与键值
+// 都钉住。Detail 的条目数超出上界时，按键排序保留前 maxAuditDetailCount 条
+// （排序后取前 N 是确定性的，保证同一条输入每次得到相同记录、哈希稳定），
+// 其余丢弃并用 detail_truncated 计数标注。
+func boundRecord(r Record) Record {
+	r.User = truncateField(r.User, maxAuditUserLen)
+	r.Role = truncateField(r.Role, maxAuditRoleLen)
+	r.Action = truncateField(r.Action, maxAuditActionLen)
+	r.Target = truncateField(r.Target, maxAuditTargetLen)
+	r.Result = truncateField(r.Result, maxAuditResultLen)
+	r.Code = truncateField(r.Code, maxAuditCodeLen)
+	r.Message = truncateField(r.Message, maxAuditMessageLen)
+	r.Remote = truncateField(r.Remote, maxAuditRemoteLen)
+	r.RequestID = truncateField(r.RequestID, maxAuditRequestIDLen)
+	if r.Detail == nil {
+		return r
+	}
+	bounded := make(map[string]string, len(r.Detail)+1)
+	if len(r.Detail) > maxAuditDetailCount {
+		keys := make([]string, 0, len(r.Detail))
+		for k := range r.Detail {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		dropped := len(keys) - maxAuditDetailCount
+		for _, k := range keys[:maxAuditDetailCount] {
+			bounded[truncateField(k, maxAuditDetailKeyLen)] = truncateField(r.Detail[k], maxAuditDetailValLen)
+		}
+		bounded[detailTruncatedKey] = strconv.Itoa(dropped)
+	} else {
+		for k, v := range r.Detail {
+			bounded[truncateField(k, maxAuditDetailKeyLen)] = truncateField(v, maxAuditDetailValLen)
+		}
+	}
+	r.Detail = bounded
+	return r
+}
+
 // Append 追加一条记录并返回补齐了 Seq/Prev/Hash 的副本。
 //
 // 写入后立刻 Flush：审计记录必须在上层返回响应之前到达内核，否则「客户端
@@ -608,6 +693,9 @@ func (s *Store) Append(r Record) (Record, error) {
 	if r.Result == "" {
 		r.Result = ResultOK
 	}
+	// 存储层兜底：把这条记录的各字符串字段（大多来自客户端，仅受请求体上限
+	// 约束）与 Detail 的规模钉在上界内，再算哈希、落盘。见 boundRecord 的说明。
+	r = boundRecord(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

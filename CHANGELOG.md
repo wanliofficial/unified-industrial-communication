@@ -310,6 +310,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **审计存储层兜底：单条记录有界（关闭「超大审计记录」整类问题）**：审计记录的各字段
+  大多来自客户端——点位名、命令参数、确认人、请求 ID、远程地址、被吊销用户等——仅受请求体
+  上限（默认 4MB）约束。此前只在个别调用方（写审计 point/value、命令参数）做了截断，但
+  `authRevoke` 的 `user`、`alarm.ack` 的 `ids` 拼接，以及命令 `params` 的**条目数**（数万个键
+  逐个成 Detail 条目）仍未封顶，一条请求即可把数 MB 记录塞进审计、挤占真实记录的保留窗口
+  （等保「审计记录保护」的可用性面）并放大内存。
+
+  现在在存储层唯一写入口 `audit.Store.Append` 统一兜底（`boundRecord`）：对 User/Role/
+  Action/Target/Result/Code/Message/Remote/RequestID 逐字段按 rune 边界截到上界，把 Detail
+  每条键值也截到上界、条目数封顶到 64（按键排序取前 N，确定性保证哈希稳定，超出部分用
+  `detail_truncated` 计数标注）。截断落在 rune 边界，防止 `json.Marshal` 的 U+FFFD 替换造成
+  存盘内容与 `chainDigest` 原文不一致、`Verify` 假断链。测试 `TestAppendBoundsRecordFields`
+  （超大且第 N 字节劈开多字节字符的字段 → 截断到界内、合法 UTF-8、Detail 条目数封顶、丢弃
+  计数正确、链校验仍 OK）；3 个变异体（跳过兜底、去掉 Detail 条目数上限、去掉 rune 边界回退）
+  均先编译通过再变红、还原复绿。
+
 - **命令审计参数截断改为 rune 安全（防假断链）**：`Runtime.Command` 把客户端 `params`
   里的字符串截到 128 字节写进审计，但用的是裸 `s[:128]`——第 128 字节落在多字节字符
   中间时会劈开 rune、留下非法 UTF-8。审计链的 `Hash` 用**原文**计算，而 `json.Marshal`
