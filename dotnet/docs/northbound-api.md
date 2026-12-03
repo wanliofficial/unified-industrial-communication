@@ -873,6 +873,13 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 | GET | `/api/v1/config/export?redact=false` | 导出当前配置（默认脱敏） |
 | POST | `/api/v1/config/import?apply=true` | 导入配置（默认只校验与预览） |
 
+`GET /api/v1/config/diff` 的 `from` 必填、`to` 可省。缺 `from` 时返回 400
+`request.missing_parameter`（**不是** 404「版本不存在」——不拦下来会一路走到
+`LoadVersion(null)`，运维会误以为自己版本号记错了，实际只是忘了带参数）；省略 `to` 时
+默认取**当前生效版本**，所以「刚 apply 改了什么」无需先查一次当前版本号。这两条语义由
+`contract/config_diff_requires_from_and_defaults_to_current` 钉住（缺 `from` → 400 + 码；
+省 `to` → 响应里的 `to` 指向刚 apply 生效的新版本）。
+
 `GET /api/v1/config/versions` 返回版本列表，每项含 `id`、`createdAt`、`comment`、`size`（字节数）
 与 `current`——`current` 标出**当前生效**的那一版（只有一个为 `true`）。控制台配置页据此给当前版本
 打「当前」芯片、并只对非当前版本显示「回滚」按钮：标记写死成 `true` 会让回滚入口全部消失，写死成

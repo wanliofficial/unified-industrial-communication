@@ -12,7 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**497 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/outbox_pending_gauge_reflects_a_real_backlog`）。
+当前测试基线：**498 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/config_diff_requires_from_and_defaults_to_current`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是配置差异端点一处**参数语义零断言**的漂移：
+northbound-api.md §配置 :869 把 `GET /api/v1/config/diff?from=&to=` 列为「两个版本的语义差异」，端点里 `from` 必填、
+省 `to` 时默认取当前生效版本（`RestApi.Config.cs` :109-111）。此前两条都零断言：既有用例要么给全 `from`（脱敏那条省了
+`to`，但从没看响应里的 `to`），要么拿一个不存在的 `from` 打 404。缺 `from` 若不拦，会一路走到 `LoadVersion(null)` 变成
+404「版本不存在」——运维会以为自己版本号记错了，实际只是忘了带参数；省 `to` 若不默认到当前版本（比如默认成 `from`），
+diff 永远返回空（版本和自己比当然没差异），「刚改了什么」就永远看不到。本轮新增
+`contract/config_diff_requires_from_and_defaults_to_current`：先改一处 description apply 成新版本，再三条断言各自扰动——
+① 删 `from` 守卫 → 400 变 404（`expected <BadRequest>, got <NotFound>`）；② 把码改成 `request.invalid` → 状态仍 400、
+码断言失败（`expected <request.missing_parameter>, got <request.invalid>`）；③ `to` 默认改成 `from` → 响应 `to` 落到旧版本
+（`expected <"v2ef…">, got <"v038…">`）。分组 `contract/*` 89、总基线 498（带 `--opcua` 全量：498 passed；不带 `--opcua`：
+494 passed + 4 skipped）。
+
+上一轮（497 条、**新增 1 条** `contract/outbox_pending_gauge_reflects_a_real_backlog`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是观测指标一处**文档点名、取值只钉了一半**的漂移：
 architecture.md :208 把 `uic_outbox_pending` 列为「队列积压」的 gauge，但既有 `metrics_export_runtime_series` 只在**没有 sink**
 时断言它导出 0——「永远是 0」恰好也能通过那条断言。积压口径写死成 0 时，盘上/内存里堆着几十万条没投出去的记录，看板却显示
@@ -958,7 +971,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-06 | 命名唯一性与非法字符校验 | 已实现 | 通道/设备/点位各自的重复 id 与命名规则都在 `ModelValidator` 里一次列全，且**每条都定位到出问题的字段路径**（`channels[BAD].id` 这类）。语法合法但语义不可用（空 site、指向不存在的通道、无点位）一次报出全部问题而不是只报第一条：`config/rejects_invalid_documents`。逐类非法形态覆盖 29 类，其中三类是重复 id —— 重复通道 id、重复设备 id、同一设备内重复点位 id：`config/rejects_twenty_invalid_shapes` |
 | FR-CFG-07 | 配置 Schema 校验（启动即校验） | 已实现 | `config/rejects_invalid_documents`、`contract/config_validate_reports_problems`；非法配置退出码 2。`uic check` 与启动共用同一份引用检查（`Scheduler.CheckReferences`）与同一组驱动注册表：协议没注册时同样退出码 2 并指出 `channels[x].protocol`，不会「check 通过、启动失败」：`sdk/check_command_rejects_unregistered_protocol`、`sdk/check_references_flags_unregistered_protocol` |
 | FR-CFG-08 | 配置版本化（内容哈希）+ 历史列表 | 已实现 | `config/id_is_content_addressed`、`config/recommit_of_identical_content_keeps_one_version`、`config/bootstrap_prefers_current_pointer`；REST 版本列表每项带 `current` 标记指出当前生效的那一版（控制台据此打「当前」芯片、只对非当前版本显示回滚），此前零断言，`contract/version_list_marks_the_current_one` 钉住「恰好一版为真 + 指向 apply 后生效的版本号」，两处分别扰动（写死 true → `<1>, got <2>`；写死 false / `!= current` → 标记落到旧版本） |
-| FR-CFG-09 | 配置差异对比 | 已实现 | `config/diff_finds_changed_added_removed`、`config/diff_text_is_human_readable`；字段级路径（点号连字段、数组用 `[i]`，如 `channels[0].name`、`devices[1]`；**不是** RFC 6901 JSON Pointer，`Diff` 直接产出这种可读路径）；凭据字段的前后值在 REST 响应里脱敏（`contract/config_is_redacted`） |
+| FR-CFG-09 | 配置差异对比 | 已实现 | `config/diff_finds_changed_added_removed`、`config/diff_text_is_human_readable`；字段级路径（点号连字段、数组用 `[i]`，如 `channels[0].name`、`devices[1]`；**不是** RFC 6901 JSON Pointer，`Diff` 直接产出这种可读路径）；凭据字段的前后值在 REST 响应里脱敏（`contract/config_is_redacted`）；REST 参数语义：`from` 必填（缺 → 400 `request.missing_parameter`，不是 404「版本不存在」）、省 `to` 时默认与当前生效版本比（响应 `to` 指向刚 apply 的新版本），由 `contract/config_diff_requires_from_and_defaults_to_current` 钉住，两处分别扰动 |
 | FR-CFG-10 | 一键回滚（回滚也产生新版本） | 已实现 | 需求要的是「历史只增不改，回滚不是把指针往回拨」；实现上 `Rollback` 走 `Commit`，而版本 id 是内容寻址的——回滚到某个旧内容时该版本文件已存在，**不会**多出一个重复版本文件，改动的是 `current` 指针。`config/rollback_adds_a_version` 断言的正是这个精确语义：`Rollback(firstId)` 返回 `firstId`、版本数仍为 2、被越过的那份仍在盘上、`current` 指回原版本。回滚作为**一次独立操作**留痕在审计里（`config.rollback`，带 `requested`/`durationMs`/`restartedDevices`）。这三个 detail 字段此前的空白由 `contract/rollback_audit_carries_requested_duration_restarted` 钉住：改一处设备名 apply 成 v2 后回滚到 v1，查 `GET /api/v1/audit?action=config.rollback` 断言 `detail.requested` 正是回滚到的版本 id、`detail.durationMs` 是非负整数、`detail.restartedDevices` 是数组（只含被重启的设备 id）。非空验证：把 `requested` 写死成常量 → FAIL `the audit names the version the rollback requested`；把 `restartedDevices` 从 detail 去掉 → FAIL（字段缺失）；把 `durationMs` 写成 `-1` → FAIL `the recorded duration is non-negative, got -1`。所以「产生新版本」在内容寻址模型下应读作「产生一次可追溯的新提交」，而不是磁盘上多一份同内容文件 |
 | FR-CFG-11 | 配置原子写（临时文件 + fsync + rename） | 已实现 | 原子写机制本身由 `config/atomic_write_never_leaves_a_half_written_state` 钉住：连写 20 份后目录里不残留 `.tmp`、指针切过去的那份版本文件是完整可解析 JSON、`current` 指向最新提交（`reload_after_restart` 只证「重启捡得到」，证不了「不残留临时文件 + 指针指向的文件完整」） |
 | FR-CFG-12 | 热更新：只重启受影响设备 | 已实现 | 「**只**重启受影响设备」由 `lifecycle/hot_update_only_restarts_affected_devices` 钉住：两台设备只改其中一台的周期，`ApplyResult.Restarted` 只含被改的那台、`Unchanged` 只含另一台，并用 actor 实例身份作最强证据——未改动那台的 `Find` 返回同一对象（真没被拆过），改动那台换成新实例。此前 `Restarted`/`Unchanged` 与 apply 响应里的 `restartedDevices` 从未被断言（既有用例只查 `Removed`/设备数/配置应用成功），若 `ApplyAsync` 退化成「任何 apply 都拆掉重建所有设备」它们照样全绿。diff 按设备/点位粒度（`SameDevice` 走 JSON 全量比较、`ChannelChangedForDevice` 单独判通道）。下线设备的观测状态一并清理（否则删了又加回来不重推 `$state`、且吞掉第一轮停滞告警）：`lifecycle/removed_device_is_forgotten`、`lifecycle/readded_device_republishes_its_state`；读挂死时下线不被阻塞，否则配置应用与关机一起挂住：`lifecycle/hung_read_does_not_block_shutdown`。apply 是原子的：动 actor 之前先做 `Preflight`（设备 → 通道 → 驱动全量解析），驱动没注册整份拒绝（422 + `channels[x].protocol`），不会留下「旧设备已拆、新设备建不出、配置没换」的半应用状态：`lifecycle/failed_apply_leaves_running_devices_alone`、`contract/apply_refuses_unregistered_driver`。版本写不下盘（磁盘满/只读挂载）时把设备退回上一份配置再报错，「apply 失败 = 什么都没变」：`lifecycle/unpersisted_apply_rolls_the_devices_back`；北向 sink 的装配（MQTT 自签 CA）也前移到无副作用阶段，不会先断旧连接、提交版本再报 422：`lifecycle/bad_mqtt_ca_fails_before_anything_changes` |

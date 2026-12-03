@@ -65,6 +65,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/unknown_user_returns_error_envelope", UnknownUserReturnsErrorEnvelope));
         tests.Add(new TestCase("contract/unknown_config_version_returns_not_found", UnknownConfigVersionReturnsNotFound));
         tests.Add(new TestCase("contract/version_list_marks_the_current_one", VersionListMarksTheCurrentOne));
+        tests.Add(new TestCase("contract/config_diff_requires_from_and_defaults_to_current", ConfigDiffRequiresFromAndDefaultsToCurrent));
         tests.Add(new TestCase("contract/unknown_template_returns_not_found", UnknownTemplateReturnsNotFound));
         tests.Add(new TestCase("contract/config_is_redacted", ConfigIsRedacted));
         tests.Add(new TestCase("contract/config_validate_reports_problems", ConfigValidateReportsProblems));
@@ -1653,6 +1654,62 @@ internal static class ContractTests
             t.Equal(1, current.Length, "exactly one version is marked as the current one");
             t.Equal(v2, current[0].GetProperty("id").GetString(),
                 "the current marker points at the version that was actually applied");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §配置 :869 把 `GET /api/v1/config/diff?from=&to=` 列为「两个版本的语义差异」。
+    /// 端点里 `<c>from</c>` 必填、`<c>to</c>` 省略时默认取当前生效版本（`RestApi.Config.cs` :109-111）。
+    /// 这两条语义此前都零断言：既有用例要么给全 <c>from</c>（脱敏那条省了 <c>to</c>，但从没看响应里的
+    /// <c>to</c>），要么拿一个不存在的 <c>from</c> 打 404，从没证明过「缺 from 是参数错」和
+    /// 「省 to 会选中当前版本」。
+    ///
+    /// 缺 <c>from</c> 若不拦截，会一路走到 <c>LoadVersion(null)</c> 变成 404「版本不存在」——
+    /// 运维会以为自己版本号记错了，实际只是忘了带参数。省 <c>to</c> 若不默认到当前版本（比如默认成
+    /// <c>from</c>），diff 永远返回空（版本和自己比当然没差异），「刚改了什么」就永远看不到。
+    /// 两处分支独立：① 缺 <c>from</c> → 400 <c>request.missing_parameter</c>；② 省 <c>to</c> → 响应
+    /// <c>to</c> 指向刚 apply 生效的新版本。
+    /// </summary>
+    private static Task ConfigDiffRequiresFromAndDefaultsToCurrent(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 先造出两版：读当前版本，改一处描述 apply 成新版本。
+            using var before = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/config"), t.Ct));
+            var v1 = before.RootElement.GetProperty("version").GetString()!;
+
+            var edited = JsonNode.Parse(
+                before.RootElement.GetProperty("config").GetRawText())!.AsObject();
+            edited["description"] = "contract tests diff";
+
+            using var applied = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Post("/api/v1/config/apply", edited.ToJsonString()), t.Ct));
+            var v2 = applied.RootElement.GetProperty("version").GetString()!;
+
+            // 前提：确实有两版可对比；不成立说明 apply 本身坏了，直接判负。
+            if (v1 == v2)
+                t.Fail("the edit did not produce a second version: nothing to distinguish");
+
+            // 缺 from：400 request.missing_parameter，不是 404（版本不存在）、更不是 500。
+            var missing = await host.Client.SendAsync(Get("/api/v1/config/diff"), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, missing.StatusCode,
+                "diff without 'from' is a 400, not 'version not found'");
+
+            using (var envelope = await ReadJsonAsync(t, missing))
+            {
+                t.Equal("request.missing_parameter",
+                    envelope.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "missing 'from' is classified as a missing parameter");
+            }
+
+            // 省 to：默认与当前生效版本比，响应里的 to 必须指向刚 apply 的 v2。
+            using var diff = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get($"/api/v1/config/diff?from={v1}"), t.Ct));
+            t.Equal(v2, diff.RootElement.GetProperty("to").GetString(),
+                "omitting 'to' compares against the current version");
         });
     }
 
