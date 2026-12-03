@@ -168,6 +168,31 @@ func TestFrameLen(t *testing.T) {
 	}
 }
 
+// FrameLen 的上下界是远程设备可控输入的第一道闸：TCP 头的 length 是 32 位，
+// 若只校验「够不够 AMS 头」而不校验上界，一个畸形/恶意报文声称 4 GB，
+// driver.readFrame 就会照单 make([]byte, n) 把进程撑爆。这里钉住上下界与边界值。
+func TestFrameLenBounds(t *testing.T) {
+	hdr := make([]byte, TCPHeaderLen)
+	put := func(n uint32) {
+		binary.LittleEndian.PutUint32(hdr[2:6], n)
+	}
+	// 恰好等于上限应放行（边界值不误伤）。
+	put(MaxDatagram)
+	if got, err := FrameLen(hdr); err != nil || got != TCPHeaderLen+MaxDatagram {
+		t.Fatalf("at max: len=%d err=%v", got, err)
+	}
+	// 超上限一个字节即拒，避免按声称的长度分配。
+	put(MaxDatagram + 1)
+	if _, err := FrameLen(hdr); err == nil {
+		t.Fatal("length above MaxDatagram accepted")
+	}
+	// 下界：小于 AMS 头本身没有意义。
+	put(HeaderLen - 1)
+	if _, err := FrameLen(hdr); err == nil {
+		t.Fatal("length below AMS header accepted")
+	}
+}
+
 func TestParseRead(t *testing.T) {
 	payload := make([]byte, 8+2)
 	binary.LittleEndian.PutUint32(payload[4:8], 2) // length

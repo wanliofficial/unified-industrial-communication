@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **ADS 帧长上界的回归测试**（资源滥用/输入校验）：ADS（AMS/TCP）的 TCP 头
+  length 字段是 32 位，驱动 `readFrame` 在 `FrameLen` 之后直接
+  `make([]byte, n)`。`FrameLen` 已校验 `n <= MaxDatagram`（4 MiB），但一条
+  声称 4 GB 的畸形/恶意报文若绕过这道上界，就会让进程按声称长度分配而被打爆。
+  该上界此前**没有测试钉住**（`TestFrameLen` 只覆盖正常帧与短头）。新增
+  `TestFrameLenBounds`：恰好等于 `MaxDatagram` 放行、超一字节拒绝、小于 AMS
+  头拒绝；3 个变异体（去上界、去下界、`>` 改 `>=`）均先编译通过再变红、还原
+  复绿。
 - **MTConnect 响应体上限的回归测试**（资源滥用/输入校验）：MTConnect 驱动把
   `transport.address` 指向的 Agent 返回的文档整份读入内存，`readBody` 有两道
   上限——原始字节与 **gzip 解压后**字节各不得超过 `maxDocumentBytes`（32 MiB）。
