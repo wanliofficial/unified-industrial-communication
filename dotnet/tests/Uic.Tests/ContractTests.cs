@@ -135,6 +135,8 @@ internal static class ContractTests
             RequestIdEchoesTheClientValue));
         tests.Add(new TestCase("contract/uncaught_key_not_found_is_a_404",
             UncaughtKeyNotFoundIsA404));
+        tests.Add(new TestCase("contract/outbox_flush_unknown_sink_is_an_error",
+            OutboxFlushUnknownSinkIsAnError));
         tests.Add(new TestCase("contract/diagnostics_network_reports_channel",
             DiagnosticsNetworkReportsChannel));
     }
@@ -4977,6 +4979,38 @@ internal static class ContractTests
                 "the safety-net catch reports resource.not_found");
             t.Contains(error.GetProperty("message").GetString() ?? string.Empty, "no-such-device",
                 "the message still names the offending device");
+        });
+    }
+
+    /// <summary>
+    /// `outbox.flush` 指定一个不存在的 sink 必须返回错误（404），而不是 200「冲刷成功」。
+    /// northbound-api.md 命令一节明写这句：「指定不存在的 sink 返回错误而不是静默成功——
+    /// 操作员会据此判断积压是否真的清空了」。`Outbox.FlushAsync` 对未注册的 sink 抛
+    /// `KeyNotFoundException`，REST 中间件兜底成 404 `resource.not_found`。
+    /// 此前零断言：既有 outbox.flush 用例只传合法 sink（`mqtt`），从不传未知 sink，所以把
+    /// `Outbox` 里那道「未注册就抛」删掉、退化成静默返回，都不会被发现——运维敲错一个字母
+    /// 就会看到 200「outbox flushed for 'ghsot'」，以为积压已经清空，实际一条都没推走，
+    /// 这种「假成功」比报错更难查。
+    /// </summary>
+    private static Task OutboxFlushUnknownSinkIsAnError(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // outbox.flush 需要 SystemControl（Admin 静态令牌具备）；sink 传一个没注册的名字，
+            // 既不能 200、也不能 500，要落到中间件兜底的 404。
+            var response = await host.Client.SendAsync(
+                Post("/api/v1/commands",
+                    """{"action":"outbox.flush","params":{"sink":"ghost"}}"""), t.Ct);
+
+            t.Equal(HttpStatusCode.NotFound, response.StatusCode,
+                "flushing an unknown sink is an error, not a silent success");
+
+            using var body = await ReadJsonAsync(t, response);
+            var error = body.RootElement.GetProperty("error");
+            t.Contains(error.GetProperty("message").GetString() ?? string.Empty, "ghost",
+                "the message names the sink that was not found");
         });
     }
 

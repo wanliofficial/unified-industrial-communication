@@ -948,7 +948,10 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 
 `outbox.flush` 带 `sink` 是为了「只补 MQTT 不补 journal」：不同 sink 有独立的位点，
 全量冲刷会把本来不需要重投的分区也推一遍。指定不存在的 sink 返回错误而不是静默成功 ——
-操作员会据此判断积压是否真的清空了。
+操作员会据此判断积压是否真的清空了。`Outbox.FlushAsync` 对未注册的 sink 抛
+`KeyNotFoundException`，REST 中间件兜底成 404；由 `contract/outbox_flush_unknown_sink_is_an_error`
+钉住（此前 outbox.flush 用例只传合法 sink `mqtt`，从不传未知 sink：把「未注册就抛」改成静默
+返回，运维敲错一个字母会看到 200 `outbox flushed for 'ghsot'`、以为积压清了，实际一条都没推走）。
 
 `diag.bundle` 与 `GET /api/v1/diagnostics/bundle` 共用同一份构建逻辑，
 区别只是前者把 zip 写到 `{dataDir}/diagnostics/` 并返回路径：
