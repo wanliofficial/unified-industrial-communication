@@ -545,6 +545,14 @@ internal static class ContractTests
             var metrics = await host.Client.GetStringAsync("/api/v1/metrics", t.Ct);
             t.Contains(metrics, "uic_resources_degraded 1", "the gauge reflects the degraded state");
 
+            // 剩余空间的「序列」也必须是真实读数：/health 的 freeBytes 与 Prometheus 的
+            // uic_disk_free_bytes 读的是同一个 ResourceMonitor 字段。抓取端只看得到后者，
+            // 它若退化成 -1（未知）或 0（写死），看板上的磁盘余量就永远是错的。
+            var freeBytes = resources.GetProperty("freeBytes").GetInt64();
+            var gaugeFree = MetricValue(metrics, "uic_disk_free_bytes");
+            t.Ok(gaugeFree > 0 && Math.Abs(gaugeFree - freeBytes) < 512L * 1024 * 1024,
+                $"uic_disk_free_bytes mirrors the real /health reading (health={freeBytes}, gauge={gaugeFree})");
+
             // 累加计数器与瞬时 gauge 是两件事：gauge 说「现在是否降级」，计数器说
             // 「一共降级过几次」。看板上的「资源告急次数」只看得到后者，写漏了
             // 就没有任何历史可查——恢复之后 gauge 归零，事故痕迹也一起消失。
