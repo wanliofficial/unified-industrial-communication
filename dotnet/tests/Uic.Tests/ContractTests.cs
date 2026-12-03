@@ -56,6 +56,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/pagination_cursor_is_validated", PaginationCursorIsValidated));
         tests.Add(new TestCase("contract/api_requires_bearer_token", ApiRequiresBearerToken));
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
+        tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
         tests.Add(new TestCase("contract/drivers_expose_capability_states", DriversExposeCapabilityStates));
         tests.Add(new TestCase("contract/unknown_device_returns_error_envelope", UnknownDeviceReturnsEnvelope));
@@ -836,6 +837,113 @@ internal static class ContractTests
                 Get("/api/v1/points?quality=good"), t.Ct));
             t.Ok(filtered.RootElement.GetProperty("items").GetArrayLength() >= 1,
                 "a known quality code still filters normally");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §设备与点位 :492 明写：「设备列表另支持 `q`（按 id / 名称过滤）；
+    /// 点位列表支持 `device`、`quality`、`q`」。`quality` 已由 <c>devices_and_points_are_listed</c>
+    /// 钉住（含未知值 400），但其余几个过滤参数此前**零断言**：
+    ///
+    /// - 设备列表的 <c>q</c> 有两个独立分支（按 id、按名称）。<c>q</c> 根本没被任何用例发过；
+    /// - 点位的 <c>device</c> 只出现在分页用例里，而那套配置**只有一台设备**（v1）——
+    ///   所以「过滤掉别的设备」这件事从没被证明过；把 device 过滤整段删掉，分页用例照样全绿；
+    /// - 点位的 <c>q</c>（按点位 id）完全没被测过；
+    /// - <c>/devices/{id}/points</c> 上的 <c>q</c> 同样是独立的一行（<c>dev.Id.Contains</c> 与
+    ///   <c>/api/v1/points</c> 里那段是两个独立分支）。
+    ///
+    /// 这些参数是控制台搜索框与上位机「只看某台设备/某个点位」的直接实现。过滤写成恒真（返回
+    /// 全部）时，界面会把别的设备/点位混进来，看起来只是「搜索结果变多了」，很难联想到过滤坏了。
+    /// 用两台设备（名称、点位都不同，且都含一个同名 <c>temp</c>）才能把「按设备过滤」真正钉住。
+    /// 五条断言各自对应一处独立代码，逐条扰动互不牵连。
+    /// </summary>
+    private static Task ListFiltersNarrowByQAndDevice(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var source = WithMode("const");
+            var template = source.Devices[0];
+
+            Device Make(string id, string name, params (string Id, string Name, int Addr)[] points) => new()
+            {
+                Id = id,
+                Name = name,
+                ChannelId = template.ChannelId,
+                Interval = template.Interval,
+                Timeout = template.Timeout,
+                Retries = template.Retries,
+                UnitId = template.UnitId,
+                ByteOrder = template.ByteOrder,
+                FailureThreshold = template.FailureThreshold,
+                RecoverInterval = template.RecoverInterval,
+                Labels = new Dictionary<string, string>(template.Labels, StringComparer.Ordinal),
+                Points = points.Select(p => new Point
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    Address = Address.Register("holding", p.Addr),
+                    DataType = DataType.Float64,
+                }).ToList(),
+            };
+
+            // 两台设备共用 temp：只按「有没有 temp」无法区分，必须靠 device 过滤才能分开。
+            var config = new ConfigDocument
+            {
+                SchemaVersion = source.SchemaVersion,
+                Site = source.Site,
+                Description = source.Description,
+                Channels = source.Channels,
+                Devices = new List<Device>
+                {
+                    Make("meter-a", "进水温度站", ("temp", "温度", 0), ("flow", "流量", 1)),
+                    Make("meter-b", "出水压力站", ("temp", "温度", 0), ("pressure", "压力", 1)),
+                },
+                Northbound = source.Northbound,
+                Logging = source.Logging,
+                Storage = source.Storage,
+            };
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // ① 设备列表 q 按 id：meter-a 命中、meter-b 不命中。
+            using (var byId = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/devices?q=meter-a"), t.Ct)))
+            {
+                t.Equal(1, byId.RootElement.GetProperty("total").GetInt32(),
+                    "q matches the device id and narrows to one device");
+            }
+
+            // ② 设备列表 q 按名称：'出水' 只命中 meter-b（名称分支与 id 分支是两行）。
+            using (var byName = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/devices?q=%E5%87%BA%E6%B0%B4"), t.Ct)))
+            {
+                t.Equal(1, byName.RootElement.GetProperty("total").GetInt32(),
+                    "q matches the device name and narrows to one device");
+            }
+
+            // ③ 点位列表 device 过滤：只剩 meter-a 的两个点位，meter-b 的 temp/pressure 被排除。
+            using (var byDevice = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/points?device=meter-a"), t.Ct)))
+            {
+                t.Equal(2, byDevice.RootElement.GetProperty("total").GetInt32(),
+                    "the device filter excludes points of other devices (2, not the full 4)");
+            }
+
+            // ④ 点位列表 q 按点位 id：只有 meter-a/flow 含 'flow'。
+            using (var byPoint = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/points?q=flow"), t.Ct)))
+            {
+                t.Equal(1, byPoint.RootElement.GetProperty("total").GetInt32(),
+                    "q matches the point id and narrows to one point");
+            }
+
+            // ⑤ 单台设备的点位 q：meter-a 的 'flow' 只剩一个（另一条 temp 被过滤）。
+            using (var devPoints = await ReadJsonAsync(t,
+                       await host.Client.SendAsync(Get("/api/v1/devices/meter-a/points?q=flow"), t.Ct)))
+            {
+                t.Equal(1, devPoints.RootElement.GetProperty("total").GetInt32(),
+                    "q narrows a single device's points too");
+            }
         });
     }
 

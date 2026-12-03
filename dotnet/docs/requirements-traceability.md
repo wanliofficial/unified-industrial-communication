@@ -12,7 +12,21 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**492 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/outbox_drop_reports_not_implemented_instead_of_silent_success`）。
+当前测试基线：**493 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/list_filters_narrow_by_q_and_device`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是列表查询过滤参数一处**文档说到了、用例没真的断言**
+的漂移：northbound-api.md §设备与点位 :492 明写「设备列表另支持 `q`（按 id / 名称过滤）；点位列表支持 `device`、
+`quality`、`q`」。`quality` 已由 `contract/devices_and_points_are_listed` 钉住（含未知值 400），但其余过滤参数此前
+零断言：`q` 从没被任何用例发过；点位的 `device` 只出现在 `contract/pagination_cursor_is_validated` 里，而那套配置
+**只有一台设备**（`device=v1`），所以「过滤掉别的设备」这件事从没被证明过——把 device 过滤整段删掉，分页用例照样全绿；
+点位 `q` 与 `/devices/{id}/points?q=` 也各是一行独立代码。这些参数是控制台搜索框与上位机「只看某台设备/某个点位」的
+直接实现，过滤写成恒真时界面会把别的设备/点位混进来，表现为「搜索结果变多」，很难联想到过滤坏了。本轮新增
+`contract/list_filters_narrow_by_q_and_device`：用两台名称/点位都不同、但都含同名 `temp` 的设备，五条断言对应五处
+独立表达式——设备 `q` id 分支、名称分支、点位 `device` 过滤、点位 `q`、单设备点位 `q`。**五条分别扰动**（各自独立可证）：
+设备 `q` 删 id 分支 → `<1>, got <0>`；删名称分支 → `<1>, got <0>`；点位 `device` 改恒真 → `<2>, got <4>`；
+点位 `q` 改恒真 → `<1>, got <4>`；单设备点位 `q` 改恒真 → `<1>, got <2>`；恢复后 1.8 s PASS。分组 `contract/*` 84、
+总基线 493（带 `--opcua` 全量：493 passed；不带 `--opcua`：489 passed + 4 skipped）。
+
+上一轮（492 条、**新增 1 条** `contract/outbox_drop_reports_not_implemented_instead_of_silent_success`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 `outbox.drop` 一处**文档说到了、用例没真的断言**
 的漂移：northbound-api.md §命令 明写 `outbox.drop`「需要 `confirm: true`；本版本明确返回未实现」——带确认后它返回
 200 + `ok:false` + 一句解释，而不是 404/500、也不是 `ok:true`。`CommandExecutor` 里这条 `return new CommandResponseDto(action, false, ...)`
@@ -933,7 +947,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 
 | 编号 | 需求 | 状态 | 证据 / 说明 |
 |---|---|---|---|
-| FR-NOR-01 | REST：当前值、历史、配置、状态 | 已实现 | 当前值/配置/状态：`contract/devices_and_points_are_listed`（含 `quality` 未知值 400 而不是静默过滤成空列表）；历史：`GET /api/v1/history`，证据 `contract/history_query_reads_journal`（去重键带采集时间，`seq` 重启后回绕不得吞掉新样本）。列表分页的 `cursor` 是不透明串，只接受服务端发出的形式；解不出非负整数或被改写一律 `400 request.invalid_cursor`，不会静默回到第一页（否则客户端只看到「整页重复」而状态码是 200）：`contract/pagination_cursor_is_validated`。鉴权与限流的路径前缀判定与路由一样**忽略大小写**：路由不区分大小写，按大小写敏感判前缀会让 `/API/v1/devices` 被当成静态资源直接放行（一次大小写改写即鉴权绕过），限流同理会免费发放配额——未认证/已认证两个方向各钉一条：`contract/api_requires_bearer_token`、`contract/rate_limit_returns_429_with_the_shared_code`。**「配置了但从没采到」的点位如实报 `not_connected` + 按点位 `dataType` 的 0 占位值**（`contract/uncollected_point_reports_not_connected_placeholder`：northbound-api.md §设备与点位 最后一句明写这句，但既有 `disabled_device_shows_both_states` 只断言「quality != good」——把质量码改成 `disabled`、把占位类型写死 float64、或把占位值编成 1，弱断言都照常通过，现场就是「停用设备报了个像模像样的 42℃」、运维去查设备而不是查配置。用停用设备读 float64 的 `temp` 与 bool 的 `flag`，三条断言分别扰动：`expected <"not_connected">, got <"disabled">` / `expected <"bool">, got <"float64">` / `expected <0>, got <1>`，恢复后 2.6 s PASS） |
+| FR-NOR-01 | REST：当前值、历史、配置、状态 | 已实现 | 当前值/配置/状态：`contract/devices_and_points_are_listed`（含 `quality` 未知值 400 而不是静默过滤成空列表）；历史：`GET /api/v1/history`，证据 `contract/history_query_reads_journal`（去重键带采集时间，`seq` 重启后回绕不得吞掉新样本）。列表分页的 `cursor` 是不透明串，只接受服务端发出的形式；解不出非负整数或被改写一律 `400 request.invalid_cursor`，不会静默回到第一页（否则客户端只看到「整页重复」而状态码是 200）：`contract/pagination_cursor_is_validated`。鉴权与限流的路径前缀判定与路由一样**忽略大小写**：路由不区分大小写，按大小写敏感判前缀会让 `/API/v1/devices` 被当成静态资源直接放行（一次大小写改写即鉴权绕过），限流同理会免费发放配额——未认证/已认证两个方向各钉一条：`contract/api_requires_bearer_token`、`contract/rate_limit_returns_429_with_the_shared_code`。**「配置了但从没采到」的点位如实报 `not_connected` + 按点位 `dataType` 的 0 占位值**（`contract/uncollected_point_reports_not_connected_placeholder`：northbound-api.md §设备与点位 最后一句明写这句，但既有 `disabled_device_shows_both_states` 只断言「quality != good」——把质量码改成 `disabled`、把占位类型写死 float64、或把占位值编成 1，弱断言都照常通过，现场就是「停用设备报了个像模像样的 42℃」、运维去查设备而不是查配置。用停用设备读 float64 的 `temp` 与 bool 的 `flag`，三条断言分别扰动：`expected <"not_connected">, got <"disabled">` / `expected <"bool">, got <"float64">` / `expected <0>, got <1>`，恢复后 2.6 s PASS）。**列表的 `q` / `device` 过滤逐个钉住**（`contract/list_filters_narrow_by_q_and_device`：§设备与点位明写「设备列表另支持 `q`（按 id / 名称过滤）；点位列表支持 `device`、`quality`、`q`」，但 `quality` 之外全是零断言——`q` 从没被发过；点位的 `device` 只出现在分页用例里而那套配置只有一台设备，所以「排除别的设备」从没被证明过；点位 `q` 与 `/devices/{id}/points?q=` 也各是独立一行。用两台名称/点位都不同、但都含同名 `temp` 的设备，五条断言对应五处独立表达式：设备 `q` id 分支（删 → `<1>, got <0>`）、名称分支（删 → `<1>, got <0>`）、点位 `device` 过滤（恒真 → `<2>, got <4>`）、点位 `q`（恒真 → `<1>, got <4>`）、单设备点位 `q`（恒真 → `<1>, got <2>`），五条分别扰动、恢复后 1.8 s PASS） |
 | FR-NOR-02 | REST：写入点位（需权限，三态结果） | 已实现 | 三态结果与逐点裁决：`contract/write_returns_per_point_results`；写端点要求 `point.write`，只读角色与审计员被拒并记 `auth.forbidden`：`contract/auth_roles_are_enforced`。单点与批量都支持 `X-Idempotency-Key`：`contract/single_point_write_is_idempotent`，窗口按**单调时钟**算，校时跳变既不把重投当成新写入重复执行、也不会让缓存永不失效：`contract/idempotency_window_ignores_a_clock_jump`。幂等键绑定请求体，同一个 key 配另一份请求体返回 `409 request.idempotency_conflict`（重放会把从未执行的写入报成 `ok: true`）：`contract/idempotency_key_rejects_a_different_body`。台账随运行时实例走（`NorthboundContext.Writes`）而不是进程级静态字典：条目里的单调时刻只能与产出它的时钟相减，跨实例相减是负数、`elapsed < window` 恒成立，重投会被当成重放、返回另一台网关的结果，而设备一次都没被写过：`contract/idempotency_ledger_is_per_runtime`。请求体语法错误（截断、多逗号、少引号）返回 `400 request.invalid_json` 而不是冒成 500：`JsonDocument.Parse` 抛的 `JsonException` 不是 `ApiException`，不就地翻译就会被最外层兜底 catch 当成网关故障返回 500、污染告警与错误看板——配置导入早归客户端错误，写接口必须一致：`contract/malformed_write_body_is_a_client_error` |
 | FR-NOR-03 | SSE 实时推送（按订阅表达式） | 已实现 | `contract/stream_filters_by_point_pattern`、`contract/metrics_report_live_sse_connections` 起真实 Kestrel 并持住真流；按 `device/point` / 通配过滤、质量过滤、心跳、50 路并发上限（真开满 50 条流 → 第 51 条必须 429 `request.rate_limited`，全部释放后名额可重新使用——挡住「只增不减」的计数：`contract/sse_refuses_the_connection_past_the_cap`）。分隔符是 `/`：设备与点位 id 都允许含点，用点分隔无法区分「设备名里的点」和「设备/点位边界」（`contract/stream_filters_by_point_pattern` 钉住这条）；未知质量码返回 400 而不是建一条永远空的流。连接数由 `uic_sse_connections` 反映真实值。已知边界：`_lastQuality` 记的是「历史上出现过的质量」，设备下线后不回收；因为只影响「质量是否变化」的判定，而删了又加回来时旧值恰巧就是正确的前值，不构成语义错误 |
 | FR-NOR-04 | MQTT 上报（Topic 模板、QoS、保留） | 已实现 | `mqtt/sink_renders_topic_and_injects_schema_version`、`mqtt/publish_qos1_waits_for_puback`、`mqtt/reconnect_republishes_birth_and_state`；设备下线时清 retained `$state` 且重连不再补发：`mqtt/forgets_removed_device_state`；`scripts/mqtt-interop.sh` 用真实 broker 验一遍 |
