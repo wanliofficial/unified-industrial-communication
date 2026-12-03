@@ -842,6 +842,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `AckAlarms` 自身加同一上限（`maxAckIDs` 1000），所有入口共用。测试
   `TestAckAlarmsIDCap`（超限报 `at most`、恰好上限不命中上限错误）；2 个变异体
   （去掉运行期上限、边界写成 `>=`）均先编译通过再变红、还原复绿。
+- **历史聚合查询加扫描上界，收窄单请求最坏工作量**：`internal/history` 的原始
+  查询按 `Limit` 截断，但 `Step>0` 的聚合分支只受 `MaxBuckets`（桶数，5000）
+  约束、不约束扫描量。一个高频点位的整保留窗口可达百万行，单条聚合请求就能把
+  最坏工作量放大——审计查询早有 `maxScanRecords` 同类上限，历史聚合没有。
+  
+  现在加 `MaxScanRecords`（`1<<20`，与审计同量级）：扫描超限即停并置
+  `Truncated=true`，客户端已消费该标志，不会把「部分聚合」误当全量。
+  
+  测试 `TestQueryAggregatesScanBounded`（超限置 Truncated 且扫描量止于上限、
+  恰好上限不命中边界）；3 个变异体（去掉上限、边界写 `>=`、置停但不置
+  `Truncated`）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

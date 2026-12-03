@@ -149,11 +149,27 @@ func (s *Store) Query(q Query) (Result, error) {
 	// 原始查询按 limit 截断并标记 truncated：客户端不需要额外发一次
 	// 「count」查询就知道自己看到的不是全部。
 	stop := false
+	// scanned 统计本次查询实际读入的记录数（含被设备/点位/区间过滤掉的）。
+	// 原始查询够早 stop（点数够了就停）；但聚合查询即使桶数合法，落在保留窗口
+	// 内的匹配记录仍要被逐条读入累加——MaxBuckets 只约束桶数、不管扫描量，一个
+	// 高频点位的整保留窗口可达百万行。设与审计一致的 MaxScanRecords 上限，超过
+	// 就 stop 并标记 Truncated，把单请求最坏扫描量钉住（与审计扫描上限同类）。
+	scanCap := s.scanCap
+	if scanCap <= 0 {
+		scanCap = MaxScanRecords
+	}
+	scanned := 0
 	for _, seg := range segs {
 		if stop {
 			break
 		}
 		read, skipped, err := scanSegment(seg.path, func(rec Record) bool {
+			scanned++
+			if scanned > scanCap {
+				res.Truncated = true
+				stop = true
+				return false
+			}
 			if rec.Device != q.Device || rec.Point != q.Point {
 				return true
 			}

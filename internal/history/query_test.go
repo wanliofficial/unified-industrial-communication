@@ -341,3 +341,54 @@ func TestQueryUnwrittenStoreReturnsEmpty(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// TestQueryAggregatesScanBounded 守护聚合查询的扫描上界：原始查询按 Limit 截断，
+// 但聚合查询即使桶数合法，落在保留窗口内的匹配记录也要逐条读入累加——MaxBuckets
+// 只管桶数、不管扫描量。此前没有扫描上限，一个高频点位的整保留窗口可达百万行，
+// 单请求就能把最坏扫描量放得很大（资源滥用面）。现在 scanCap（默认 MaxScanRecords）
+// 超限即停并标记 Truncated，与审计查询同一量级。
+func TestQueryAggregatesScanBounded(t *testing.T) {
+	const scanLimit = 50
+	base := newClock(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)).Now()
+
+	// 场景一：远超上限的匹配记录，全部落在一个桶里（step 足够大），保证「桶数
+	// 合法」但「扫描量超限」——正是 MaxBuckets 管不到的场景。用小 scanCap 放大到
+	// 可观测，避免为验证边界写入百万行。
+	const n = scanLimit + 30
+	s1, _ := openTest(t, t.TempDir(), Options{})
+	s1.scanCap = scanLimit
+	for i := 0; i < n; i++ {
+		mustWrite(t, s1, numRec(base.Add(time.Duration(i)*time.Millisecond), "press", "power", float64(i)))
+	}
+	res, err := s1.Query(Query{Device: "press", Point: "power",
+		From: base, To: base.Add(time.Hour), Step: time.Hour, Agg: AggAvg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated {
+		t.Fatalf("over-cap agg query must set Truncated (scanned=%d n=%d)", res.Scanned, n)
+	}
+	// 扫描量止于「处理 scanLimit 条后，读第 scanLimit+1 条时停」，故上界是
+	// scanLimit+1（scanSegment 先计数再回调）。
+	if res.Scanned > scanLimit+1 {
+		t.Fatalf("scanned %d exceeds bound %d", res.Scanned, scanLimit+1)
+	}
+
+	// 场景二：恰好 scanLimit 条记录，不得命中上限（锁住「>」而非「>=」的边界）。
+	s2, _ := openTest(t, t.TempDir(), Options{})
+	s2.scanCap = scanLimit
+	for i := 0; i < scanLimit; i++ {
+		mustWrite(t, s2, numRec(base.Add(time.Duration(i)*time.Millisecond), "press", "power", float64(i)))
+	}
+	res2, err := s2.Query(Query{Device: "press", Point: "power",
+		From: base, To: base.Add(time.Hour), Step: time.Hour, Agg: AggAvg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Truncated {
+		t.Fatalf("at-cap window must not be truncated (scanned=%d)", res2.Scanned)
+	}
+	if res2.Scanned != scanLimit {
+		t.Fatalf("at-cap scanned %d, want %d", res2.Scanned, scanLimit)
+	}
+}

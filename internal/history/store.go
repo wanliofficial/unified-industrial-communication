@@ -47,6 +47,13 @@ const (
 	MaxLimit = 10000
 	// MaxBuckets 是聚合查询允许的最大桶数。
 	MaxBuckets = 5000
+
+	// MaxScanRecords 是单次查询在放弃前最多扫描的记录数上限（原始与聚合查询
+	// 共用）。原始查询受 Limit 截断；但聚合查询即使桶数合法，落在保留窗口内
+	// 的记录仍可能被全部读入并逐条累加——一个高频点位的整保留窗口可达百万行，
+	// MaxBuckets 管不了它。设上限与审计查询一致（1<<20）：够大不挡住正常查询，
+	// 又把单请求最坏扫描量钉住（超限标记 Truncated，让客户端知道「不是全部」）。
+	MaxScanRecords = 1 << 20
 )
 
 // ErrClosed 表示 Store 已关闭。
@@ -128,6 +135,9 @@ type Store struct {
 	maxAge       time.Duration
 	now          func() time.Time
 	log          *slog.Logger
+	// scanCap 是单次查询放弃前最多扫描的记录数。默认 MaxScanRecords；
+	// 设为字段而非直接用常量，是为了让测试能用小值验证边界而不必写百万行。
+	scanCap int
 
 	segs        []*segment // 按 start 升序；最后一个可能是 active
 	active      *segment
@@ -169,7 +179,7 @@ func Open(o Options) (*Store, error) {
 	}
 	s := &Store{
 		dir: o.Dir, maxBytes: o.MaxBytes, segmentBytes: o.SegmentBytes,
-		maxAge: o.MaxAge, now: o.Now, log: o.Log,
+		maxAge: o.MaxAge, now: o.Now, log: o.Log, scanCap: MaxScanRecords,
 	}
 	if err := s.scan(); err != nil {
 		return nil, err
