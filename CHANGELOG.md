@@ -835,6 +835,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   用 `all=true`，不必列举每个 ID。测试 `TestAlarmsAckBatchIDCap`（恰好上限
   放行、超一即拒且 backend 不被调用）；2 个变异体（去掉上限、边界写成 `>=`）
   均先编译通过再变红、还原复绿。
+- **报警确认 ID 上限在运行期 chokepoint 再挡一次（堵 `/command` 旁路）**：
+  `/command` 的 `alarm.ack` 动作不经过 `/alarms/ack` 处理器，会把 `params.ids`
+  直接交给 `Runtime.AckAlarms`——那里的 `strings.Join(ids, ",")` 同样进审计
+  `Target`、逐项进 `AckMany`，上一提交在 HTTP 层加的上限被这条旁路绕过。现在
+  `AckAlarms` 自身加同一上限（`maxAckIDs` 1000），所有入口共用。测试
+  `TestAckAlarmsIDCap`（超限报 `at most`、恰好上限不命中上限错误）；2 个变异体
+  （去掉运行期上限、边界写成 `>=`）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

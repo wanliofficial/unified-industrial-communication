@@ -359,6 +359,12 @@ func (r *Runtime) auditWrite(rec audit.Record) bool {
 // 闪红，但连续 3 次失败已经足以说明「审计确实写不进去了」。
 const auditFailThreshold = 3
 
+// maxAckIDs 是单次报警确认请求里 ids 数组的上限。取值与 httpapi 层的
+// maxAckIDs 一致（1000）：既够批量处置，又把单请求工作量与审计 Target 大小
+// 钉住。这里再挡一次，是因为 /command alarm.ack 入口不经过 httpapi 的
+// /alarms/ack 处理器，必须让所有入口共用同一上限。
+const maxAckIDs = 1000
+
 // auditFailThresholdFor 返回升级阈值。默认仍是 auditFailThreshold；显式要求
 // 审计必需（storage.audit.required）时是 1——「一条都不能丢」的语义下没有
 // 理由先放行两条无痕写入再关闸。
@@ -610,6 +616,13 @@ func (r *Runtime) Command(ctx context.Context, action string, params map[string]
 // 比报警文本更重要。它同时是必须复制的状态：新 leader 若不知道「这个发生
 // 实例已被确认」，会把整个故障重新播报一遍，运维会以为故障又来了。
 func (r *Runtime) AckAlarms(ctx context.Context, ids []string, all bool, by string) ([]alarm.Status, error) {
+	// 单次确认的 ID 数上限：ids 会逐项校验、并 join 成审计记录的 Target。任何
+	// 入口（HTTP /alarms/ack 与 /command alarm.ack）都必须受同一上限约束——否则
+	// 一条 4MB body 就能塞数万个 ID，既做无界工作又写出一条近 4MB 的审计记录。
+	if !all && len(ids) > maxAckIDs {
+		return nil, httpapi.Errf(http.StatusBadRequest, "request.invalid",
+			"at most %d ids per acknowledgement (use all=true to acknowledge everything)", maxAckIDs)
+	}
 	target := strings.Join(ids, ",")
 	if all {
 		target = "*"

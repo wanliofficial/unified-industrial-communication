@@ -147,6 +147,25 @@ func TestAuditRecordsAlarmAck(t *testing.T) {
 	}
 }
 
+// TestAckAlarmsIDCap 守护运行期（chokepoint）的单次确认 ID 数上限：/command
+// alarm.ack 入口不经过 httpapi 的 /alarms/ack 处理器，必须由 AckAlarms 自己再挡
+// 一次，否则同一 4MB body 放大问题从另一个入口回来。
+func TestAckAlarmsIDCap(t *testing.T) {
+	h, _ := newAuthHarness(t, nil)
+	ids := make([]string, maxAckIDs+1)
+	for i := range ids {
+		ids[i] = "dup"
+	}
+	if _, err := h.rt.AckAlarms(context.Background(), ids, false, "alice"); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("over-limit ack must be rejected by the cap (got: %v)", err)
+	}
+	// 恰好上限不得命中上限错误（锁住「>」而非「>=」；alarm 不存在只会报 not_found）。
+	ids = ids[:maxAckIDs]
+	if _, err := h.rt.AckAlarms(context.Background(), ids, false, "alice"); err != nil && strings.Contains(err.Error(), "at most") {
+		t.Fatalf("at-limit must not hit the cap: %v", err)
+	}
+}
+
 // TestAuditRecordsConfigApply 验证配置变更（成功与被拒绝）都留痕。
 func TestAuditRecordsConfigApply(t *testing.T) {
 	h, toks := newAuthHarness(t, nil)
