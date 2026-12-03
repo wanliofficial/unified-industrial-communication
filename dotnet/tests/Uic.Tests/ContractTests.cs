@@ -114,6 +114,8 @@ internal static class ContractTests
             UserCreateRejectsInvalidId));
         tests.Add(new TestCase("contract/forbidden_audit_record_carries_role_and_permission",
             ForbiddenAuditRecordCarriesRoleAndPermission));
+        tests.Add(new TestCase("contract/forbidden_audit_dedupes_by_actor_and_path",
+            ForbiddenAuditDedupesByActorAndPath));
         tests.Add(new TestCase("contract/auth_login_is_rate_limited", AuthLoginIsRateLimited));
         tests.Add(new TestCase("contract/auth_invalid_credentials_does_not_distinguish",
             AuthInvalidCredentialsDoesNotDistinguish));
@@ -3751,6 +3753,55 @@ internal static class ContractTests
                 "'role misconfigured' apart from 'someone clicking a button they should not'");
             t.Equal("point.write", detail.GetProperty("permission").GetString(),
                 "the audit detail names the missing permission, matching the HTTP error response");
+        });
+    }
+
+    /// <summary>
+    /// 审计的 <c>auth.forbidden</c> 按「账号 + 路径」30 秒去重（northbound-api.md §审计：
+    /// 「授权失败通常意味着有人在反复点一个不属于他的按钮，或脚本用错了角色——这两种都不需要
+    /// 把每次点击写成一条磁盘记录」）。
+    ///
+    /// 为什么单独立一条：<c>audit_denies_are_recorded</c> 钉的是 <b>auth.failed</b> 的去重（另一本
+    /// 字典 AuthFailureThrottle），<c>forbidden_audit_record_carries_role_and_permission</c> 只发一次
+    /// 拒绝、验的是 detail 字段——<b>DenialSeen</b>（按「账号+路径」,30 秒）这条去重此前零断言：
+    /// 删掉它，脚本反复点一个不属于自己的按钮就会把审计磁盘刷满（正是文档要防的事）；把 key 退化成
+    /// 只按账号（丢掉 path），换个路径的拒绝又会被同一次拒绝吞掉。用同一个 viewer 对同一路径连发两次、
+    /// 对另一条路径发一次，断言只落两条——两个方向（重复要合、不同路径要分）都钉住。
+    /// </summary>
+    private static Task ForbiddenAuditDedupesByActorAndPath(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // DenialSeen 是进程级静态状态：先清掉，避免别的用例刚拒过同一路径把这里的记录吞掉。
+            RestApi.ResetDenialThrottleForTests();
+
+            await WaitForPointAsync(host, "v1", "temp", t);
+            var viewer = await SignInAsAsync(t, host, "viewer4", "viewer", "viewer-pw-4");
+
+            // 同一账号、同一路径连发两次：30 秒窗口内只应留一条。
+            const string writeBody = """{"value":{"type":"float64","num":10},"confirm":true}""";
+            for (var i = 0; i < 2; i++)
+            {
+                var denied = await host.Client.SendAsync(
+                    PostWith("/api/v1/points/v1/temp/write", writeBody, viewer), t.Ct);
+                t.Equal(HttpStatusCode.Forbidden, denied.StatusCode, $"the repeat {i} is refused");
+            }
+
+            // 另一条路径（配置下发）也各自留一条——证明去重键含路径，不是只按账号。
+            var applyDenied = await host.Client.SendAsync(
+                PostWith("/api/v1/config/apply", """{"config":{}}""", viewer), t.Ct);
+            t.Equal(HttpStatusCode.Forbidden, applyDenied.StatusCode, "a second path is refused too");
+
+            using var audit = await ReadJsonAsync(t,
+                await host.Client.SendAsync(
+                    Get("/api/v1/audit?action=auth.forbidden&actor=viewer4"), t.Ct));
+
+            // 恰好两条：同一路径的重复被合并成一条，另一条路径单独留痕。
+            // 删掉去重 → 3；把 key 退化成只按账号 → 1。两个方向都让这条断言红。
+            t.Equal(2, audit.RootElement.GetProperty("total").GetInt32(),
+                "repeats of one path collapse to a single record while a second path keeps its own");
         });
     }
 

@@ -822,7 +822,10 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 - `auth.login`（成功与失败）、`auth.logout`、`auth.password_changed`：登录失败记用户名
   与失败原因，**不记口令**；
 - `auth.forbidden`：已认证但缺少权限，按「账号 + 路径」30 秒去重，`details` 带
-  `permission` 与 `role`——它是「角色配错了」还是「有人在点不该点的按钮」的唯一线索；
+  `permission` 与 `role`——它是「角色配错了」还是「有人在点不该点的按钮」的唯一线索
+  （去重本身由 `contract/forbidden_audit_dedupes_by_actor_and_path` 钉住：同一账号同一路径连发两次只留一条、
+  另一条路径各自留一条——删掉去重会留下 3 条刷满磁盘，key 退化成只按账号会把换路径的拒绝吞成 1 条；
+  `role`/`permission` 字段由 `contract/forbidden_audit_record_carries_role_and_permission` 钉住）；
 - `user.create` / `user.update` / `user.reset_password` / `user.delete`：账号变更本身必须留痕；
 - `audit.export`：导出动作本身也记一条，谁在什么时候把审计拿走和内容同等重要。
 
