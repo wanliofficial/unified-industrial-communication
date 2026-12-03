@@ -318,6 +318,25 @@ func (c *conn) write(ctx context.Context, frame []byte) error {
 	return nil
 }
 
+// inboundSizeOK 校验从服务端读到的报文大小是否落在协商的接收缓冲内。
+//
+// 头部的 MessageSize 由对端决定，而 transport.Stream.ReadFull 会立刻按它
+// make 一段等长缓冲。codec 的 DecodeConnHeader 只做绝对健全性上界（64 MiB）；
+// 若不按协商值再收紧，一个失配/恶意的服务端即可让每次读按声称长度分配至多
+// 64 MiB（每次采集/每轮 Publish 都来一次）。本驱动在 HEL 里声明的
+// ReceiveBufSize 正是 bufferSize，且不支持分块（收到 Chunk!='F' 直接报错），
+// 所以对端本应发送的单条报文不会超过 bufferSize。这里 fail-closed：超过即
+// 判协议错并断链重连，而不是替对端分配它本不该发的大小（与发送侧
+// len(frame) > bufferSize 的检查对称）。
+func (c *conn) inboundSizeOK(size uint32) error {
+	if size > bufferSize {
+		return driver.E(driver.ErrProtocol, "read", c.deviceID,
+			fmt.Sprintf("inbound message size %d exceeds negotiated receive buffer %d", size, bufferSize),
+			true, nil)
+	}
+	return nil
+}
+
 // readConnMessage 读一条连接层报文（HEL/ACK/ERR）。连接层头是 8 字节，
 // 与安全报文（12 字节）不同，必须先按类型分流再决定读多少。
 func (c *conn) readConnMessage(ctx context.Context) (string, []byte, error) {
@@ -329,6 +348,9 @@ func (c *conn) readConnMessage(ctx context.Context) (string, []byte, error) {
 	ch, err := ua.DecodeConnHeader(head)
 	if err != nil {
 		return "", nil, driver.E(driver.ErrProtocol, "read", c.deviceID, err.Error(), true, err)
+	}
+	if err := c.inboundSizeOK(ch.Size); err != nil {
+		return "", nil, err
 	}
 	n := int(ch.Size) - 8
 	body, err := c.stream.ReadFull(n)
@@ -350,6 +372,9 @@ func (c *conn) readSecureMessage(ctx context.Context) (ua.SecureMessage, error) 
 	ch, err := ua.DecodeConnHeader(head)
 	if err != nil {
 		return ua.SecureMessage{}, driver.E(driver.ErrProtocol, "read", c.deviceID, err.Error(), true, err)
+	}
+	if err := c.inboundSizeOK(ch.Size); err != nil {
+		return ua.SecureMessage{}, err
 	}
 	if ch.Type == ua.MsgError {
 		body, err := c.stream.ReadFull(int(ch.Size) - 8)

@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **OPC UA 驱动入站报文上界的回归测试**（资源滥用/输入校验）：驱动的
+  `readSecureMessage`/`readConnMessage` 在 `transport.Stream.ReadFull(int(ch.Size)-8)`
+  之前，把服务端声明的 `MessageSize` 收紧到协商的接收缓冲 **`bufferSize`(65535)**。
+  codec 的 `DecodeConnHeader` 只做绝对健全性上界（`>64 MiB`），而 `ReadFull` 会
+  立刻 `make([]byte, n)`；本驱动在 HEL 里声明的 `ReceiveBufSize` 正是 `bufferSize`
+  且**不支持分块**（收到 `Chunk!='F'` 直接报错），所以对端本应发送的单条报文不会
+  超过它。不收紧的话，一个失配/恶意的服务端即可让每次读按声称长度分配至多
+  **64 MiB**（每条连接每轮采集/每次 Publish 都来一次）——与发送侧
+  `len(frame) > bufferSize` 的检查完全不对称，且后者已有 `TestWriteOversizedFrameRejectedLocally`。
+  新增 `inboundSizeOK` 帮助函数 + 三条测试：`TestReadSecureMessageRejectsOversizeInbound`
+  与 `TestReadConnMessageRejectsOversizeInbound`（`bufferSize+1`/`8 MiB`/`64 MiB` 均在
+  **读正文之前**判协议错，且断言没有向流索要超出 8 字节头的任何字节）、
+  `TestReadSecureMessageAtBufferSizePassesGate`（恰好等于 `bufferSize` 放行大小判定，
+  钉住 `>` 而非 `>=`）。2 个变异体（去上界、`>` 改 `>=`）均先编译通过再变红、还原复绿。
 - **幂等表容量治理的边界回归测试**（资源滥用）：`Runtime.idemPutAt` 对
   `X-Idempotency-Key → 写结论` 表做容量治理——仅当「**新** key 且已达
   `maxIdemEntries`(4096)」时才触发：先清过期（`idemTTL`），仍达上限再按 `at`
