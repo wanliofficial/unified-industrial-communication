@@ -310,6 +310,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **`alarm.ack` 命令按 `PermAlarmAck` 判权（消除报警确认的第二条宽松入口）**：报警确认有专用
+  端点 `/api/v1/alarms/ack`，路由级权限是 `PermAlarmAck`；但同义的 `/api/v1/commands` 命令
+  `alarm.ack` 在 `rbac.CommandPermission` 里落到 `default → PermCommand`，于是命令旁路只要求
+  通用 `PermCommand`、绕开了专为「谁能确认报警」而设的 `PermAlarmAck`。当前内置角色里
+  operator/admin 同时拥有两者，所以暂时不可利用；但权限判定依赖这一巧合本身就是缺陷——
+  一旦引入只带 `PermCommand` 的角色，就能通过命令旁路确认报警。
+
+  现在 `CommandPermission("alarm.ack")` 返回 `PermAlarmAck`，与专用端点一致；`command` 处理器
+  本来就会对 `need != PermCommand` 的动作再判一次，因此命令旁路也会要求 `PermAlarmAck`。
+  `TestCommandPermission` 断言该映射并验证 viewer 不可、operator 可；3 个变异体（删掉特例落回
+  `PermCommand`、改判 `PermCommandDanger`、改判 `PermWrite`）均先编译通过再变红、还原复绿。
+
 - **报警确认人 `by` 在运行期收敛长度上限（防内存放大与快照污染）**：`POST /api/v1/alarms/ack`
   在 httpapi 的 `doAck` 里把 `by` 限到 64 字节，但 `/api/v1/commands` 的 `alarm.ack` 动作走的是
   `Runtime.Command → command() → AckAlarms`，**绕过了**那个校验。`by` 会被逐条写进报警状态

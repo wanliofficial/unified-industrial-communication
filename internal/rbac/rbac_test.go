@@ -181,11 +181,22 @@ func TestCommandPermission(t *testing.T) {
 			t.Fatalf("CommandPermission(%q) = %s, want %s", a, got, PermCommandDanger)
 		}
 	}
-	safe := []string{"driver.restart", "device.selftest", "outbox.flush", "alarm.ack", ""}
+	safe := []string{"driver.restart", "device.selftest", "outbox.flush", ""}
 	for _, a := range safe {
 		if got := CommandPermission(a); got != PermCommand {
 			t.Fatalf("CommandPermission(%q) = %s, want %s", a, got, PermCommand)
 		}
+	}
+	// 报警确认必须走 PermAlarmAck，与专用端点 /alarms/ack 保持一致：命令旁路
+	// 不能成为「只要求通用 PermCommand」的宽松入口。
+	if got := CommandPermission("alarm.ack"); got != PermAlarmAck {
+		t.Fatalf("CommandPermission(\"alarm.ack\") = %s, want %s", got, PermAlarmAck)
+	}
+	if Can(RoleViewer, CommandPermission("alarm.ack")) {
+		t.Fatal("viewer must not be able to acknowledge alarms via the command path")
+	}
+	if !Can(RoleOperator, CommandPermission("alarm.ack")) {
+		t.Fatal("operator must be able to acknowledge alarms via the command path")
 	}
 }
 

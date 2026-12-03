@@ -137,6 +137,12 @@ func CommandPermission(action string) Permission {
 	// 不可逆或影响全局的动作。
 	case "outbox.drop", "config.rollback", "log.level":
 		return PermCommandDanger
+	// 报警确认专用权限：专用端点 /alarms/ack 要求 PermAlarmAck，命令旁路
+	// /commands 的 alarm.ack 必须与之一致，否则「谁能确认报警」就有了第二个
+	// 更宽松的入口（只要求通用 PermCommand）。即使当前内置角色里 operator/admin
+	// 同时拥有两者，也不应依赖这一巧合——权限判定要按动作语义走。
+	case "alarm.ack":
+		return PermAlarmAck
 	default:
 		return PermCommand
 	}
