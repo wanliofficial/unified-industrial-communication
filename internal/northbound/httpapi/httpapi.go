@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -627,6 +628,11 @@ type Server struct {
 	// 折叠成一个哨兵标签，避免 Prometheus 式注册表被「每条随机路径一个新标签」
 	// 撑爆内存。routes() 注册时自动填充，新增静态路由无需再手改这里。
 	staticPaths map[string]bool
+
+	// denied 给「拒绝类审计」限速（见 denialAuditLimiter）：401/403/429 都是
+	// 无需凭据即可无限重复的路径，逐条落盘会把一次 HTTP 请求放大成多次磁盘
+	// 写入，并在审计目录的字节上限内把真正的操作记录整段淘汰掉。
+	denied denialAuditLimiter
 }
 
 // ---------------------------------------------------------------------------
@@ -793,6 +799,16 @@ func (s *Server) auditDenied(r *http.Request, a Actor, code string, status int, 
 	if s.opt.Audit == nil {
 		return
 	}
+	// 限速：把所有拒绝类记录收敛到「每个错误码每个窗口最多一条 + 抑制计数」。
+	// 详见 denialAuditLimiter 的说明。
+	emit, suppressed := s.denied.note(code, s.opt.Now())
+	if !emit {
+		return
+	}
+	var detail map[string]string
+	if suppressed > 0 {
+		detail = map[string]string{"suppressed": strconv.Itoa(suppressed)}
+	}
 	// Action 记「发生了哪类拒绝」，Target 记「当时要的权限」：
 	// 事后最常问的两个问题是「有没有人一直在试」与「他缺的是哪个权限」。
 	s.opt.Audit.AuditHTTP(r.Context(), AuditEvent{
@@ -805,7 +821,52 @@ func (s *Server) auditDenied(r *http.Request, a Actor, code string, status int, 
 		Message:   msg,
 		Remote:    r.RemoteAddr,
 		RequestID: requestID(r),
+		Detail:    detail,
 	})
+}
+
+// deniedAuditWindow 是同一错误码两次拒绝审计落盘之间的最小间隔。
+const deniedAuditWindow = time.Second
+
+// denialAuditLimiter 给「拒绝类审计」做限速与计数聚合。
+//
+// 为什么需要：guard 的三条拒绝路径（per-IP 锁定 429、未认证 401、越权 403）
+// 都经由 auditDenied 写审计，其中 401/429 完全不需要凭据——换源地址就能无限
+// 重复。每条都落盘意味着一次低成本 HTTP 请求被放大成多次磁盘写入（Append 还会
+// 写锚点文件并逐条 Flush），既能打满磁盘 I/O，又会在审计目录的字节上限内把
+// 真正的操作记录整段淘汰掉（保留策略按字节淘汰最旧的段）。这正违反等保
+// 「审计记录应受到保护，避免被未预期的删除、修改或覆盖」。
+//
+// 策略：按**错误码**分别限速（码是有限的几个常量，状态 O(1)），每个窗口最多
+// 落一条，其余只累加计数；下一条落盘时把「上窗口抑制了多少条」写进 Detail，
+// 既保住「有人在爆破」这个信号，也不让审计被噪声淹没。按码分桶而非全局限速，
+// 是为了避免「用 401 洪水把并发的 403 越权记录冲掉」——后者才真正需要人看。
+type denialAuditLimiter struct {
+	mu    sync.Mutex
+	marks map[string]denialMark
+}
+
+type denialMark struct {
+	at         time.Time
+	suppressed int
+}
+
+// note 记录一次拒绝事件。emit 为 true 时调用方应真正写审计；suppressed 是
+// 上一窗口内被抑制、需要在本次记录里补报的条数。
+func (l *denialAuditLimiter) note(code string, now time.Time) (emit bool, suppressed int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.marks == nil {
+		l.marks = map[string]denialMark{}
+	}
+	m, ok := l.marks[code]
+	if ok && now.Sub(m.at) < deniedAuditWindow {
+		m.suppressed++
+		l.marks[code] = m
+		return false, 0
+	}
+	l.marks[code] = denialMark{at: now}
+	return true, m.suppressed
 }
 
 func actorName(a Actor) string {

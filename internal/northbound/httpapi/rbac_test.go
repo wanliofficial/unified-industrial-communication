@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"uic/internal/audit"
 	"uic/internal/auth"
@@ -56,6 +57,12 @@ func testToken(ch byte) string {
 // newRBACServer 起一个带三角色凭据表与审计收集器的 HTTP 层。
 func newRBACServer(t *testing.T) (*Server, map[string]string, *recAuditor) {
 	t.Helper()
+	return newRBACServerAt(t, nil)
+}
+
+// newRBACServerAt 同 newRBACServer，但可注入时钟（用于验证限速窗口的边界）。
+func newRBACServerAt(t *testing.T, now func() time.Time) (*Server, map[string]string, *recAuditor) {
+	t.Helper()
 	tokens := map[string]string{
 		"viewer":   testToken('a'),
 		"operator": testToken('b'),
@@ -70,7 +77,11 @@ func newRBACServer(t *testing.T) (*Server, map[string]string, *recAuditor) {
 		t.Fatalf("auth store: %v", err)
 	}
 	au := &recAuditor{}
-	s, _ := newServer(t, Options{Auth: auth.NewReloadable(st), Audit: au})
+	opt := Options{Auth: auth.NewReloadable(st), Audit: au}
+	if now != nil {
+		opt.Now = now
+	}
+	s, _ := newServer(t, opt)
 	return s, tokens, au
 }
 
@@ -269,6 +280,53 @@ func TestPublicEndpointsNeedNoToken(t *testing.T) {
 	// 未认证探测不能污染审计（否则一次端口扫描能写满审计日志）。
 	if n := len(au.byAction("auth.unauthorized")); n != 0 {
 		t.Fatalf("public endpoints produced %d unauthorized audit events", n)
+	}
+}
+
+// TestDeniedAuditRateLimited 守护「拒绝类审计」的限速与计数聚合。
+//
+// 401（未认证）与 429（锁定）都不需要凭据，换源地址就能无限重复；若每条都
+// 落一条审计记录，一次低成本 HTTP 请求就被放大成多次磁盘写入（Append 还会
+// 写锚点并 Flush），并在审计目录的字节上限内把真正的操作记录整段淘汰掉。
+// 限速后同一错误码在窗口内只落一条，其余计入 suppressed 并在下一条补报。
+func TestDeniedAuditRateLimited(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	s, tok, au := newRBACServerAt(t, func() time.Time { return clock })
+
+	// 同一窗口内连发 5 次未认证请求：响应仍是 401，但审计只落 1 条。
+	for i := 0; i < 5; i++ {
+		if code, _ := doAs(t, s, "wrong-token-value-here", http.MethodGet, "/api/v1/devices", ""); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d, want 401（限速不能改变响应语义）", i, code)
+		}
+	}
+	evs := au.byAction("auth.unauthorized")
+	if len(evs) != 1 {
+		t.Fatalf("auth.unauthorized events = %d, want 1（同窗口只落一条）", len(evs))
+	}
+	if got := evs[0].Detail["suppressed"]; got != "" {
+		t.Fatalf("第一条不该有 suppressed，得到 %q", got)
+	}
+
+	// 另一个错误码不受 401 洪水影响：按码分桶，避免越权记录被冲掉。
+	if code, _ := doAs(t, s, tok["viewer"], http.MethodPost, "/api/v1/points/d1/p1/write",
+		`{"value":{"type":"float32","num":2}}`); code != http.StatusForbidden {
+		t.Fatalf("viewer write = %d, want 403", code)
+	}
+	if n := len(au.byAction("auth.forbidden")); n != 1 {
+		t.Fatalf("auth.forbidden events = %d, want 1（401 洪水不得抑制 403）", n)
+	}
+
+	// 窗口过去后，下一条记录要补报上一窗口被抑制的 4 条。
+	clock = clock.Add(deniedAuditWindow + time.Millisecond)
+	if code, _ := doAs(t, s, "wrong-token-value-here", http.MethodGet, "/api/v1/devices", ""); code != http.StatusUnauthorized {
+		t.Fatalf("after window = %d, want 401", code)
+	}
+	evs = au.byAction("auth.unauthorized")
+	if len(evs) != 2 {
+		t.Fatalf("auth.unauthorized events = %d, want 2", len(evs))
+	}
+	if got := evs[1].Detail["suppressed"]; got != "4" {
+		t.Fatalf("suppressed = %q, want 4（上一窗口抑制的条数）", got)
 	}
 }
 

@@ -310,6 +310,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **拒绝类审计限速与计数聚合（防未授权者淹没/覆盖审计记录）**：`guard` 的三条拒绝路径
+  （429 per-IP 锁定、401 未认证、403 越权）都经 `auditDenied` 写审计，其中 401/429 **不需要
+  凭据**，换源地址即可无限重复。此前每条拒绝都落一条审计记录，等于把一次低成本 HTTP 请求
+  放大成多次磁盘写入（`audit.Store.Append` 每条还会写锚点文件并逐条 `Flush`），并会在审计
+  目录的字节上限内把真实操作记录整段淘汰掉（保留策略按字节淘汰最旧的段）。这正是等保
+  「审计记录应受到保护，避免受到未预期的删除、修改或覆盖」要防的场景：一个扫描器就能在
+  几分钟内用 `auth.unauthorized` 噪声覆盖掉全部有效的审计历史，同时打满磁盘 I/O。
+
+  现按**错误码**限速（`denialAuditLimiter`，窗口 1s，状态 O(1)）：同一码每个窗口最多落一条，
+  其余只累加 `suppressed`，下一条落盘时把它写进 `Detail`（既保住「有人在爆破」的信号，也
+  不让日志被噪声淹没）。按码分桶而非全局限速，避免「用 401 洪水冲掉并发的 403 越权记录」。
+  响应语义完全不变（仍 401/403/429）。`TestDeniedAuditRateLimited` 断言：5 次 401 只产生
+  1 条审计且响应仍 401、同窗口的 403 不被抑制、过窗后补报 `suppressed=4`；4 个变异体
+  （忽略限速判定、窗口条件取反、不累加抑制数、改为单一全局桶）均先编译通过再变红、还原复绿。
+
 - **`alarm.ack` 命令按 `PermAlarmAck` 判权（消除报警确认的第二条宽松入口）**：报警确认有专用
   端点 `/api/v1/alarms/ack`，路由级权限是 `PermAlarmAck`；但同义的 `/api/v1/commands` 命令
   `alarm.ack` 在 `rbac.CommandPermission` 里落到 `default → PermCommand`，于是命令旁路只要求
