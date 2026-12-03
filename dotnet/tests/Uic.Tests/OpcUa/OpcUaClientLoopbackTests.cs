@@ -27,6 +27,8 @@ internal static class OpcUaClientLoopbackTests
             SecurePolicyFailsWithoutMatch, Flag: "opcua"));
         tests.Add(new TestCase("opcua/client_splits_reads_by_server_operation_limit",
             SplitsReadsByServerOperationLimit, Flag: "opcua"));
+        tests.Add(new TestCase("opcua/client_ignores_configured_credentials_and_stays_anonymous",
+            IgnoresConfiguredCredentialsAndStaysAnonymous, Flag: "opcua"));
     }
 
     private static async Task ReadWriteSubscribe(TestContext t)
@@ -243,6 +245,40 @@ internal static class OpcUaClientLoopbackTests
         var batches = ((OpcUaConn)conn).ReadBatchSizes;
         t.Equal("2,2,1", string.Join(",", batches),
             "5 points with a declared MaxNodesPerRead of 2 become three Read calls, not one oversized call");
+    }
+
+    /// <summary>
+    /// protocol-status.md §3.4 :251 明确写「身份：匿名（<c>UserIdentity</c> 空实例）。用户名/口令链路
+    /// 没有接进驱动，配置了也不会试图登录」。这条声明此前零断言：回环用例都以匿名身份连，但没人
+    /// 证明「即使配了用户名/口令，仍然走匿名」。
+    ///
+    /// 内置服务端只公布 <c>Anonymous</c> 用户令牌（<c>UicOpcUaServer</c> 的 <c>UserTokenPolicies</c>
+    /// 只有 anonymous）。一旦客户端真的带用户名/口令去登录，客户端栈找不到 UserName 令牌档位、
+    /// 会话直接失败。所以「配了一个故意写错的口令仍能读到 Good 值」正好证明它没有试图登录。
+    /// 若把 <c>new UserIdentity()</c> 改成 <c>new UserIdentity(user, pass)</c>，这条会立刻失败。
+    /// </summary>
+    private static async Task IgnoresConfiguredCredentialsAndStaysAnonymous(TestContext t)
+    {
+        await using var server = await OpcUaServerFixture.StartAsync(t).ConfigureAwait(false);
+
+        // 故意配置一组用户名/口令：驱动不读它们，连接仍应走匿名。
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["username"] = "operator",
+            ["password"] = "deliberately-wrong-password",
+        };
+
+        await using var conn = Connect(t, server.Port, "None", labels);
+
+        // 探活会真的建会话：若带着用户名/口令去登录，服务端只有匿名档位，这里就会抛。
+        await conn.ProbeAsync(t.Ct).ConfigureAwait(false);
+
+        var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Float64);
+        var samples = await conn.ReadAsync(
+            new[] { new ReadSpan("auth", new[] { temp }) }, t.Ct).ConfigureAwait(false);
+
+        t.Equal(Quality.Good, samples[0].Quality,
+            "configured credentials did not trigger a login attempt; the session stayed anonymous");
     }
 
     /// <summary>绑一次 0 号端口取系统分配值，随即将端口让给服务端。</summary>
