@@ -205,8 +205,8 @@ Configured ──start──► Connecting ──probe ok──► Collecting
 
 ## 观测
 
-- `/api/v1/metrics` 输出 Prometheus 文本：采集次数、失败按错误分类、样本发布、队列积压（`uic_outbox_pending`）；
-- `/api/v1/logs` 读环形缓冲（默认 2000 条），支持按级别、分类、设备过滤；
+- `/api/v1/metrics` 输出 Prometheus 文本：采集次数、失败按错误分类、样本发布、队列积压（`uic_outbox_pending` 是**当前等待投递的记录数**，反映真实积压而不是常数 0——`contract/outbox_pending_gauge_reflects_a_real_backlog` 构造一段只入队不投递的积压来钉住）；
+- `/api/v1/logs` 读环形缓冲（默认 2000 条），支持按级别（最低级别）、设备过滤，`limit` 截断（`contract/logs_endpoint_filters_by_level_and_device` 钉住）；
 - `/api/v1/diagnostics/bundle` 打包配置、日志、指标与环境信息，便于贴工单；
 - 启动顺序固定：**先读配置（失败就别启动）→ 起采集 → 起北向**，
   「配置说 enabled 却没监听」比直接退出更难排查。

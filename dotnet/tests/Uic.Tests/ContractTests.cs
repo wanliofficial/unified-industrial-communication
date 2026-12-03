@@ -132,6 +132,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/sse_hello_echoes_subscription", SseHelloEchoesSubscription));
         tests.Add(new TestCase("contract/sse_heartbeat_is_sent_when_idle", SseHeartbeatIsSentWhenIdle));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
+        tests.Add(new TestCase("contract/outbox_pending_gauge_reflects_a_real_backlog", OutboxPendingGaugeReflectsARealBacklog));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
         tests.Add(new TestCase("contract/diag_bundle_command_writes_a_real_zip_under_data_dir",
@@ -4903,7 +4904,44 @@ internal static class ContractTests
     }
 
     /// <summary>
-    /// 诊断包（FR-OPS-07）：一次导出要能替现场回答「你那份配置长什么样、指标如何、
+    /// architecture.md :208 把 `uic_outbox_pending` 列为「队列积压」的 gauge。既有
+    /// <c>metrics_export_runtime_series</c> 只在**没有 sink** 时断言它导出 0——而「永远是 0」
+    /// 恰好也能通过那条断言。积压口径写死成 0 时，盘上/内存里堆着几十万条没投出去的记录，
+    /// 看板却显示队列已空，运维会以为下游只是慢、不会去查 broker/磁盘。
+    ///
+    /// 构造真实积压：开 journal（它就是 outbox 的一个 sink），再把 flush 间隔调到 1 小时——
+    /// outbox 循环启动时冲一次空队后就长时间挂起，此后的样本只入队不投递，积压稳步上升。
+    /// 用正弦波形保证持续有新样本，不依赖「首个样本恰好落在初次 flush 之后」这种竞态。
+    /// </summary>
+    private static Task OutboxPendingGaugeReflectsARealBacklog(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var config = WithStorage(WaveConfig(), new StorageOptions
+            {
+                Journal = true,
+                // 让 flush 循环排一次空队后长时间挂起：样本只能堆在队列里。
+                OutboxFlushInterval = TimeSpan.FromHours(1),
+            });
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            double pending = 0;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                var body = await host.Client.GetStringAsync("/api/v1/metrics", t.Ct);
+                pending = MetricValue(body, "uic_outbox_pending");
+                if (pending >= 1) break;
+                await Task.Delay(100, t.Ct);
+            }
+
+            t.Ok(pending >= 1,
+                "uic_outbox_pending reports a real backlog instead of a hardcoded zero");
+        });
+    }
+
+
     /// 日志说了什么、版本是哪个」。
     ///
     /// 为什么单独立一条：此前只有 <c>mqtt/command_diag_bundle_is_whitelisted</c> 证明
