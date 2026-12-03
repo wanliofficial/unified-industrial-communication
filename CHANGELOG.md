@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **OPC UA 服务端入站消息上界的回归测试**（资源滥用/输入校验）：服务端在
+  `make([]byte, Size-8)` 之前把 `Size` 上界收紧到 **8 MiB**（`server.go` 的
+  `if int(h.Size) < 8 || h.Size > 8<<20`）。codec 的 `DecodeConnHeader` 只拦
+  `>64 MiB`，若不在这里再收紧，一条声称 8 MiB..64 MiB 的畸形报文就会让每条
+  连接按声称长度预分配——`MaxClients` 条连接即可把内存放大到数 GB（激活后头部
+  读取刻意不设超时，正文读取虽有超时但 `make` 在读到正文之前就已发生）。该
+  上界此前**没有测试钉住**。新增 `TestOversizeMessageRejected`（`above max` =
+  `8<<20+1` 走手工检查被拒、`below min` = `7` 走更早的 `DecodeConnHeader`
+  被拒，均断言服务端回 `ERR` 而非分配/崩连接）；2 个可独立观测的变异体（删上界、
+  把上界抬到 codec 的 `64<<20`）均先编译通过再变红、还原复绿。下界 `<8` 与
+  `DecodeConnHeader` 重复，属纵深防御、不可独立变异验证，已在测试注释中说明。
 - **ADS 帧长上界的回归测试**（资源滥用/输入校验）：ADS（AMS/TCP）的 TCP 头
   length 字段是 32 位，驱动 `readFrame` 在 `FrameLen` 之后直接
   `make([]byte, n)`。`FrameLen` 已校验 `n <= MaxDatagram`（4 MiB），但一条

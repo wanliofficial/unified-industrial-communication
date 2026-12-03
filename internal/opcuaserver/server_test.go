@@ -1,6 +1,7 @@
 package opcuaserver
 
 import (
+	"encoding/binary"
 	"net"
 	"testing"
 	"time"
@@ -210,6 +211,43 @@ func (c *client) readOne(token, node ua.NodeID) ua.DataValue {
 // ---------------------------------------------------------------------------
 // 用例
 // ---------------------------------------------------------------------------
+
+// 入站消息长度是 32 位，服务端在 make([]byte, Size-8) 之前先把上界收紧到
+// 8 MiB：codec 的 DecodeConnHeader 只拦 >64 MiB，若不在这里再收紧，一条
+// 声称 8 MiB..64 MiB 的畸形报文就会让每条连接按声称长度预分配（MaxClients
+// 条连接即可放大到数 GB）。这里用裸 TCP 直接发畸形头，断言服务端回 ERR
+// 而不是去分配/读那段并不存在的正文。
+//
+// 下界 <8 的判定与 DecodeConnHeader 重复（纵深防御），size=7 在更早的
+// DecodeConnHeader 就被拒，故该分支不可独立变异验证；保留 below-min 用例
+// 作为端到端断言（畸形小长度同样只回 ERR、不 panic）。
+func TestOversizeMessageRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		size uint32
+	}{
+		{"above max", 8<<20 + 1},
+		{"below min", 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newSim(t)
+			c := dial(t, srv)
+			msg := ua.EncodeHello(ua.Hello{
+				ReceiveBufSize: 8192, SendBufSize: 8192,
+				EndpointURL: "opc.tcp://" + srv.Addr(),
+			})
+			// 头 4..8 是 Size；正文保持原样（服务端应在读完头后立即拒绝，
+			// 不会按畸形长度去读正文或分配缓冲）。
+			binary.LittleEndian.PutUint32(msg[4:8], tc.size)
+			c.write(msg)
+			h, _ := c.readMsg()
+			if h.Type != ua.MsgError {
+				t.Fatalf("type = %q, want ERR", h.Type)
+			}
+		})
+	}
+}
 
 func TestHelloAck(t *testing.T) {
 	srv := newSim(t)
