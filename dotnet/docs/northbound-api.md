@@ -558,7 +558,11 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 `effectiveInterval` 是解析后的实际周期，始终存在。上位机用它决定「多久没更新算过期」，
 不必假设全设备同一个节奏。见 [configuration.md](configuration.md#点位周期)。
 
-「配置了但从没采到」返回 `quality: "not_connected"` 与 0 占位值，不会编一个看起来正常的读数。
+「配置了但从没采到」返回 `quality: "not_connected"` 与按点位 `dataType` 的 0 占位值，不会编一个看起来正常的读数
+（由 `contract/uncollected_point_reports_not_connected_placeholder` 钉住：停用设备不采集，读到的 `temp` 是
+`quality="not_connected"` + `{"type":"float64","num":0}`、`flag` 是 `{"type":"bool",…}`——把质量码改成
+`disabled`、把类型写死成 float64、或把占位值编成 1，三条断言各自 FAIL。此前只有「quality != good」这一条
+弱断言，现场看到的「停用设备报了个像模像样的 42℃」拦不住）。
 
 ### 写入
 

@@ -83,6 +83,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/config_import_migrates_legacy_shape", ConfigImportMigratesLegacy));
         tests.Add(new TestCase("contract/points_expose_effective_interval", PointsExposeEffectiveInterval));
         tests.Add(new TestCase("contract/points_expose_array_count_and_values", PointsExposeArrayCount));
+        tests.Add(new TestCase("contract/uncollected_point_reports_not_connected_placeholder",
+            UncollectedPointReportsNotConnected));
         tests.Add(new TestCase("contract/console_device_creation_flow", ConsoleDeviceCreationFlow));
         tests.Add(new TestCase("contract/audit_records_write_and_config", AuditRecordsWriteAndConfig));
         tests.Add(new TestCase("contract/rollback_audit_carries_requested_duration_restarted", RollbackAuditCarriesRequestedDurationRestarted));
@@ -964,6 +966,90 @@ internal static class ContractTests
                 "an inherited interval is omitted rather than sent as null");
             t.Equal("200ms", flag.GetProperty("effectiveInterval").GetString(),
                 "the inherited cadence is the device interval");
+        });
+    }
+
+    /// <summary>
+    /// 「配置了但从没采到」的点位必须如实返回 `quality: "not_connected"` 与按点位
+    /// `dataType` 的 0 占位值，而不是编一个看起来正常的读数
+    /// （northbound-api.md §设备与点位 最后一句）。
+    ///
+    /// 为什么单独立一条：既有 `contract/disabled_device_shows_both_states` 只断言停用
+    /// 设备的点位「quality != good」，把 `not_connected` 改成 `disabled`/`bad`、或把占位值
+    /// 编成 42/1，那条断言都照样通过——而现场看到的正是「停用设备报了一个像模像样的 42℃」，
+    /// 运维据此去查设备而不是查配置。quality 的精确码与占位值（含按点位类型选类型）此前零断言。
+    /// </summary>
+    private static Task UncollectedPointReportsNotConnected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var config = new ConfigDocument
+            {
+                SchemaVersion = 1,
+                Site = "contract-site",
+                Channels = new List<Channel>
+                {
+                    new() { Id = "virtual-bus", Name = "虚拟总线", Protocol = "virtual", Transport = "none" },
+                },
+                Devices = new List<Device>
+                {
+                    new()
+                    {
+                        Id = "v1",
+                        Name = "停用设备",
+                        ChannelId = "virtual-bus",
+                        Enabled = false,
+                        Interval = TimeSpan.FromMilliseconds(200),
+                        Points = new List<Point>
+                        {
+                            new()
+                            {
+                                Id = "temp", Name = "温度", Address = Address.Register("holding", 0),
+                                DataType = DataType.Float64, Unit = "°C",
+                            },
+                            new()
+                            {
+                                Id = "flag", Name = "标志位", Address = Address.Register("coil", 0),
+                                DataType = DataType.Bool,
+                            },
+                        },
+                    },
+                },
+                Northbound = new NorthboundOptions
+                {
+                    Rest = new RestOptions { Enabled = true, Listen = "127.0.0.1:18080", Token = TokenRef },
+                },
+                Storage = new StorageOptions
+                {
+                    DataDir = "./data",
+                    OutboxFlushInterval = TimeSpan.FromMilliseconds(50),
+                },
+            };
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // 停用设备不采集：等一会儿也拿不到 good 样本，读到的只能是占位值。
+            await Task.Delay(600, t.Ct);
+
+            using var temp = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/points/v1/temp"), t.Ct));
+            var tempPoint = temp.RootElement;
+            t.Equal("not_connected", tempPoint.GetProperty("quality").GetString(),
+                "a configured-but-never-collected point reports not_connected, not a fabricated good value");
+
+            var tempValue = tempPoint.GetProperty("value");
+            t.Equal("float64", tempValue.GetProperty("type").GetString(),
+                "the placeholder value carries the point's own dataType");
+            t.Equal(0d, tempValue.GetProperty("num").GetDouble(),
+                "the placeholder value is zero, not a fabricated reading");
+
+            // 布尔点位：占位值的 type 必须是 bool，证明确实按点位 dataType 造值，
+            // 而不是把类型写死成 float64（写死时 uint16/float 点位照样通过）。
+            using var flag = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/points/v1/flag"), t.Ct));
+            var flagValue = flag.RootElement.GetProperty("value");
+            t.Equal("bool", flagValue.GetProperty("type").GetString(),
+                "a bool point's placeholder is a bool, not a hardcoded float64");
         });
     }
 
