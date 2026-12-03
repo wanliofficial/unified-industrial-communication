@@ -12,7 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**488 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/uncollected_point_reports_not_connected_placeholder`）。
+当前测试基线：**489 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/points_csv_import_overlays_by_id_without_full_replace`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 CSV 点表导入一处**文档说到了、用例没真的断言**
+的漂移：northbound-api.md §点表导入 明写「合并而不是整表替换——CSV 没提到的点位原样保留，同 `id` 的点位被覆盖」，响应示例里
+`updated: ["temp"]` 也点名了覆盖。`PointCsv.Import` 的 `updated.Add` 与 `PointCsv.Merge` 的覆盖分支确实都在。
+但此前零断言：既有 `contract/points_csv_import_previews_and_applies` 的导入行全是新增（extra/temp2），从不含同 id 行——
+把同 id 行误算成 added、把覆盖写成保留原值、或把合并写成整表替换，那条用例都照常通过；而现场依赖的正是「导入一张点表后
+只有那几个点变了、其余不动」。本轮新增 `contract/points_csv_import_overlays_by_id_without_full_replace`：用一条同 id `temp` 行
+（换单位 Pa、量程 -50..150）导入并 apply，断言 `added` 为空、`updated` 报 `temp`、读到的 `temp` 已换成 CSV 的单位与量程、
+未提及的 `flag` 原样保留。三条断言**分别扰动**：同 id 行误算 added → FAIL `the only row reuses an existing id`；
+覆盖写成保留原值 → FAIL `expected <"Pa">, got <"°C">`；合并写成整表替换 → FAIL（`flag` 找不到）；恢复后 1.9 s PASS。
+分组 `contract/*` 80、总基线 489（带 `--opcua` 全量：489 passed；不带 `--opcua`：485 passed + 4 skipped）。
+
+上一轮（488 条、**新增 1 条** `contract/uncollected_point_reports_not_connected_placeholder`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是北向「点位当前值」一处**文档说到了、用例只断言了一半**
 的漂移：northbound-api.md §设备与点位 最后一句明写「配置了但从没采到」的点位返回 `quality: "not_connected"` 与按点位
 `dataType` 的 0 占位值，不会编一个看起来正常的读数。`RestApi.Devices.cs` 的 `ToPointView` 在缓存为空时确实走这条分支。
@@ -841,7 +853,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-02 | 数据类型系统（≥8 类，含数组） | 已实现 | 13 种标量类型（bool/int/uint 16/32/64/float 32/64/string/BCD16/BCD32/bytes/datetime）；datetime 固定 4 寄存器 int64 Unix 毫秒 UTC，北向用 ISO-8601 UTC 文本：`codec/datetime_is_unix_milliseconds`、`json/datavalue_wire_shape_is_stable`、`opcua/anonymous_session_read_write_subscribe`。数组用「元素类型 + 元素个数」正交表达（`dataType` + `count`），只允许定宽数值类型，逐元素套字节序、逐元素缩放、死区取最大变化：`codec/array_roundtrip_per_element_byte_order`、`codec/array_encode_rejects_wrong_element_count`、`codec/array_rejects_non_numeric_element_types`、`json/datavalue_array_shape`、`json/config_point_count_roundtrip`、`pipeline/array_scales_element_wise`、`pipeline/deadband_array_uses_largest_change`、`config/array_count_rules`、`csv/imports_array_count`、`contract/points_expose_array_count_and_values`，另 4 份数组黄金帧 |
 | FR-CFG-03 | 字节序 ABCD/CDAB/BADC/DCBA | 已实现 | 四种排列见 `codec/byte_order_encodes_as_expected`、`codec/byte_order_roundtrip`、`json/enums_are_lowercase_wire_names`；字序只作用于 32/64 位数值，`string`/`bytes` 按原样字节流读写（否则设备级 `byteOrder` 为 `float32` 设成 `cdab` 会把该设备所有文本点位读成乱码）：`codec/byte_order_does_not_scramble_text` |
 | FR-CFG-04 | 设备模板 + 参数化实例化（≥50 实例） | 已实现 | `template/instantiate_fifty_devices`（50 个实例逐个断言）、`contract/template_instantiates_and_applies_devices`、`template/rejects_bad_parameters`、`template/store_rejects_unknown_placeholder` |
-| FR-CFG-05 | 点表 CSV 导入（地址表达式 + 命名规则） | 已实现 | `csv/address_expressions`、`csv/import_merges_and_reports_conflicts`、`csv/rejects_non_register_addressing`、`contract/points_csv_import_previews_and_applies`；支持 `40001` / `holding:100` / 分列三种写法；**只表达寄存器寻址**——file/symbol/object 的专属列（fileId/recordId/path/objectType）与非 register 的 `kind` 值会被明确拒绝并提示改用 JSON 配置，不当成寄存器地址静默忽略 |
+| FR-CFG-05 | 点表 CSV 导入（地址表达式 + 命名规则） | 已实现 | `csv/address_expressions`、`csv/import_merges_and_reports_conflicts`、`csv/rejects_non_register_addressing`、`contract/points_csv_import_previews_and_applies`、`contract/points_csv_import_overlays_by_id_without_full_replace`；支持 `40001` / `holding:100` / 分列三种写法；**只表达寄存器寻址**——file/symbol/object 的专属列（fileId/recordId/path/objectType）与非 register 的 `kind` 值会被明确拒绝并提示改用 JSON 配置，不当成寄存器地址静默忽略。**同 id 覆盖、其余保留**（合并而非整表替换）此前只在 `csv/*` 与「预览+新增」用例里间接经过、`contract/*` 从不发同 id 行，覆盖分支零断言；`points_csv_import_overlays_by_id_without_full_replace` 用一条同 id 行钉住 `updated` 分类、覆盖生效、未提及点位保留三件事 |
 | FR-CFG-06 | 命名唯一性与非法字符校验 | 已实现 | 通道/设备/点位各自的重复 id 与命名规则都在 `ModelValidator` 里一次列全，且**每条都定位到出问题的字段路径**（`channels[BAD].id` 这类）。语法合法但语义不可用（空 site、指向不存在的通道、无点位）一次报出全部问题而不是只报第一条：`config/rejects_invalid_documents`。逐类非法形态覆盖 29 类，其中三类是重复 id —— 重复通道 id、重复设备 id、同一设备内重复点位 id：`config/rejects_twenty_invalid_shapes` |
 | FR-CFG-07 | 配置 Schema 校验（启动即校验） | 已实现 | `config/rejects_invalid_documents`、`contract/config_validate_reports_problems`；非法配置退出码 2。`uic check` 与启动共用同一份引用检查（`Scheduler.CheckReferences`）与同一组驱动注册表：协议没注册时同样退出码 2 并指出 `channels[x].protocol`，不会「check 通过、启动失败」：`sdk/check_command_rejects_unregistered_protocol`、`sdk/check_references_flags_unregistered_protocol` |
 | FR-CFG-08 | 配置版本化（内容哈希）+ 历史列表 | 已实现 | `config/id_is_content_addressed`、`config/recommit_of_identical_content_keeps_one_version`、`config/bootstrap_prefers_current_pointer` |

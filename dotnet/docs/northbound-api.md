@@ -673,7 +673,8 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 }
 ```
 
-- 合并而不是整表替换：CSV 没提到的点位原样保留，同 `id` 的点位被覆盖；
+- 合并而不是整表替换：CSV 没提到的点位原样保留，同 `id` 的点位被 CSV 覆盖
+（`updated` 字段列出被覆盖的 id、`added` 列出新增 id）——由 `contract/points_csv_import_overlays_by_id_without_full_replace` 用一条同 id 行钉住：`updated` 报被覆盖的 id、点位值确实换成 CSV 里的单位/量程、未提及的点位原样保留；把同 id 行误算成 added、把覆盖写成保留原值、或把合并写成整表替换，三条断言各自 FAIL；
 - 同一文件内 `id` 重复、地址无法解析、类型不认识都会在 dry-run 阶段按行号报出，
   不会先写一半再失败；
 - 应用时走与 `config/apply` 相同的路径，只重启这一台设备。

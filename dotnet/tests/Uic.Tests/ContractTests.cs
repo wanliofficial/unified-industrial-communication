@@ -83,6 +83,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/config_import_migrates_legacy_shape", ConfigImportMigratesLegacy));
         tests.Add(new TestCase("contract/points_expose_effective_interval", PointsExposeEffectiveInterval));
         tests.Add(new TestCase("contract/points_expose_array_count_and_values", PointsExposeArrayCount));
+        tests.Add(new TestCase("contract/points_csv_import_overlays_by_id_without_full_replace",
+            PointsCsvImportOverlaysByIdWithoutFullReplace));
         tests.Add(new TestCase("contract/uncollected_point_reports_not_connected_placeholder",
             UncollectedPointReportsNotConnected));
         tests.Add(new TestCase("contract/console_device_creation_flow", ConsoleDeviceCreationFlow));
@@ -1092,6 +1094,61 @@ internal static class ContractTests
                 "a scalar point reports count 0");
             t.Ok(!scalar.RootElement.GetProperty("value").TryGetProperty("array", out _),
                 "a scalar value carries no array field");
+        });
+    }
+
+    /// <summary>
+    /// CSV 点表导入的核心是「合并而不是整表替换」：同 <c>id</c> 的点位被 CSV 覆盖，
+    /// CSV 没提到的点位原样保留（northbound-api.md §点表导入 最后一条）。
+    /// 文档示例里 <c>updated: ["temp"]</c> 明确点名了这条。
+    ///
+    /// 为什么单独立一条：既有 <c>contract/points_csv_import_previews_and_applies</c> 的 CSV
+    /// 全是新增行（extra/temp2），从不出现同 id 行——于是 <see cref="PointCsv"/> 里
+    /// <c>updated.Add(id)</c> 那一支和 <c>Merge</c> 里「用 imported 覆盖 existing」那一支从未被
+    /// 断言。把 <c>updated</c> 永远写空、或把 <c>Merge</c> 改成整表替换，那条用例都照常通过；
+    /// 而现场真正依赖的是「导入一张点表后，只有那几个点变了，其余点不动」。这里用一条同 id
+    /// <c>temp</c> 行触发覆盖，断言它进 <c>updated</c>、值确实被换、且未提及的 <c>flag</c> 保留。
+    /// </summary>
+    private static Task PointsCsvImportOverlaysByIdWithoutFullReplace(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 与 v1 的 temp 同 id，但换了地址/单位/量程；flag 故意不提，必须原样保留。
+            const string csv = """
+                               id,name,address,dataType,unit,scale,rangeMin,rangeMax
+                               temp,进口温度,holding:20,float32,Pa,0.1,-50,150
+                               """;
+
+            var applied = await host.Client.SendAsync(
+                Post("/api/v1/devices/v1/points/import?dryRun=false",
+                    JsonSerializer.Serialize(new { csv })), t.Ct);
+            t.Equal(HttpStatusCode.OK, applied.StatusCode, "the import applies");
+
+            using (var document = await ReadJsonAsync(t, applied))
+            {
+                t.Equal(true, document.RootElement.GetProperty("applied").GetBoolean(),
+                    "config was applied");
+                t.Ok(document.RootElement.GetProperty("added").GetArrayLength() == 0,
+                    "no new points: the only row reuses an existing id");
+                var updated = document.RootElement.GetProperty("updated");
+                t.Equal(1, updated.GetArrayLength(), "the reused id is reported as updated, not added");
+                t.Equal("temp", updated[0].GetString(), "the same-id point is the one overlaid");
+            }
+
+            // 覆盖生效：读到的 temp 已换成 CSV 里的单位与量程；flag 未提及则原样保留。
+            var point = await WaitForPointAsync(host, "v1", "temp", t);
+            t.Equal("Pa", point.GetProperty("unit").GetString(),
+                "the point's unit came from the CSV row, not the original definition");
+            t.Equal(-50d, point.GetProperty("rangeMin").GetDouble(),
+                "rangeMin is taken from the overlay");
+            t.Equal(150d, point.GetProperty("rangeMax").GetDouble(),
+                "rangeMax is taken from the overlay");
+
+            var flag = await WaitForPointAsync(host, "v1", "flag", t);
+            t.Ok(flag.ValueKind != JsonValueKind.Undefined,
+                "a point the CSV never mentioned is preserved, not wiped by a full replace");
         });
     }
 
