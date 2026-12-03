@@ -1967,6 +1967,9 @@ func (r *Runtime) Write(ctx context.Context, device string, items []httpapi.Writ
 const (
 	maxAuditPointLen = 128
 	maxAuditValueLen = 512
+	// maxCommandParamLen 是命令审计里单个字符串参数的最大字节数。见 Command
+	// 审计处的说明。
+	maxCommandParamLen = 128
 )
 
 // truncateForAudit 把 s 截断到至多 max 字节，并在末尾标注截断。按 rune 边界

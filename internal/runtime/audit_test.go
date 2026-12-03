@@ -428,6 +428,45 @@ func TestWriteAuditFieldsBounded(t *testing.T) {
 	}
 }
 
+// TestCommandParamTruncationRuneSafe 守护命令审计参数截断的 UTF-8 安全：Command
+// 把客户端 params 里的字符串截到 128 字节写进审计。裸 s[:128] 会把多字节字符劈开、
+// 留下非法 UTF-8；审计链的 Hash 用原文计算，而 json.Marshal 会把非法 UTF-8 替换成
+// U+FFFD，存盘内容与哈希原文不一致，Verify 会误报「record hash mismatch」（假断链）。
+// 这里构造一个「第 128 字节正好劈开多字节字符」的参数，断言审计链仍能通过校验、
+// 存盘参数是合法 UTF-8 且带截断标记。
+func TestCommandParamTruncationRuneSafe(t *testing.T) {
+	h, toks := newAuthHarness(t, nil)
+	h.actor = toks["admin"]
+
+	// 127 个 ASCII 字节 + 一个 3 字节汉字：第 128 字节正好落在汉字中间。
+	blob := strings.Repeat("a", 127) + "中" + strings.Repeat("b", 50)
+	body := `{"action":"no.such.thing","params":{"blob":"` + blob + `"}}`
+	if code, resp := h.do(http.MethodPost, "/api/v1/commands", body); code != http.StatusBadRequest {
+		t.Fatalf("command = %d %s", code, resp)
+	}
+
+	recs := findAction(auditItems(t, h.rt, 50), "command.no.such.thing")
+	if len(recs) == 0 {
+		t.Fatal("command left no audit record")
+	}
+	got := recs[0].Detail["param.blob"]
+	if !utf8.ValidString(got) {
+		t.Fatalf("param not valid UTF-8 (split rune): %q", got)
+	}
+	if !strings.Contains(got, "truncated") {
+		t.Fatalf("param truncation not marked: %q", got)
+	}
+
+	// 最关键：截断劈开 rune 会让整条审计链校验失败（假断链）。
+	res, err := h.rt.AuditVerify()
+	if err != nil {
+		t.Fatalf("audit verify: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("audit chain broken by rune-split truncation: %s (brokenAt=%d)", res.Reason, res.BrokenAt)
+	}
+}
+
 // TestTruncateForAuditRuneSafe 守护截断的 UTF-8 安全：审计链的 Hash 用原文计算，
 // 而 json.Marshal 会把非法 UTF-8 替换成 U+FFFD，若截断劈开多字节字符，存盘内容
 // 与哈希原文不一致，Verify 会误判断链。截断必须落在 rune 边界上。

@@ -310,6 +310,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **命令审计参数截断改为 rune 安全（防假断链）**：`Runtime.Command` 把客户端 `params`
+  里的字符串截到 128 字节写进审计，但用的是裸 `s[:128]`——第 128 字节落在多字节字符
+  中间时会劈开 rune、留下非法 UTF-8。审计链的 `Hash` 用**原文**计算，而 `json.Marshal`
+  会把非法 UTF-8 替换成 U+FFFD，于是存盘内容与哈希原文不一致，`Verify` 会误报
+  `record hash mismatch`（假断链）。参数值来自请求 body，任何人都能构造出劈开的位置，
+  故不能假设输入是 ASCII。
+
+  现改用与写审计同一套 `truncateForAudit`（按 rune 边界回退再追加 `…(truncated)`），
+  新增常量 `maxCommandParamLen`=128。测试 `TestCommandParamTruncationRuneSafe` 构造
+  「127 个 ASCII + 一个 3 字节汉字」使第 128 字节正好劈开，断言存盘参数是合法 UTF-8、
+  带截断标记、且 `AuditVerify()` 仍 `OK`；3 个变异体（还原裸 `s[:128]`、去掉截断、
+  去掉 rune 边界回退）均先编译通过再变红、还原复绿。
+
 - **写审计字段有界（防审计日志撑爆与内存放大）**：`POST /api/v1/points/{device}/write` 的
   写审计此前把客户端提供的 `point`（点位名）与 `value`（string/bytes 值）原样写入审计
   记录的 `Target` / `detail.point` / `detail.value`。这两个字段仅受 `MaxBodyBytes` 约束、

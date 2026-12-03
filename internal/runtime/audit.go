@@ -570,13 +570,14 @@ func commandReplicatedByInner(action string) bool {
 func (r *Runtime) Command(ctx context.Context, action string, params map[string]any) (any, error) {
 	detail := map[string]string{}
 	// 只记录标量参数，并截断长度：params 里可能有表达式或大量点位 ID，
-	// 原样写进审计会让单条记录失控。
+	// 原样写进审计会让单条记录失控。截断必须按 rune 边界（truncateForAudit）：
+	// 裸 s[:max] 会把多字节字符劈开、留下非法 UTF-8——审计链的 Hash 用原文计算，
+	// 而 json.Marshal 会把非法 UTF-8 替换成 U+FFFD，存盘内容与哈希原文不一致，
+	// Verify 会误报「record hash mismatch」（假断链）。参数值来自客户端 body，
+	// 任何人都能构造出劈开的位置，故不能依赖「输入总是 ASCII」。
 	for k, v := range params {
 		if s, ok := v.(string); ok {
-			if len(s) > 128 {
-				s = s[:128] + "…"
-			}
-			detail["param."+k] = s
+			detail["param."+k] = truncateForAudit(s, maxCommandParamLen)
 		}
 	}
 
