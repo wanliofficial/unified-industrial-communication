@@ -459,6 +459,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   不发数据，首读被截止唤醒）、`TestAcceptReapsSilentPeer`（端到端：只 TCP 连上
   不发 ClientHello，Accept 侧首读超时回收）；3 个变异体（不设截止、清截止改成
   未来时刻、Accept 退回裸连接）均先编译通过再变红、还原复绿。
+- **OPC UA Publish 并发上限 + 订阅参数修订封顶，堵住「单条连接内协程放大」与
+  「长轮询挂数年」**：两处相互放大的远程资源缺口。①`handleConn` 为每条 Publish 请求
+  各开一个长轮询协程（挂到订阅生命周期），而 `MaxClients` 封的是连接数、封不住单条
+  连接内的协程数——一个已激活客户端在同一条连接上连发大量 Publish 即可堆出近乎无限
+  的阻塞协程。现给 `session` 加 `publishInFlight` 在途计数：超过
+  `maxConcurrentPublishesPerSession`（4）时同步回 `BadTooManyPublishRequests` 服务级
+  故障、不开新协程，名额随 Publish 完成归还（不泄漏）。②`CreateSubscription` 只对
+  发布周期/keepAlive/lifetime 计数设下限、无上限，客户端把它们报成 `uint32-max`
+  （发布周期≈49 天）即可让每条在途 Publish 挂「数年」，把①的上限形同虚设。现把
+  发布周期夹到 `maxPublishingInterval`（10s）、keepAlive 夹到 100、lifetime 夹到
+  3600，修订值如实回给客户端，最坏单条阻塞封顶为 lifetime×interval（如 60×10s=10min）。
+  测试 `TestPublishConcurrencyCapFaultsOverflow`（满额后溢出为同步故障）、
+  `TestPublishInFlightDrainsToZero`（名额用完即还、不泄漏）、
+  `TestCreateSubscriptionClampsPublishingInterval`/`TestCreateSubscriptionClampsKeepAliveAndLifetime`/
+  `TestCreateSubscriptionClampedCapsWorstCaseBlock`；5 个变异体（去并发上限、名额不归还、
+  去发布周期上限、去 keepAlive 上限、去 lifetime 上限）均先编译通过再变红、还原复绿。
 - **非 SSE 响应补「单次写回截止时间」，堵住慢读者无限占住连接槽**：管理 HTTP 刻意
   不设全局 `WriteTimeout`（SSE 要能写数小时），普通请求/响应因此缺一道整体写时限：
   客户端打开响应后停止读取、又不主动断开时，写会随内核发送缓冲区填满而阻塞，处理

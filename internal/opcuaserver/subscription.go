@@ -15,6 +15,25 @@ import (
 const (
 	maxSubscriptionsPerSession       = 64
 	maxMonitoredItemsPerSubscription = 1024
+
+	// maxConcurrentPublishesPerSession 限制单个会话同时在途（未返回响应）的 Publish
+	// 请求数。Publish 是长轮询：服务端在独立 goroutine 里一直等到「有通知 / 到保活
+	// / 到订阅生命周期」。handleConn 为每条 Publish 各开一个 goroutine，若不限并发，
+	// 一个已激活客户端连发 N 条 Publish 就在同一条连接上堆出 N 个阻塞协程——
+	// MaxClients 封的是「连接数」，封不住「单条连接内的协程数」，于是单个客户端
+	// 即可用少量连接耗尽全部协程配额（协程放大 DoS）。取 4：真实客户端至多同时
+	// 挂 2~3 条在途 Publish，给足冗余又不至于失控。
+	maxConcurrentPublishesPerSession = 4
+
+	// 发布周期与保活/生命周期计数的上限。三者相乘即单条 Publish 长轮询 goroutine
+	// 的最坏阻塞时长 = RevisedLifetimeCount × RevisedPublishingInterval。不下限会被
+	// 1ms 周期打满 CPU；不上限则客户端把 interval 报成 uint32-max 毫秒（≈49 天）、
+	// lifetime 报成大计数，就能让每条在途 Publish 挂「数年」，把并发上限形同虚设。
+	// 夹住后最坏阻塞 = maxLifetimeCount × maxPublishingInterval（如 60×10s=10min），
+	// 且修订值如实回给客户端（读修订值即可，不破坏协议）。
+	maxPublishingInterval = 10 * time.Second
+	maxKeepAliveCount     = 100
+	maxLifetimeCount      = 3600 // 3600×10s = 10h 上限，够覆盖任何合理订阅存活窗口
 )
 
 // 订阅：Publish 是长轮询，服务端要「有通知就回，没通知就等到发布周期」。
@@ -221,13 +240,30 @@ func (s *Server) handleCreateSubscription(sess *session, body []byte) (uint32, [
 	if interval < 50*time.Millisecond {
 		interval = 50 * time.Millisecond
 	}
+	// 上限同样是自我约束，且是防 DoS 的关键一环：Publish 是长轮询，单条在
+	// 途 Publish 的 goroutine 会挂到 lifetime = lifetime×interval。若不限上
+	// 限，客户端把 interval 报成 uint32-max 毫秒（≈49 天）、再配上大 lifetime
+	// 计数，就能让每个 Publish goroutine 阻塞「数年」，配合上面的每会话并
+	// 发 Publish 上限，仍会把单个客户端的在途协程拖成近乎永久的占用。把间
+	// 夹到 10s，最坏阻塞时长 = RevisedLifetimeCount × 10s；而 lifetime 计数
+	// 又被 RevisedMaxKeepAliveCount 夹住（lifetime = max(lifetime, 3*keepAlive)），
+	// 修订值如实回给客户端，真实客户端读修订值即可，不会破坏协议。
+	if interval > maxPublishingInterval {
+		interval = maxPublishingInterval
+	}
 	keepAlive := req.RequestedMaxKeepAliveCount
 	if keepAlive == 0 {
 		keepAlive = 10
 	}
+	if keepAlive > maxKeepAliveCount {
+		keepAlive = maxKeepAliveCount
+	}
 	lifetime := req.RequestedLifetimeCount
 	if lifetime < 3*keepAlive {
 		lifetime = 3 * keepAlive
+	}
+	if lifetime > maxLifetimeCount {
+		lifetime = maxLifetimeCount
 	}
 
 	sub := &subscription{

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ua "uic/internal/codec/opcua"
@@ -410,6 +411,10 @@ type session struct {
 	// writeTimeout 是单次写回的超时；见 Config.WriteTimeout。通过 write 统一
 	// 设置写截止时间，避免「客户端只连不读 → Write 永久阻塞 → 协程与名额泄漏」。
 	writeTimeout time.Duration
+	// publishInFlight 是本会话同时在途（尚未返回响应）的 Publish 请求计数。
+	// 见 maxConcurrentPublishesPerSession。用 Int64 而非 channel 计数：加减在
+	// dispatch 与 servePublish 两个不同 goroutine 里发生，Add/Sub 足够且无需加锁。
+	publishInFlight atomic.Int64
 }
 
 // write 在每次写前设置写截止时间，读不动的客户端会被断开而不是无限阻塞。
@@ -553,10 +558,28 @@ func (s *Server) dispatch(sess *session, m ua.SecureMessage) bool {
 		// Publish 会一直等到有通知或保活周期到。同步处理它会让这条连接
 		// 上的 DeleteSubscriptions 永远排不到，关闭时只能靠超时——所以
 		// 它单独开一个 goroutine，响应按 RequestId 乱序返回是规范允许的。
+		//
+		// 但每条 Publish 各开一个 goroutine，而 goroutine 会一直挂到订阅生
+		// 命周期：若不限并发，一个已激活客户端连发 N 条 Publish 就在同一条
+		// 连接上堆出 N 个阻塞协程（协程放大 DoS）。故这里先占一个「在途名额」：
+		// 满员时同步回一个服务级故障 BadTooManyPublishRequests、不开新协程，
+		// 把在途数收敛在上限内（客户端会照常重发，不会「丢」请求）。
 		if m.ServiceID == ua.SvcPublishRequest {
 			body := m.Body
 			reqID := m.Seq.RequestID
-			go s.servePublish(sess, body, reqID)
+			if sess.publishInFlight.Add(1) > maxConcurrentPublishesPerSession {
+				sess.publishInFlight.Add(-1)
+				// 同步故障：走与 servePublish 同一条写回路径（writeMu 串行、
+				// 单次写截止），保证不会与并发的 Publish 响应交错写半条报文。
+				sess.respond(m.Seq.RequestID, ua.SvcServiceFaultResponse,
+					s.fault(nil, 0, ua.StatusBadTooManyPublishRequests,
+						"too many concurrent publish requests in session"))
+				return true
+			}
+			go func() {
+				defer sess.publishInFlight.Add(-1)
+				s.servePublish(sess, body, reqID)
+			}()
 			return true
 		}
 		serviceID, body := s.handleMessage(sess, m.ServiceID, m.Body)

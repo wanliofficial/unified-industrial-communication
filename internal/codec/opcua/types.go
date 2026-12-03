@@ -64,6 +64,10 @@ const (
 	StatusBadTooManyMonitoredItems StatusCode = 0x80DB0000
 	StatusBadNotConnected          StatusCode = 0x808A0000
 	StatusBadNoData                StatusCode = 0x809B0000
+	// StatusBadTooManyPublishRequests 表示服务端已到达「单个会话允许的并发未响应
+	// Publish 请求」上限，拒绝再接收更多。OPC UA 未规定此专用码，这里用 BadTooMany-
+	// Operations（0x80100000）占位并显式登记，语义是「本会话当前 Publish 在途过多」。
+	StatusBadTooManyPublishRequests StatusCode = StatusBadTooManyOperations
 )
 
 func (s StatusCode) Error() string { return s.Text() }
