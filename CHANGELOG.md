@@ -801,6 +801,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestRequestIDAcceptsValid`（合法 trace id 原样透传）、
   `TestSafeRequestIDBoundary`（恰好上限接受、超一字节拒绝）；3 个变异体（接受任意
   非空、去掉长度上限、放行控制字符）均先编译通过再变红、还原复绿。
+- **同一凭据不得分给两个身份（按 Token 哈希去重）**：北向凭据有两种写法——
+  明文 `token` 与其 SHA-256 十六进制 `tokenSha256`。此前去重只比明文字符串，
+  抓不到「A 用户写 `token:X`、B 用户写 `tokenSha256:sha256(X)`」这类跨写法重复，
+  也抓不到两个用户配同一个 `tokenSha256`。两种写法落到同一哈希时，
+  `Authenticate` 只会命中排序后靠后的那条记录——两个不同角色的用户共用一个
+  凭据，实际生效的角色随配置数组顺序漂移，等保「身份标识唯一」被破坏。
+
+  现在 `NewStore`（`seenSum`）与配置期 `validateServer`（`seenHash`）都按 Token
+  哈希去重；历史 `server.token` 与某用户凭据同哈希时保持兼容、跳过该用户而非
+  报错（与 `NewStore` 的 `legacyToken` 语义一致，老配置不因重复凭据启动失败）。
+
+  测试 `TestRejectDuplicateCredentialByHash`（明文+同哈希拒绝 / 两用户同哈希
+  拒绝 / legacy 同哈希跳过且只留一条）、`TestValidateUsersDuplicateCredentialByHash`
+  （配置期同样三态）；4 个变异体（去掉 `NewStore` 的 seenSum 检查、legacy 不再
+  查 seenHash、去掉配置期哈希检查、去掉 legacy 跳过）均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

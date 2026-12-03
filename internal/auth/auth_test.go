@@ -197,6 +197,40 @@ func TestRejectDuplicateTokens(t *testing.T) {
 	}
 }
 
+// TestRejectDuplicateCredentialByHash 守护「同一凭据的不同写法」也被识别。
+// 只比明文字符串会漏掉「A 写 token:X、B 写 tokenSha256:sha256(X)」以及
+// 「两个用户配同一个 tokenSha256」——两种写法落到同一哈希，Authenticate 只会
+// 命中排序后靠后的身份，角色随数组顺序漂移。按哈希去重后必须拒绝。
+func TestRejectDuplicateCredentialByHash(t *testing.T) {
+	token := tok(24, 'd')
+	sum := sha256.Sum256([]byte(token))
+	sha := hex.EncodeToString(sum[:])
+
+	// 明文 + 同哈希的 tokenSha256。
+	if _, err := NewStore([]User{
+		{Name: "a", Role: rbac.RoleViewer, Token: token},
+		{Name: "b", Role: rbac.RoleAdmin, Sha256: sha},
+	}, ""); err == nil {
+		t.Fatal("plaintext/sha256 duplicate credential accepted")
+	}
+	// 两个用户配同一个 tokenSha256。
+	if _, err := NewStore([]User{
+		{Name: "a", Role: rbac.RoleViewer, Sha256: sha},
+		{Name: "b", Role: rbac.RoleAdmin, Sha256: sha},
+	}, ""); err == nil {
+		t.Fatal("two users sharing one tokenSha256 accepted")
+	}
+	// 历史 server.token 与用户 tokenSha256 同哈希：保持兼容、跳过 legacy，不报错，
+	// 且最终只有一条凭据（不会出现两个身份共用一个 Token）。
+	s, err := NewStore([]User{{Name: "b", Role: rbac.RoleAdmin, Sha256: sha}}, token)
+	if err != nil {
+		t.Fatalf("legacy token colliding by hash should be skipped, got: %v", err)
+	}
+	if s.Len() != 1 {
+		t.Fatalf("entries = %d, want 1 (legacy duplicate must be skipped)", s.Len())
+	}
+}
+
 func TestRejectUnknownRole(t *testing.T) {
 	if _, err := NewStore([]User{{Name: "a", Role: "root", Token: tok(24, 'a')}}, ""); err == nil {
 		t.Fatal("unknown role accepted")

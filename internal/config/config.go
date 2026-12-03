@@ -710,11 +710,23 @@ func (f *File) validateServer() error {
 	}
 	seenUser := map[string]bool{}
 	seenToken := map[string]bool{}
+	// seenHash 按 Token 哈希去重，覆盖「明文 token」与「tokenSha256」两种写法混用
+	// 时漏掉的重复：只看明文字符串抓不到「A 写 token:X、B 写 tokenSha256:sha256(X)」，
+	// 也抓不到两个用户配同一个 tokenSha256。重复哈希会让两个不同角色的用户共用
+	// 一个凭据，Authenticate 只命中排序后靠后那个身份——角色随数组顺序漂移。
+	seenHash := map[[32]byte]bool{}
+	// legacyHash 是 server.token 的哈希：legacy token 与某用户凭据同哈希时保持兼容
+	// （跳过该用户、不报错），与 NewStore 的 legacyToken 去重语义一致。
+	var legacyHash [32]byte
+	hasLegacy := false
 	if t := strings.TrimSpace(f.Server.Token); t != "" {
 		if err := auth.ValidateToken(t); err != nil {
 			return fmt.Errorf("server.token: %w", err)
 		}
 		seenToken[t] = true
+		legacyHash = sha256.Sum256([]byte(t))
+		seenHash[legacyHash] = true
+		hasLegacy = true
 	}
 	for i, u := range f.Server.Users {
 		name := strings.TrimSpace(u.Name)
@@ -745,17 +757,37 @@ func (f *File) validateServer() error {
 			if err := auth.ValidateToken(u.Token); err != nil {
 				return fmt.Errorf("server.users[%d] (%s): %w", i, name, err)
 			}
+			// 该用户凭据与历史 server.token 同哈希：保持兼容、跳过此用户（legacy token
+			// 已作为 admin 建表，NewStore 同样跳过），不报错。
+			if hasLegacy && sha256.Sum256([]byte(u.Token)) == legacyHash {
+				continue
+			}
 			if seenToken[u.Token] {
 				return fmt.Errorf("server.users[%d] (%s): duplicate token", i, name)
 			}
 			seenToken[u.Token] = true
+			if h := sha256.Sum256([]byte(u.Token)); seenHash[h] {
+				return fmt.Errorf("server.users[%d] (%s): duplicate credential (same token as another user or server.token)", i, name)
+			} else {
+				seenHash[h] = true
+			}
 		case u.TokenSha256 != "":
 			if len(u.TokenSha256) != 64 {
 				return fmt.Errorf("server.users[%d] (%s): tokenSha256 must be 64 hex characters", i, name)
 			}
-			if _, err := hex.DecodeString(u.TokenSha256); err != nil {
+			raw, err := hex.DecodeString(u.TokenSha256)
+			if err != nil {
 				return fmt.Errorf("server.users[%d] (%s): tokenSha256 is not valid hex: %v", i, name, err)
 			}
+			var h [32]byte
+			copy(h[:], raw)
+			if hasLegacy && h == legacyHash {
+				continue
+			}
+			if seenHash[h] {
+				return fmt.Errorf("server.users[%d] (%s): duplicate credential (same token as another user or server.token)", i, name)
+			}
+			seenHash[h] = true
 		default:
 			return fmt.Errorf("server.users[%d] (%s): one of token or tokenSha256 is required", i, name)
 		}

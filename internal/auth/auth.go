@@ -205,6 +205,12 @@ func NewStore(users []User, legacyToken string) (*Store, error) {
 	s := &Store{}
 	seenName := map[string]bool{}
 	seenToken := map[string]bool{}
+	// seenSum 按「Token 哈希」去重，堵住「明文 Token」与「tokenSha256」两种写法
+	// 之间的重复凭据：只比明文字符串抓不到「A 写 token:X、B 写 tokenSha256:sha256(X)」
+	// 这类同凭据两用户，也抓不到两个用户配同一个 tokenSha256。重复哈希意味着
+	// Authenticate 只会命中排序后靠后的那个身份——两个不同角色的用户共用一个
+	// 凭据，等于角色随配置数组顺序漂移。
+	seenSum := map[[32]byte]bool{}
 
 	add := func(u User) error {
 		name := strings.TrimSpace(u.Name)
@@ -239,6 +245,10 @@ func NewStore(users []User, legacyToken string) (*Store, error) {
 		default:
 			return fmt.Errorf("auth: user %q: one of token or tokenSha256 is required", name)
 		}
+		if seenSum[sum] {
+			return fmt.Errorf("auth: user %q: duplicate credential (same token as another user)", name)
+		}
+		seenSum[sum] = true
 		s.entries = append(s.entries, entry{
 			principal: Principal{User: name, Role: u.Role},
 			sum:       sum,
@@ -253,7 +263,9 @@ func NewStore(users []User, legacyToken string) (*Store, error) {
 		}
 	}
 	if t := strings.TrimSpace(legacyToken); t != "" {
-		if !seenToken[t] {
+		// 历史 server.token 与某个用户的凭据重复时跳过（保持「老配置不因重复凭据
+		// 启动失败」的兼容），但重复判定要覆盖明文与哈希两种写法。
+		if lsum := sha256.Sum256([]byte(t)); !seenToken[t] && !seenSum[lsum] {
 			if err := add(User{Name: "api", Role: rbac.RoleAdmin, Token: t}); err != nil {
 				return nil, err
 			}
