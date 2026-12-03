@@ -145,6 +145,8 @@ internal static class ContractTests
             UncaughtKeyNotFoundIsA404));
         tests.Add(new TestCase("contract/outbox_flush_unknown_sink_is_an_error",
             OutboxFlushUnknownSinkIsAnError));
+        tests.Add(new TestCase("contract/outbox_drop_reports_not_implemented_instead_of_silent_success",
+            OutboxDropReportsNotImplementedInsteadOfSilentSuccess));
         tests.Add(new TestCase("contract/diagnostics_network_reports_channel",
             DiagnosticsNetworkReportsChannel));
     }
@@ -5254,6 +5256,41 @@ internal static class ContractTests
             var error = body.RootElement.GetProperty("error");
             t.Contains(error.GetProperty("message").GetString() ?? string.Empty, "ghost",
                 "the message names the sink that was not found");
+        });
+    }
+
+    /// <summary>
+    /// `outbox.drop` 是命令表里唯一「本版本明确返回未实现」的动作（northbound-api.md §命令：
+    /// `outbox.drop | sink, before | 需要 confirm: true；本版本明确返回未实现`）。它不是 404、不是 500，
+    /// 而是 200 + `ok:false` + 一句解释——操作员据此知道「这次调用了，但一条都没丢」。
+    ///
+    /// 为什么单独立一条：`command_requires_confirm_for_destructive_actions` 只打了 `confirm:false`
+    /// 被 400 拦下那一半；`confirm:true` 之后真正走到 `return new CommandResponseDto(action, false, ...)`
+    /// 这条分支此前零断言。它有两个都很危险的漂移方向：把 `false` 改成 `true`，运维清积压时会看到
+    /// 「成功」，以为待投递数据已经丢掉、停止排查，实际一条都没动；把 detail 换成「dropped」之类的
+    /// 成功口吻，同样制造「假成功」。反过来，若有人为了「诚实」把它改成抛 500/400，也会让这个
+    /// 明确的边界变成一次故障。三种漂移各自让一条断言红。
+    /// </summary>
+    private static Task OutboxDropReportsNotImplementedInsteadOfSilentSuccess(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // confirm:true 是进入「未实现」分支的前提；admin 静态令牌具备 OutboxDrop 权限。
+            var response = await host.Client.SendAsync(
+                Post("/api/v1/commands",
+                    """{"action":"outbox.drop","params":{"sink":"mqtt","before":"2024-01-01T00:00:00Z"},"confirm":true}"""),
+                t.Ct);
+
+            t.Equal(HttpStatusCode.OK, response.StatusCode,
+                "outbox.drop is an accepted action, not an error: it answers 200");
+
+            using var body = await ReadJsonAsync(t, response);
+            t.Equal(false, body.RootElement.GetProperty("ok").GetBoolean(),
+                "the command reports it did NOT drop anything (a silent ok:true would look like the backlog was cleared)");
+            t.Contains(body.RootElement.GetProperty("detail").GetString() ?? string.Empty, "not implemented",
+                "the detail explains the action is not implemented, so an operator does not stop investigating");
         });
     }
 

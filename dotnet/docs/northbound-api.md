@@ -961,6 +961,14 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 钉住（此前 outbox.flush 用例只传合法 sink `mqtt`，从不传未知 sink：把「未注册就抛」改成静默
 返回，运维敲错一个字母会看到 200 `outbox flushed for 'ghsot'`、以为积压清了，实际一条都没推走）。
 
+`outbox.drop` 是命令表里**唯一「本版本明确返回未实现」**的动作：它需要 `confirm: true`，
+带确认后返回 **200 + `ok:false` + 一句解释**，而不是 404/500，也不是 `ok:true`。这三点由
+`contract/outbox_drop_reports_not_implemented_instead_of_silent_success` 钉住——为什么必须钉：
+若把 `ok` 改成 `true`（或把 detail 换成「dropped」这类成功口吻），运维清积压时会看到一个「成功」，
+以为待投递数据已经丢掉、停止排查，实际一条都没动；这与 `outbox.flush` 未知 sink 的「假成功」是
+同一类陷阱。`command_requires_confirm_for_destructive_actions` 只覆盖了 `confirm:false` 被 400 拦下
+那一半，`confirm:true` 走到 `false` 分支这条路此前零断言。
+
 `diag.bundle` 与 `GET /api/v1/diagnostics/bundle` 共用同一份构建逻辑，
 区别只是前者把 zip 写到 `{dataDir}/diagnostics/` 并返回路径：
 现场排障时容器可能随时被替换，操作员需要能在下一次重启前把文件拷走。
