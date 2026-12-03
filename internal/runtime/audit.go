@@ -365,6 +365,17 @@ const auditFailThreshold = 3
 // /alarms/ack 处理器，必须让所有入口共用同一上限。
 const maxAckIDs = 1000
 
+// maxAckByLen 是确认人（by）的最大字节数，与 httpapi 层 doAck 的限制一致。
+//
+// 为什么必须在运行期再挡一次：httpapi 只在 /alarms/ack 与 /alarms/{id}/ack 两个
+// 处理器里校验 by，而 /command 的 alarm.ack 动作走的是 Command → command() →
+// AckAlarms，绕过了那两个处理器。by 会被逐条写进报警状态（st.ackBy），并在
+// all=true 时**复制到每一条被确认的报警**上，还会进审计 detail、报警列表/SSE
+// 事件与共识复制载荷。一个 4MB 的 by（仅受请求体上限约束）乘以报警条数就是成
+// 倍的常驻内存，并长期污染后续每一次报警查询与快照。把上限收敛到 AckAlarms 这个
+// 所有入口的公共汇合点，比在每个入口各补一次更难漏。
+const maxAckByLen = 64
+
 // auditFailThresholdFor 返回升级阈值。默认仍是 auditFailThreshold；显式要求
 // 审计必需（storage.audit.required）时是 1——「一条都不能丢」的语义下没有
 // 理由先放行两条无痕写入再关闸。
@@ -617,6 +628,14 @@ func (r *Runtime) Command(ctx context.Context, action string, params map[string]
 // 比报警文本更重要。它同时是必须复制的状态：新 leader 若不知道「这个发生
 // 实例已被确认」，会把整个故障重新播报一遍，运维会以为故障又来了。
 func (r *Runtime) AckAlarms(ctx context.Context, ids []string, all bool, by string) ([]alarm.Status, error) {
+	// 确认人长度上限：by 会被写进每条被确认报警的状态、审计 detail 与共识载荷。
+	// 任何入口（HTTP /alarms/ack 与 /command alarm.ack）都必须受同一上限约束——
+	// 否则一条 4MB body 就能把近 4MB 的 by 复制到每一条报警上（all=true 时是
+	// 倍数放大），并长期污染后续查询与快照。
+	if len(by) > maxAckByLen {
+		return nil, httpapi.Errf(http.StatusBadRequest, "request.invalid",
+			"by must be <= %d bytes", maxAckByLen)
+	}
 	// 单次确认的 ID 数上限：ids 会逐项校验、并 join 成审计记录的 Target。任何
 	// 入口（HTTP /alarms/ack 与 /command alarm.ack）都必须受同一上限约束——否则
 	// 一条 4MB body 就能塞数万个 ID，既做无界工作又写出一条近 4MB 的审计记录。

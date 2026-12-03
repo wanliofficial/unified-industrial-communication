@@ -166,6 +166,33 @@ func TestAckAlarmsIDCap(t *testing.T) {
 	}
 }
 
+// TestAckAlarmsByCap 守护运行期的确认人（by）长度上限：/command alarm.ack 入口
+// 走 Command → command() → AckAlarms，不经过 httpapi 的 /alarms/ack 处理器（那里
+// 才把 by 限到 64 字节）。by 会被逐条写进报警状态（st.ackBy），all=true 时更是
+// 复制到每一条被确认的报警上，还会进审计 detail、报警列表/SSE 事件与共识载荷——
+// 一个 4MB 的 by（仅受请求体上限约束）乘以报警条数就是成倍的常驻内存，并长期
+// 污染后续查询与快照。上限必须收敛到 AckAlarms 这个公共汇合点。
+func TestAckAlarmsByCap(t *testing.T) {
+	h, _ := newAuthHarness(t, nil)
+
+	long := strings.Repeat("b", maxAckByLen+1)
+	// 走真实的绕过路径：Command → command() → AckAlarms。
+	if _, err := h.rt.Command(context.Background(), "alarm.ack",
+		map[string]any{"all": true, "by": long}); err == nil || !strings.Contains(err.Error(), "by") {
+		t.Fatalf("over-limit by via command must be rejected (got: %v)", err)
+	}
+	// 恰好上限不得命中上限错误（锁住「>」而非「>=」）。
+	atCap := strings.Repeat("b", maxAckByLen)
+	if _, err := h.rt.Command(context.Background(), "alarm.ack",
+		map[string]any{"all": true, "by": atCap}); err != nil && strings.Contains(err.Error(), "by must be") {
+		t.Fatalf("at-limit by must not hit the cap: %v", err)
+	}
+	// 直接调汇合点同样受约束（不依赖任何 HTTP 处理器）。
+	if _, err := h.rt.AckAlarms(context.Background(), nil, true, long); err == nil || !strings.Contains(err.Error(), "by must be") {
+		t.Fatalf("chokepoint must reject over-limit by (got: %v)", err)
+	}
+}
+
 // TestAuditRecordsConfigApply 验证配置变更（成功与被拒绝）都留痕。
 func TestAuditRecordsConfigApply(t *testing.T) {
 	h, toks := newAuthHarness(t, nil)

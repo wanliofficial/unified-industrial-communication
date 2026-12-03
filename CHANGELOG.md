@@ -310,6 +310,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **报警确认人 `by` 在运行期收敛长度上限（防内存放大与快照污染）**：`POST /api/v1/alarms/ack`
+  在 httpapi 的 `doAck` 里把 `by` 限到 64 字节，但 `/api/v1/commands` 的 `alarm.ack` 动作走的是
+  `Runtime.Command → command() → AckAlarms`，**绕过了**那个校验。`by` 会被逐条写进报警状态
+  （`st.ackBy`），`all=true` 时复制到每一条被确认的报警上，还会进审计 detail、报警列表/SSE
+  事件与共识复制载荷。一个 4MB 的 `by`（仅受请求体上限约束）乘以报警条数就是成倍的常驻内存，
+  并长期污染后续每一次报警查询与集群快照。
+
+  现把上限收敛到所有入口的公共汇合点 `Runtime.AckAlarms`（新增常量 `maxAckByLen`=64），超出
+  直接 400 `request.invalid`（与 HTTP 路径一致）；同时补充中文译文模板
+  `by must be <= %d bytes`。测试 `TestAckAlarmsByCap` 走真实的绕过路径
+  （`Command → command() → AckAlarms`）断言超限被拒、恰好上限不误伤，并直连汇合点再验一次；
+  3 个变异体（去掉校验、`>` 改成 `>=`、阈值放大 1024 倍）均先编译通过再变红、还原复绿。
+
 - **写幂等表加硬上限（防内存无界增长与 O(n²) CPU）**：`Runtime.idemPutAt` 的旧逻辑只在
   `len(idem) > 512` 时扫一遍「已过期」条目，但**最近的**条目一条都不会过期——同一 5 分钟窗口
   内连续用不同 `X-Idempotency-Key` 写入时，表会无界增长（内存），且每次插入都 O(n) 扫全表
