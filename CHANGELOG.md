@@ -826,6 +826,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `TestAuthRevokeAllEmptyExceptKeepsCaller`（空 except：调用方存活、非调用方
   admin 被吊销）；3 个变异体（不豁免调用方、`authenticate` 不填 `TokenHash`、
   `RevokeAll` 忽略豁免集）均先编译通过再变红、还原复绿。
+- **单次报警确认的 ID 数上限，收窄单条请求工作量与审计记录大小**：
+  `POST /api/v1/alarms/ack` 的 `ids` 数组此前只受 `MaxBodyBytes`（默认 4MB）
+  约束。数万个 ID 会逐个进 `AckMany` 校验，并最终被 `strings.Join` 成审计记录
+  的 `Target` 字段——一个请求就能做无界工作，还写出一条近 4MB 的审计记录，
+  配合保留策略可把真实记录挤出保留窗口（与 `X-Request-Id` 放大同类）。现在加
+  `maxAckIDs`（1000）上限：超限整条 400、处理器根本不执行；需要「全部确认」
+  用 `all=true`，不必列举每个 ID。测试 `TestAlarmsAckBatchIDCap`（恰好上限
+  放行、超一即拒且 backend 不被调用）；2 个变异体（去掉上限、边界写成 `>=`）
+  均先编译通过再变红、还原复绿。
 
 ## [0.1.0] - 2026-11-29
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1323,6 +1324,43 @@ func TestAlarmsAckBatch(t *testing.T) {
 		if rec := post(body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: code = %d body = %s", body, rec.Code, rec.Body)
 		}
+	}
+}
+
+// TestAlarmsAckBatchIDCap 守护单次确认的 ID 数上限：ids 会逐项进 AckMany 校验、
+// 并最终 join 成审计记录的 Target。没有上限时一个 4MB body 就能塞数万个 ID，
+// 既做无界工作又写出一条近 4MB 的审计记录（配合保留策略可挤出真实记录）。
+func TestAlarmsAckBatchIDCap(t *testing.T) {
+	s, be := alarmServer(t)
+	called := false
+	be.ackFn = func(_ context.Context, ids []string, all bool, by string) ([]alarm.Status, error) {
+		called = true
+		return nil, nil
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/alarms/ack", strings.NewReader(body)))
+		return rec
+	}
+	mkIDs := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = `"a` + strconv.Itoa(i) + `"`
+		}
+		return `{"ids":[` + strings.Join(parts, ",") + `]}`
+	}
+
+	// 恰好等于上限：放行（锁住「>」而非「>=」的边界）。
+	if rec := post(mkIDs(maxAckIDs)); rec.Code != http.StatusOK {
+		t.Fatalf("at-limit ids: code = %d body = %s", rec.Code, rec.Body)
+	}
+	called = false
+	// 超过上限：拒绝，且处理器根本不被调用（不做无界工作）。
+	if rec := post(mkIDs(maxAckIDs + 1)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("over-limit ids: code = %d body = %s", rec.Code, rec.Body)
+	}
+	if called {
+		t.Fatal("over-limit ack still reached the backend (unbounded work)")
 	}
 }
 

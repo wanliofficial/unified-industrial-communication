@@ -1818,8 +1818,20 @@ func (s *Server) alarmsAck(w http.ResponseWriter, r *http.Request) error {
 	if !body.All && len(body.IDs) == 0 {
 		return Errf(http.StatusBadRequest, "request.invalid", "ids must not be empty unless all is true")
 	}
+	// 单次确认的 ID 数上限：ids 里每个元素都会进 AckMany 的逐项校验，并最终被
+	// strings.Join 成审计记录的 Target 字段。没有上限时，一个 4MB body（默认
+	// MaxBodyBytes）就能塞进数万个 ID，既让单条请求做无界工作，又写出一条近 4MB
+	// 的审计记录——配合保留策略可把真实记录挤出保留窗口（与 X-Request-Id 放大同类）。
+	// 需要「全部确认」用 all=true，不必列举每个 ID。
+	if len(body.IDs) > maxAckIDs {
+		return Errf(http.StatusBadRequest, "request.invalid", "at most %d ids per request (use all=true to acknowledge everything)", maxAckIDs)
+	}
 	return s.doAck(w, r, body.IDs, body.All, body.By)
 }
+
+// maxAckIDs 是单次确认请求里 ids 数组的上限。取 1000：即便一次确认上千条报警
+// 也已远超人工操作规模，既够批量处置、又把单请求工作量与审计记录大小钉住。
+const maxAckIDs = 1000
 
 func (s *Server) alarmAck(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
