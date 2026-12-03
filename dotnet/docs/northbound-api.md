@@ -732,6 +732,12 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 | `limit` | 100 | 1..1000 |
 | `cursor` | — | 上一页响应里的 `nextCursor` |
 
+`interval` 写坏时一律 400 `request.invalid_parameter`，不静默当成「不降采样」：格式不是
+duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为零或负（如 `0s`）由
+「必须大于零」的守卫拒掉——放行的话降采样里 `ticks / intervalTicks` 会除零，冒成 500
+`internal.error`。两种误报都会让「参数写错」看起来像网关自己出故障（见
+`contract/history_rejects_invalid_interval`）。
+
 响应与列表端点一致：
 
 ```json

@@ -57,6 +57,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/api_requires_bearer_token", ApiRequiresBearerToken));
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
+        tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
         tests.Add(new TestCase("contract/drivers_expose_capability_states", DriversExposeCapabilityStates));
         tests.Add(new TestCase("contract/unknown_device_returns_error_envelope", UnknownDeviceReturnsEnvelope));
@@ -686,6 +687,76 @@ internal static class ContractTests
             t.Equal("request.invalid_parameter",
                 badTimeError.RootElement.GetProperty("error").GetProperty("code").GetString(),
                 "the error code names the malformed parameter");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §历史查询 :731 把 <c>interval</c> 列为时间桶参数（<c>5s</c> / <c>1m</c> / <c>1h</c>），
+    /// 错误表 :173 把坏参数归 400 <c>request.invalid_parameter</c>。但既有历史用例只发过合法
+    /// <c>interval</c>（或根本不传），环参数的两条独立分支此前零断言：
+    ///
+    /// - 格式不是 duration（<c>interval=abc</c>）：<c>DurationConverter.Parse</c> 抛
+    ///   <c>FormatException</c>，端点把它 catch 成 400。删掉这道 catch，格式错误会冒到最外层兜底，
+    ///   变成 500 <c>internal.error</c>——把「参数写错」误报成网关故障，污染 5xx 告警；
+    /// - 时长为零/负（<c>interval=0s</c>）：<c>ParseInterval</c> 的 <c>interval &lt;= TimeSpan.Zero</c>
+    ///   守卫必须拒。删掉守卫后 <c>intervalTicks</c> 变成 0，降采样里 <c>ticks / intervalTicks</c>
+    ///   直接 <c>DivideByZeroException</c>，同样冒成 500。
+    ///
+    /// 静默放过坏 interval 也一样糟：客户端以为自己拿到降采样后的数据，实际拿的是全量或空页，
+    /// 两种都表现为「图表卡死/数据不对」而日志一片正常。两条断言各自对应一处独立分支。
+    /// </summary>
+    private static Task HistoryRejectsInvalidInterval(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 需要 journal 里真有样本：删掉 <= 0 守卫时才会走到 ticks / intervalTicks 的除零。
+            var source = BuildConfig();
+            source.Devices[0].Labels["mode"] = "sine";
+
+            var config = WithStorage(source, new StorageOptions
+            {
+                Journal = true,
+                OutboxFlushInterval = TimeSpan.FromMilliseconds(50),
+            });
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // 等到至少 1 条样本，保证降采样路径真的会被走到。
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            var haveSample = false;
+            while (!haveSample && DateTimeOffset.UtcNow < deadline)
+            {
+                using var poll = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/history?device=v1&point=temp&limit=1"), t.Ct));
+                haveSample = poll.RootElement.GetProperty("total").GetInt32() >= 1;
+                if (!haveSample) await Task.Delay(100, t.Ct);
+            }
+
+            if (!haveSample)
+                t.Fail("history stayed empty: journal writing or the query path is broken");
+
+            // ① 非 duration 格式：必须是 400 request.invalid_parameter，而不是 500。
+            var badFormat = await host.Client.SendAsync(
+                Get("/api/v1/history?interval=abc"), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, badFormat.StatusCode,
+                "a non-duration interval is a client error, not a gateway fault");
+            using (var envelope = await ReadJsonAsync(t, badFormat))
+            {
+                t.Equal("request.invalid_parameter",
+                    envelope.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the error code names the malformed parameter");
+            }
+
+            // ② 零时长：必须是 400，而不是放行后除零崩成 500。
+            var zero = await host.Client.SendAsync(Get("/api/v1/history?interval=0s"), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, zero.StatusCode,
+                "a zero interval is rejected instead of crashing the downsample path");
+            using (var envelope = await ReadJsonAsync(t, zero))
+            {
+                t.Equal("request.invalid_parameter",
+                    envelope.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "a zero interval is a bad parameter, not an internal error");
+            }
         });
     }
 
