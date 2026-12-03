@@ -819,7 +819,9 @@ Broker 侧已经做了网络隔离或 ACL。即便打开，`config.rollback` 与
 - 配置可以热更新：改目录 / 上限 / 开关后立即生效，不必重启进程。改动审计设置的那一次
   `config.apply` 本身会记在新的目录里。
 - 写失败（磁盘满、权限错）只告警一次并把指标 `uic_audit_write_failures` 置为非零，
-  业务继续：用观测问题制造一次写入失败或配置回滚失败，代价更大。
+  业务继续：用观测问题制造一次写入失败或配置回滚失败，代价更大。指标导出这一端到端链路由
+  `contract/audit_write_failures_metric_reports_degradation` 钉住（审计目录指向普通文件 →
+  `CreateDirectory` 失败 → 写入仍 200，指标 `uic_audit_write_failures >= 1`）。
 - 查询与导出见 [northbound-api.md](northbound-api.md#审计)。
 
 ### 资源水位降级

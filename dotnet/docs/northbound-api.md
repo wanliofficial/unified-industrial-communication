@@ -849,7 +849,10 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 - 每条写入后立即 flush 到磁盘；进程被 `kill -9` 时最后半行会在查询时跳过，不影响其它记录。
 - 重启后 `seq` 从最新文件的最后一条继续，不会回退；旧记录仍可查询。
 - 审计写失败（磁盘满、权限错）**不阻断**业务：口头告警一次，指标
-  `uic_audit_write_failures` 非零，审计进入降级直到进程重启。
+  `uic_audit_write_failures` 非零，审计进入降级直到进程重启。这条指标由
+  `contract/audit_write_failures_metric_reports_degradation` 端到端钉住：把审计目录指到一个
+  已存在的普通文件（`CreateDirectory` 必然失败）后走一次会留痕的 REST 写入，业务仍返回 200，
+  而 `/api/v1/metrics` 的 `uic_audit_write_failures` 必须 `>= 1`（写死成 0 则看板永远显示健康）。
 - `actor` 是真实的账号 id；静态 API Token 记为 `api-token`，认证失败记为 `anonymous`。
   `source` 区分 `rest` / `mqtt`，MQTT 命令当前没有身份，同为 `anonymous`。
 - 查询是全量扫描文件后过滤（按文件名日期先做一次粗筛），适合「最近几天」的量级；

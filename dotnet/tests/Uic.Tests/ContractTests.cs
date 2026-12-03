@@ -134,6 +134,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/sse_heartbeat_is_sent_when_idle", SseHeartbeatIsSentWhenIdle));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
         tests.Add(new TestCase("contract/outbox_pending_gauge_reflects_a_real_backlog", OutboxPendingGaugeReflectsARealBacklog));
+        tests.Add(new TestCase("contract/audit_write_failures_metric_reports_degradation", AuditWriteFailuresMetricReportsDegradation));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
         tests.Add(new TestCase("contract/diagnostics_bundle_carries_the_four_parts", DiagnosticsBundleCarriesTheFourParts));
         tests.Add(new TestCase("contract/diag_bundle_command_writes_a_real_zip_under_data_dir",
@@ -4998,7 +4999,54 @@ internal static class ContractTests
         });
     }
 
+    /// <summary>
+    /// northbound-api.md :852 与 configuration.md :821 都把「审计写失败」承诺成可观测：
+    /// `uic_audit_write_failures` 变为非零、审计进入降级直到进程重启。既有
+    /// <c>audit/failed_writes_degrade_instead_of_throwing</c> 只断言了 <c>AuditLog.WriteFailures</c>
+    /// 这个**数据源**，没有证明这个值真的被导出成指标——而告警/看板正是盯着这条序列。
+    /// 指标名写错、漏注册、口径写死成 0，磁盘满了审计早已写不进去，看板却一直显示健康，
+    /// 等到要查「谁改过配置」时才发现没有留痕。
+    ///
+    /// 注入点用真实的文件系统错误：把审计目录指到一个已存在的普通文件上，
+    /// <c>CreateDirectory</c> 必然失败（与 <c>audit/failed_writes_degrade_instead_of_throwing</c>
+    /// 同一手法）。随后走一次会留痕的 REST 写入（审计写失败不能阻断业务），再抓
+    /// <c>/api/v1/metrics</c>，断言 <c>uic_audit_write_failures &gt;= 1</c>。
+    /// </summary>
+    private static Task AuditWriteFailuresMetricReportsDegradation(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 审计目录指向普通文件：目录建不出来，写审计必然失败。
+            var blocker = Path.Combine(t.TempDir, "audit-is-a-file");
+            File.WriteAllText(blocker, "occupied");
 
+            var config = WithStorage(BuildConfig(), new StorageOptions
+            {
+                Audit = new AuditOptions { Directory = blocker },
+            });
+
+            await using var host = await Host.StartAsync(t, () => config);
+            await WaitForPointAsync(host, "v1", "temp", t);
+
+            // 一次会留痕的动作：成功写入会写一条 point.write 审计。
+            const string body = """
+                                { "value": { "type": "float64", "num": 77.5 }, "confirm": true }
+                                """;
+            var write = await host.Client.SendAsync(
+                Post("/api/v1/points/v1/temp/write", body), t.Ct);
+
+            // 指标必须把降级暴露出来；否则看板/告警永远看不到审计写失败。
+            var metrics = await host.Client.GetStringAsync("/api/v1/metrics", t.Ct);
+            var failures = MetricValue(metrics, "uic_audit_write_failures");
+
+            t.Ok(failures >= 1,
+                $"uic_audit_write_failures reports the degraded audit sink " +
+                $"(write={(int)write.StatusCode}, got {failures})");
+        });
+    }
+
+    /// <summary>
+    /// 诊断包（FR-OPS-07）：一次导出要能替现场回答「你那份配置长什么样、指标如何、
     /// 日志说了什么、版本是哪个」。
     ///
     /// 为什么单独立一条：此前只有 <c>mqtt/command_diag_bundle_is_whitelisted</c> 证明
