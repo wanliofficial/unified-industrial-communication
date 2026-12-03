@@ -104,4 +104,14 @@ var zhCatalog = map[string]string{
 	"user is required":                                                      "user 不能为空",
 	"version is required":                                                   "version 不能为空",
 	"writes must not be empty":                                              "写入列表不能为空",
+	// 以下为补齐遗漏（i18n 校验此前未纳入受影响包测试集，暴露出存量漏翻）。
+	"X-Idempotency-Key must be 1..%d characters of [A-Za-z0-9-_.:/=+@]":                       "X-Idempotency-Key 必须为 1..%d 个 [A-Za-z0-9-_.:/=+@] 字符",
+	"at most %d ids per request (use all=true to acknowledge everything)":                     "单个请求最多 %d 个 ids（如需全部确认请用 all=true）",
+	"at most %d ids per acknowledgement (use all=true to acknowledge everything)":             "单次确认最多 %d 个 ids（如需全部确认请用 all=true）",
+	"channel %q: ext.command required":                                                        "通道 %q: 需要 ext.command",
+	"channel %q: driver process manager not initialized":                                      "通道 %q: 驱动进程管理器未初始化",
+	"channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)":      "通道 %q: 协议 %q 不支持在 %q 上使用 TLS（已声明的 TLS 传输方式: %v）",
+	"channel %q: start driver process %q: %v":                                                 "通道 %q: 启动驱动进程 %q 失败: %v",
+	"driver process manager not initialized":                                                  "驱动进程管理器未初始化",
+	"audit storage is unavailable and storage.audit.required=true: point writes are rejected": "审计存储不可用且 storage.audit.required=true: 已拒绝点位写入",
 }

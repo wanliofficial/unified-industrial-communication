@@ -865,6 +865,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   测试 `TestWriteRejectsBadIdempotencyKey`（正常键透传、超长拒且后端不被调用、
   含换行控制字符拒、恰好上限放行）；3 个变异体（去掉校验、边界写 `>=`、去掉
   字符集检查）均先编译通过再变红、还原复绿。
+- **`Accept-Language` 解析有界**：`i18n.Negotiate` 在每条错误响应（含未认证
+  404/401）上解析客户端 `Accept-Language`，此前无界地把该头（可达
+  `MaxHeaderBytes` 默认 1MiB）`strings.Split` 成几十万片段再对几十万候选排序——
+  一个塞满逗号的 1MiB 头就能做几十万次分配 + O(n log n) 排序（每请求 CPU/内存
+  放大，资源滥用面）。
+  
+  现在 `preferredTags` 先把头截断到 `maxAcceptLanguageLen`（512 字节）再 split，
+  并最多考虑 `maxAcceptLanguageTags`（16）个候选；真实浏览器头只有三五个标签，
+  远超此限。测试 `TestPreferredTagsBounded`（超长逗号头候选封顶、头超长但中文在
+  开头仍选中、中文落在 512 字节外被丢弃退回默认、正常头不受影响）；2 个变异体
+  （去掉长度截断、去掉候选数上限）均先编译通过再变红、还原复绿。
+  
+  顺带补齐 9 条此前遗漏的 `Errf` 中文译文（`internal/i18n` 校验此前未纳入受影响
+  包测试集而暴露）。
 
 ## [0.1.0] - 2026-11-29
 

@@ -135,6 +135,19 @@ type weighted struct {
 	seq int
 }
 
+// maxAcceptLanguageLen 是解析 Accept-Language 时最多查看的字节数。
+// maxAcceptLanguageTags 是最多考虑的候选语言数量。
+//
+// 两者共同把解析量钉死：Accept-Language 是客户端头、可达 MaxHeaderBytes（默认
+// 1MiB），而 negotiateLocale 在每条错误响应上都会调用本函数。没有上限时，一个
+// 塞满逗号的 1MiB 头会被 strings.Split 成几十万个片段、再对几十万个候选做排序——
+// 一个 404/401 请求就能做几十万次分配 + O(n log n) 排序（资源滥用面）。真实浏览器
+// 的 Accept-Language 只有三五个标签，512 字节 / 16 个候选绰绰有余。
+const (
+	maxAcceptLanguageLen  = 512
+	maxAcceptLanguageTags = 16
+)
+
 // preferredTags 按 q 值从高到低返回 Accept-Language 里的语言标签。
 //
 //   - q=0 表示「明确不接受」，直接丢弃（RFC 7231 §5.3.1）。
@@ -142,8 +155,16 @@ type weighted struct {
 //     英语，那会让「浏览器发中文、服务端回英文」这类问题极难排查。
 //   - q 相同时保持头里的先后顺序（先出现的更优先），所以用稳定排序。
 func preferredTags(header string) []string {
+	// 先截断再 split：避免先把一个 1MiB 头 split 成几十万片段。
+	if len(header) > maxAcceptLanguageLen {
+		header = header[:maxAcceptLanguageLen]
+	}
 	var ws []weighted
 	for i, part := range strings.Split(header, ",") {
+		// 候选数量封顶：防止恶意长头堆出大量候选再做排序。
+		if len(ws) >= maxAcceptLanguageTags {
+			break
+		}
 		fields := strings.Split(part, ";")
 		tag := strings.TrimSpace(fields[0])
 		if tag == "" {

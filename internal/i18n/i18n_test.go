@@ -74,6 +74,42 @@ func TestNegotiate(t *testing.T) {
 	}
 }
 
+// TestPreferredTagsBounded 守护 Accept-Language 的解析上限：该头是客户端头、可
+// 达 MaxHeaderBytes（默认 1MiB），而 negotiateLocale 在每条错误响应上都会调用。
+// 没有上限时，一个塞满逗号的 1MiB 头会被 split 成几十万片段再排序——一个 404/401
+// 就能做几十万次分配 + O(n log n) 排序（资源滥用面）。
+func TestPreferredTagsBounded(t *testing.T) {
+	// 超长逗号头：结果候选数量被封顶。
+	huge := strings.Repeat("x,", 100000)
+	if n := len(preferredTags(huge)); n > maxAcceptLanguageTags {
+		t.Fatalf("preferredTags returned %d tags, want <= %d", n, maxAcceptLanguageTags)
+	}
+	// 头超长但第一个就是中文：仍能选到中文（截断只砍尾巴、不影响开头）。
+	if got := Negotiate("", "zh,"+huge); got != ZH {
+		t.Fatalf("Negotiate huge zh-first = %q, want zh", got)
+	}
+	// 支持的语言若落在解析窗口之外则被丢弃、退回默认——这是有意的资源上限，
+	// 不是功能回退（真实浏览器头只有三五个标签、远小于 512 字节）。
+	far := strings.Repeat("x,", 300) + "zh"
+	if got := Negotiate("", far); got != EN {
+		t.Fatalf("Negotiate far-supported = %q, want en (bounded parse)", got)
+	}
+	// 长度截断独立于候选数上限：15 个超长不支持标签把 zh 推到 512 字节之后，
+	// 截断后解析不到 zh。若只保留 16 候选上限、去掉长度截断，会读到第 16 个 zh
+	// 而返回中文——这条能单独抓住「去掉长度截断」的变异。
+	longTags := strings.Repeat("averylonglanguagetagthatisunsupported,", 15) + "zh"
+	if len(longTags) <= maxAcceptLanguageLen {
+		t.Fatalf("test setup: longTags len=%d must exceed %d", len(longTags), maxAcceptLanguageLen)
+	}
+	if got := Negotiate("", longTags); got != EN {
+		t.Fatalf("Negotiate beyond-len = %q, want en (length bound)", got)
+	}
+	// 正常头不受影响。
+	if got := Negotiate("", "fr-FR,fr;q=0.9,zh;q=0.5"); got != ZH {
+		t.Fatalf("Negotiate normal = %q, want zh", got)
+	}
+}
+
 func TestTranslate(t *testing.T) {
 	// 有翻译：代入参数、换成中文。
 	if got := Translate(ZH, "device %q not found", "plc-01"); got != `设备 "plc-01" 不存在` {
