@@ -873,6 +873,13 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 | GET | `/api/v1/config/export?redact=false` | 导出当前配置（默认脱敏） |
 | POST | `/api/v1/config/import?apply=true` | 导入配置（默认只校验与预览） |
 
+`GET /api/v1/config/versions` 返回版本列表，每项含 `id`、`createdAt`、`comment`、`size`（字节数）
+与 `current`——`current` 标出**当前生效**的那一版（只有一个为 `true`）。控制台配置页据此给当前版本
+打「当前」芯片、并只对非当前版本显示「回滚」按钮：标记写死成 `true` 会让回滚入口全部消失，写死成
+`false` 会让运营员把配置「回滚」到正在跑的那一版、白白触发一次热更新。这条标记由
+`contract/version_list_marks_the_current_one` 钉住（恰好一版为真 + 指向 apply 后生效的版本号，
+两处分别扰动）。
+
 `validate` 的语义刻意是「永远返回 200 + 问题清单」：
 
 ```json

@@ -12,7 +12,18 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**495 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/history_rejects_invalid_interval`）。
+当前测试基线：**496 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/version_list_marks_the_current_one`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是配置版本列表一处**端点有点名、内容零断言**的漂移：
+northbound-api.md §配置 :867 把 `GET /api/v1/config/versions` 列为「版本列表」，每项带一个 `current` 标记，控制台配置页
+据此给当前生效版本打「当前」芯片、并只对非当前版本显示「回滚」按钮（`ConfigPage.BuildVersionRow`）。但既有用例只打过
+`versions/nope` 的 404，从没看过真实列表。把 `current` 写死成 `true`，所有版本都显示「当前」、回滚入口全部消失（没人能
+回滚）；写死成 `false`，当前版本也显示「回滚」，运营员可能把配置「回滚」到正在跑的那一版、白白触发一次热更新。本轮新增
+`contract/version_list_marks_the_current_one`：启动后读当前版本、改一处 description apply 成新版本，再查列表；两条断言
+各自对应一处独立分支——① 恰好一版被标 current（写死 true → `<1>, got <2>`）；② 被标的那版就是刚 apply 生效的版本号
+（写死 false 或改成 `!= current` → `expected <"v24…">, got <"v03…">`）。分组 `contract/*` 87、总基线 496
+（带 `--opcua` 全量：496 passed；不带 `--opcua`：492 passed + 4 skipped）。
+
+上一轮（495 条、**新增 1 条** `contract/history_rejects_invalid_interval`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是历史查询 `interval` 参数一处**错误表说了、用例没真的断言**
 的漂移：northbound-api.md §历史查询 :731 把 `interval` 列为时间桶参数、错误表 :173 把坏参数归 400 `request.invalid_parameter`，
 但既有历史用例只发过合法 interval（或根本不传），两条独立分支此前零断言。① 非 duration 格式（`interval=abc`）：端点把
@@ -934,7 +945,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-05 | 点表 CSV 导入（地址表达式 + 命名规则） | 已实现 | `csv/address_expressions`、`csv/import_merges_and_reports_conflicts`、`csv/rejects_non_register_addressing`、`contract/points_csv_import_previews_and_applies`、`contract/points_csv_import_overlays_by_id_without_full_replace`；支持 `40001` / `holding:100` / 分列三种写法；**只表达寄存器寻址**——file/symbol/object 的专属列（fileId/recordId/path/objectType）与非 register 的 `kind` 值会被明确拒绝并提示改用 JSON 配置，不当成寄存器地址静默忽略。**同 id 覆盖、其余保留**（合并而非整表替换）此前只在 `csv/*` 与「预览+新增」用例里间接经过、`contract/*` 从不发同 id 行，覆盖分支零断言；`points_csv_import_overlays_by_id_without_full_replace` 用一条同 id 行钉住 `updated` 分类、覆盖生效、未提及点位保留三件事 |
 | FR-CFG-06 | 命名唯一性与非法字符校验 | 已实现 | 通道/设备/点位各自的重复 id 与命名规则都在 `ModelValidator` 里一次列全，且**每条都定位到出问题的字段路径**（`channels[BAD].id` 这类）。语法合法但语义不可用（空 site、指向不存在的通道、无点位）一次报出全部问题而不是只报第一条：`config/rejects_invalid_documents`。逐类非法形态覆盖 29 类，其中三类是重复 id —— 重复通道 id、重复设备 id、同一设备内重复点位 id：`config/rejects_twenty_invalid_shapes` |
 | FR-CFG-07 | 配置 Schema 校验（启动即校验） | 已实现 | `config/rejects_invalid_documents`、`contract/config_validate_reports_problems`；非法配置退出码 2。`uic check` 与启动共用同一份引用检查（`Scheduler.CheckReferences`）与同一组驱动注册表：协议没注册时同样退出码 2 并指出 `channels[x].protocol`，不会「check 通过、启动失败」：`sdk/check_command_rejects_unregistered_protocol`、`sdk/check_references_flags_unregistered_protocol` |
-| FR-CFG-08 | 配置版本化（内容哈希）+ 历史列表 | 已实现 | `config/id_is_content_addressed`、`config/recommit_of_identical_content_keeps_one_version`、`config/bootstrap_prefers_current_pointer` |
+| FR-CFG-08 | 配置版本化（内容哈希）+ 历史列表 | 已实现 | `config/id_is_content_addressed`、`config/recommit_of_identical_content_keeps_one_version`、`config/bootstrap_prefers_current_pointer`；REST 版本列表每项带 `current` 标记指出当前生效的那一版（控制台据此打「当前」芯片、只对非当前版本显示回滚），此前零断言，`contract/version_list_marks_the_current_one` 钉住「恰好一版为真 + 指向 apply 后生效的版本号」，两处分别扰动（写死 true → `<1>, got <2>`；写死 false / `!= current` → 标记落到旧版本） |
 | FR-CFG-09 | 配置差异对比 | 已实现 | `config/diff_finds_changed_added_removed`、`config/diff_text_is_human_readable`；字段级路径（点号连字段、数组用 `[i]`，如 `channels[0].name`、`devices[1]`；**不是** RFC 6901 JSON Pointer，`Diff` 直接产出这种可读路径）；凭据字段的前后值在 REST 响应里脱敏（`contract/config_is_redacted`） |
 | FR-CFG-10 | 一键回滚（回滚也产生新版本） | 已实现 | 需求要的是「历史只增不改，回滚不是把指针往回拨」；实现上 `Rollback` 走 `Commit`，而版本 id 是内容寻址的——回滚到某个旧内容时该版本文件已存在，**不会**多出一个重复版本文件，改动的是 `current` 指针。`config/rollback_adds_a_version` 断言的正是这个精确语义：`Rollback(firstId)` 返回 `firstId`、版本数仍为 2、被越过的那份仍在盘上、`current` 指回原版本。回滚作为**一次独立操作**留痕在审计里（`config.rollback`，带 `requested`/`durationMs`/`restartedDevices`）。这三个 detail 字段此前的空白由 `contract/rollback_audit_carries_requested_duration_restarted` 钉住：改一处设备名 apply 成 v2 后回滚到 v1，查 `GET /api/v1/audit?action=config.rollback` 断言 `detail.requested` 正是回滚到的版本 id、`detail.durationMs` 是非负整数、`detail.restartedDevices` 是数组（只含被重启的设备 id）。非空验证：把 `requested` 写死成常量 → FAIL `the audit names the version the rollback requested`；把 `restartedDevices` 从 detail 去掉 → FAIL（字段缺失）；把 `durationMs` 写成 `-1` → FAIL `the recorded duration is non-negative, got -1`。所以「产生新版本」在内容寻址模型下应读作「产生一次可追溯的新提交」，而不是磁盘上多一份同内容文件 |
 | FR-CFG-11 | 配置原子写（临时文件 + fsync + rename） | 已实现 | 原子写机制本身由 `config/atomic_write_never_leaves_a_half_written_state` 钉住：连写 20 份后目录里不残留 `.tmp`、指针切过去的那份版本文件是完整可解析 JSON、`current` 指向最新提交（`reload_after_restart` 只证「重启捡得到」，证不了「不残留临时文件 + 指针指向的文件完整」） |

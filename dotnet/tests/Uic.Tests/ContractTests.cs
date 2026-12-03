@@ -64,6 +64,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/unknown_point_returns_error_envelope", UnknownPointReturnsErrorEnvelope));
         tests.Add(new TestCase("contract/unknown_user_returns_error_envelope", UnknownUserReturnsErrorEnvelope));
         tests.Add(new TestCase("contract/unknown_config_version_returns_not_found", UnknownConfigVersionReturnsNotFound));
+        tests.Add(new TestCase("contract/version_list_marks_the_current_one", VersionListMarksTheCurrentOne));
         tests.Add(new TestCase("contract/unknown_template_returns_not_found", UnknownTemplateReturnsNotFound));
         tests.Add(new TestCase("contract/config_is_redacted", ConfigIsRedacted));
         tests.Add(new TestCase("contract/config_validate_reports_problems", ConfigValidateReportsProblems));
@@ -1605,6 +1606,52 @@ internal static class ContractTests
                     envelope.RootElement.GetProperty("error").GetProperty("code").GetString(),
                     "diff surfaces the same code");
             }
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §配置 :867 把 `GET /api/v1/config/versions` 列为「版本列表」。列表里每项带
+    /// 一个 <c>current</c> 标记，控制台配置页据此给当前生效版本打「当前」芯片、并**只对非当前版本**
+    /// 显示「回滚」按钮（`ConfigPage.BuildVersionRow`）。这个标记此前零断言：既有用例只打过
+    /// `versions/nope` 的 404，从没看过真实列表。
+    ///
+    /// 把 `current` 写死成 <c>true</c>，所有版本都显示「当前」、回滚按钮全消失（没人能回滚）；
+    /// 写死成 <c>false</c>，当前版本也显示「回滚」，运营员可能把配置「回滚」到正在跑的那一版、
+    /// 白白触发一次热更新。两条独立分支各自可证：① 恰好一版被标 current；② 被标的那版就是
+    /// 刚 apply 生效的版本号。
+    /// </summary>
+    private static Task VersionListMarksTheCurrentOne(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 启动时已有一版；读它当前的版本号。
+            using var before = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/config"), t.Ct));
+            var v1 = before.RootElement.GetProperty("version").GetString()!;
+
+            // 改一处描述生成新版本（不碰设备，避免触发重启）。
+            var edited = JsonNode.Parse(
+                before.RootElement.GetProperty("config").GetRawText())!.AsObject();
+            edited["description"] = "contract tests v2";
+
+            using var applied = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Post("/api/v1/config/apply", edited.ToJsonString()), t.Ct));
+            var v2 = applied.RootElement.GetProperty("version").GetString()!;
+
+            using var list = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/config/versions"), t.Ct));
+            var entries = list.RootElement.GetProperty("items").EnumerateArray().ToArray();
+
+            // 前提：确实有两版可对比；不成立说明 apply/列表本身坏了，直接判负而不是退化成弱断言。
+            if (v1 == v2 || entries.Length < 2)
+                t.Fail("the edit did not produce a second version: nothing to distinguish");
+
+            var current = entries.Where(e => e.GetProperty("current").GetBoolean()).ToArray();
+            t.Equal(1, current.Length, "exactly one version is marked as the current one");
+            t.Equal(v2, current[0].GetProperty("id").GetString(),
+                "the current marker points at the version that was actually applied");
         });
     }
 
