@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **幂等表容量治理的边界回归测试**（资源滥用）：`Runtime.idemPutAt` 对
+  `X-Idempotency-Key → 写结论` 表做容量治理——仅当「**新** key 且已达
+  `maxIdemEntries`(4096)」时才触发：先清过期（`idemTTL`），仍达上限再按 `at`
+  淘汰最旧到低水位 `idemLowWater`(3072)。硬上限与「淘汰最旧/保留最新」已由
+  `TestIdemMapBounded` 钉住，但两条更易被改坏的边界**没有测试**：①**同 key
+  覆盖不触发淘汰**——守卫若写成「达上限就淘汰」（漏掉 `!exists`），同一 key 的
+  高频重试会误删其它仍在有效期内的幂等记录，让重放保护失效；②**过期项先被
+  清掉**——若删掉 TTL 清理只剩按 `at` 淘汰，会白删新近记录、留下本可直接
+  清掉的过期项。新增 `TestIdemSameKeyDoesNotEvict` 与
+  `TestIdemPurgesExpiredBeforeEvicting`；2 个变异体（`!exists` 守卫去掉、删
+  TTL 清理循环）均先编译通过再变红、还原复绿。
 - **OPC UA 服务端入站消息上界的回归测试**（资源滥用/输入校验）：服务端在
   `make([]byte, Size-8)` 之前把 `Size` 上界收紧到 **8 MiB**（`server.go` 的
   `if int(h.Size) < 8 || h.Size > 8<<20`）。codec 的 `DecodeConnHeader` 只拦
