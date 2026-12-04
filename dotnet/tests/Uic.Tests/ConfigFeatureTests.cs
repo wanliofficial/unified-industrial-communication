@@ -31,6 +31,7 @@ internal static class ConfigFeatureTests
         tests.Add(new TestCase("config/migration_is_explicit_and_versioned", MigrationIsExplicitAndVersioned));
         tests.Add(new TestCase("config/migration_rejects_non_string_legacy_fields", MigrationRejectsNonStringLegacyFields));
         tests.Add(new TestCase("config/migrates_v0_legacy_shapes", MigratesLegacyShapes));
+        tests.Add(new TestCase("config/migrates_mqtt_broker_to_host_and_port", MigratesMqttBrokerToHostAndPort));
         tests.Add(new TestCase("config/migration_preserves_unknown_sections", MigrationPreservesUnknownSections));
         tests.Add(new TestCase("config/composite_durations_parse", CompositeDurationsParse));
         tests.Add(new TestCase("config/redacted_secrets_are_restored", RedactedSecretsAreRestored));
@@ -1084,7 +1085,42 @@ internal static class ConfigFeatureTests
     }
 
     /// <summary>
-    /// 迁移只删它认得的旧字段，**不碰**其它段落。configuration.md §旧配置迁移 :990 明写
+    /// configuration.md §旧配置迁移 的映射表有一行：`northbound.mqtt.broker`（`tcp://host:port`）
+    /// → `northbound.mqtt.host` + `port`。`ConfigMigrations.SplitBroker` 干三件事——去掉
+    /// `scheme://` 前缀、把 `:port` 拆成端口、再由迁移块删掉旧的 `broker` 键。
+    /// `config/migrates_v0_legacy_shapes` 覆盖了其余七条映射，唯独没带 mqtt.broker，这三处此前零断言。
+    ///
+    /// 拆错任何一处都静默：前缀没去掉 → host 变成 `tcp:`；端口没从 host 里分开 → host 带着
+    /// `:8883` 一起进连接串、或连接落到默认端口打错 broker；旧键没删 → 迁移后再序列化同时带
+    /// `broker` 与 `host`，下游解析歧义。端口取非默认的 8883：这样「端口值被写死成默认 1883」
+    /// 这类回归会单独被端口断言抓到（host 仍然正确），与「scheme/端口没剥离」被 host 断言
+    /// 抓到是两条独立的失败路径。三条断言各绑一处操作，分别扰动、各自独立 FAIL。
+    /// </summary>
+    private static Task MigratesMqttBrokerToHostAndPort(TestContext t)
+    {
+        const string legacy = """
+                              {
+                                "schemaVersion": 1,
+                                "northbound": {
+                                  "mqtt": { "broker": "tcp://mqtt.example.com:8883" }
+                                }
+                              }
+                              """;
+
+        var config = ConfigMigrations.Upgrade(legacy).Root;
+        var mqtt = config["northbound"]!.AsObject()["mqtt"]!.AsObject();
+
+        // ① scheme 与端口都要从 host 上剥掉，只剩裸主机名。
+        t.Equal("mqtt.example.com", mqtt["host"]!.GetValue<string>(),
+            "the scheme and port are stripped off the broker, leaving the bare host");
+        // ② 端口被拆出来且是非默认的 8883（写死成 1883 会在这里被抓到）。
+        t.Equal(8883, mqtt["port"]!.GetValue<int>(),
+            "the port is split out of the broker address, keeping the configured value");
+        // ③ 旧的 broker 键必须删掉，否则迁移后的配置同时带 broker 与 host。
+        t.Ok(mqtt["broker"] is null, "the legacy broker key is removed after migration");
+
+        return Task.CompletedTask;
+    }
     /// 「迁移不删字段以外的东西：`northbound.webhook` 这类当前版本还不支持的段落原样保留、
     /// 只是被忽略，等它们变成正式功能时再读，避免『升级即丢数据』」。这条此前零断言：
     /// 既有迁移用例只查被搬走的旧字段与被删掉的旧键，从不检查「不认识的段落还在不在」。
