@@ -22,6 +22,7 @@ internal static class ConfigStoreTests
         tests.Add(new TestCase("config/rejects_twenty_invalid_shapes", RejectsTwentyInvalidShapes));
         tests.Add(new TestCase("config/diff_finds_changed_added_removed", DiffFindsChanges));
         tests.Add(new TestCase("config/diff_text_is_human_readable", DiffTextIsReadable));
+        tests.Add(new TestCase("config/diff_reports_element_level_changes_inside_arrays", DiffReportsElementLevelChangesInsideArrays));
         tests.Add(new TestCase("config/reload_after_restart", ReloadAfterRestart));
         tests.Add(new TestCase("config/atomic_write_never_leaves_a_half_written_state",
             AtomicWriteNeverLeaves_a_half_written_state));
@@ -388,6 +389,63 @@ internal static class ConfigStoreTests
         // 贴进工单的文本要能一眼看出方向。
         t.Contains(text, "~ site:", "changed lines are prefixed with ~");
         t.Contains(text, "demo-site -> site-2", "both values are shown");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// FR-CFG-09 承诺 diff 是「字段级路径：点号连字段、数组用 <c>[i]</c>」，且 `DiffText`
+    /// 三种 kind 各有独立前缀（`+ ` 新增 / `- (was …)` 删除 / `~ …: … -> …` 修改）。
+    /// 但既有 `diff_finds_changed_added_removed` 只在**顶层**（site、整个 devices 数组、某渠道名字段）
+    /// 上验证，`diff_text_is_readable` 只看得到 `~` 一处——两处都没碰到过「数组**内部某个元素的某个
+    /// 字段**变了」这条最常见的审阅路径（改一台设备的一个点位地址、通道改个 host），也没验证过
+    /// `+`/`-` 两个前缀真的长那样。把 `Walk` 里数组「按索引逐项比较」这段改成集合语义（新增/删除整段
+    /// 重排、或干脆不递归进数组），配置审阅照样「能跑」，但 diff 会退化成「整个 devices 数组变了」，
+    /// 运维看不到具体是哪台设备的哪个字段。
+    /// 这里造三处元素级改动：① 改第二台设备（modbus-1）的 name（数组里某个元素的标量字段）；
+    /// ② 改第一台设备（virtual-1）里一个既有点位的 dataType（数组里嵌套数组的某个字段）；
+    /// ③ 给第一台设备新增一个整点位（数组末尾多出一个元素）。断言 diff 精确到元素内部字段路径、
+    /// 新增元素落在 `devices[0].points[4]`，且 DiffText 里这几行分别以 `+ ` 与 `~ ` 开头。
+    /// 三处前缀/路径各绑一条独立表达式，分别扰动。
+    /// </summary>
+    private static Task DiffReportsElementLevelChangesInsideArrays(TestContext t)
+    {
+        var before = DemoConfig.Build();
+        var after = Edit(before, n =>
+        {
+            var devices = n["devices"]!.AsArray();
+            devices[1]!["name"] = "改名二";                        // ① 元素级：改第二台设备名
+            devices[0]!["points"]![0]!["dataType"] = "int32";      // ② 嵌套数组：改既有点位的数据类型
+            devices[0]!["points"]!.AsArray().Add(                  // ③ 末尾新增一个整点位
+                JsonNode.Parse("""{"id":"p-new","address":{"area":"holding","offset":99},"dataType":"uint16"}"""));
+        });
+
+        var diff = ConfigStore.Diff(before, after);
+
+        // ① 设备元素的标量字段：路径精确到 devices[1].name，kind 是 changed。
+        var renamed = diff.SingleOrDefault(d => d.Path == "devices[1].name");
+        t.Ok(renamed is not null, "a device element field change is located at devices[1].name, not the whole array");
+        t.Equal("changed", renamed!.Kind, "a modified element field is a change");
+        t.Equal("本机 Modbus 从站", renamed.Before, "the before value is the old device name");
+        t.Equal("改名二", renamed.After, "the after value is the new device name");
+
+        // ② 嵌套数组里某个元素的字段：路径精确到 devices[0].points[0].dataType，kind 是 changed。
+        var typeChanged = diff.SingleOrDefault(d => d.Path == "devices[0].points[0].dataType");
+        t.Ok(typeChanged is not null, "a nested-array element field change is located at devices[0].points[0].dataType");
+        t.Equal("changed", typeChanged!.Kind, "the modified point field is a change");
+        t.Equal("float64", typeChanged.Before, "the before type is the original float64");
+        t.Equal("int32", typeChanged.After, "the after type is the new int32");
+
+        // ③ 数组末尾新增的整元素：路径落在 devices[0].points[4]，kind 是 added，After 含新点位的 id。
+        var added = diff.SingleOrDefault(d => d.Path == "devices[0].points[4]");
+        t.Ok(added is not null, "an added array element is located at devices[0].points[4]");
+        t.Equal("added", added!.Kind, "the new point is an addition");
+        t.Ok((added.After ?? string.Empty).Contains("p-new"), "the added entry's rendered value names the new point id");
+
+        // ④ DiffText 前缀：新增行以 `+ ` 开头、修改行以 `~ ` 开头。
+        var text = ConfigStore.DiffText(diff);
+        t.Contains(text, "+ devices[0].points[4] = ", "an addition is prefixed with '+ ' and shows the value");
+        t.Contains(text, "~ devices[1].name: 本机 Modbus 从站 -> 改名二", "a change is prefixed with '~ ' with both values");
 
         return Task.CompletedTask;
     }
