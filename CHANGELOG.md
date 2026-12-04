@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **Modbus TCP 从站 MBAP 分帧长度上界的回归测试**（资源滥用/输入校验）：从站的
+  TCP `serve()` 用 `if length < 2 || length > 254 { return }` 校验 MBAP 长度
+  字段，但**此前没有测试钉住**，去掉上界或把下界改松都不会被发现。上界防的是
+  「对端声称 length=65535 却不发正文」：服务端会在 `io.ReadFull(pdu)` 里一直
+  等到 idle 读超时（默认 5 分钟）才断开，白占一个 MaxClients 名额，单客户端用
+  少量连接即可耗尽连接槽（连接放大 DoS）；下界防的是 length=1 切出空 PDU 后
+  `respond()` 取 `pdu[0]` 越界 panic。新增
+  `TestServeRejectsOversizedMBAPLength`（length=300 且不发正文时，服务端须立即
+  关连接——断言读到 EOF 而非客户端读超时）与
+  `TestServeRejectsEmptyMBAPPDUWithoutPanic`（length=1 时干净拒绝，`BadFrames`
+  保持 0）；2 个变异体（`>254` 改 `>65535`、`<2` 改 `<1`）均先编译通过再变红、
+  还原复绿。
 - **BACnet MS/TP 分帧器长度上界的回归测试**（资源滥用/输入校验）：MS/TP 的
   长度字段是 2 字节，`frameScanner.next` 会据它 `more(need-len)` 预取正文；代码
   已在预取前检查 `length <= MSTPMaxData`(501)，但**没有测试钉住**。不检查时，
