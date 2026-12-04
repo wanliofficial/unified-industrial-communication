@@ -276,7 +276,11 @@ func (s *Store) Enqueue(sinkName, key string, data []byte, now time.Time) (uint6
 	k.nextSeq++
 	k.dirty++
 
-	if dropped := s.enforce(k, now); dropped {
+	dropped, err := s.enforce(k, now)
+	if err != nil {
+		return 0, err
+	}
+	if dropped {
 		if err := s.persistCursor(k); err != nil {
 			return 0, err
 		}
@@ -319,8 +323,19 @@ func (k *sink) flush() error {
 	return nil
 }
 
+// compactMinDeadBytes 是触发「死记录压缩」的最小死字节数。低于此值不做
+// 压缩，避免为了几百字节频繁重写整个 WAL。
+const compactMinDeadBytes = 1 << 20
+
 // enforce 执行三重上限；丢旧保新。返回是否发生了丢弃（需要持久化位点）。
-func (s *Store) enforce(k *sink, now time.Time) bool {
+//
+// 丢弃只推进 head，被丢记录仍留在 entries 索引与 WAL 文件里，直到某次压缩
+// 真正重写它们。normal 路径靠 Ack 触发压缩，但「下游长期不可达、从不 Ack」
+// 的 sink 永远等不到那一次：head 一路前移，entries 与 WAL 却随入队次数无界
+// 增长，MaxRecords/MaxBytes 只约束了「未确认的存活记录」，约束不住这份死
+// 空间（边缘网关可连续运行数月，单 sink 即能吃掉数十 MB 内存与数百 MB 磁盘）。
+// 因此在丢弃后检查死记录占比，超过下限就就地压缩。
+func (s *Store) enforce(k *sink, now time.Time) (bool, error) {
 	ttl := s.opt.TTL.Nanoseconds()
 	dropped := false
 	for k.head < len(k.entries) {
@@ -335,12 +350,32 @@ func (s *Store) enforce(k *sink, now time.Time) bool {
 			reason = "size"
 		}
 		if reason == "" {
-			return dropped
+			break
 		}
 		k.dropHead(reason)
 		dropped = true
 	}
-	return dropped
+	if dropped {
+		if err := s.maybeCompact(k); err != nil {
+			return true, err
+		}
+	}
+	return dropped, nil
+}
+
+// maybeCompact 在死记录（已丢弃但尚未重写的字节）占 WAL 多数且超过下限时
+// 重写 WAL，把 entries 索引与文件一起收紧到「存活记录」规模。
+//
+// 判据用字节而非条数：WAL 的大小由字节决定，死记录过半才压缩能把文件稳定
+// 控制在「约两倍存活集 + 一次入队」以内。Ack 路径仍走自己的条数阈值
+// （见 Ack），两者互不冲突。
+func (s *Store) maybeCompact(k *sink) error {
+	live := k.bytes
+	dead := k.fileSize - live
+	if dead < compactMinDeadBytes || dead < live {
+		return nil
+	}
+	return s.compact(k)
 }
 
 func (k *sink) dropHead(reason string) {
@@ -372,7 +407,11 @@ func (s *Store) Pending(sinkName string, limit int, now time.Time) ([]Record, er
 	if err := k.flush(); err != nil {
 		return nil, err
 	}
-	if s.enforce(k, now) {
+	dropped, err := s.enforce(k, now)
+	if err != nil {
+		return nil, err
+	}
+	if dropped {
 		if err := s.persistCursor(k); err != nil {
 			return nil, err
 		}

@@ -223,6 +223,50 @@ func TestCorruptMidBatchKeepsGoodRecords(t *testing.T) {
 	}
 }
 
+// TestNeverAckedSinkStaysBounded 钉住「下游长期不可达、从不 Ack」时队列仍然
+// 有界：enforce 丢弃旧记录只推进 head，被丢记录仍占 entries 索引与 WAL 字节；
+// 若不在死记录过半时压缩，entries 与文件会随入队次数无界增长，MaxRecords/
+// MaxBytes 只约束了存活记录、约束不住这份死空间（边缘网关连续数月宕一个
+// sink 即可吃掉数十 MB 内存与数百 MB 磁盘）。
+func TestNeverAckedSinkStaysBounded(t *testing.T) {
+	s, _ := openTemp(t, Options{MaxRecords: 100})
+	defer s.Close()
+	now := time.Now()
+	payload := bytes.Repeat([]byte("x"), 200)
+	const total = 30000
+	for i := 0; i < total; i++ {
+		if _, err := s.Enqueue("s1", "k", payload, now); err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+	}
+	k := s.sinks["s1"]
+	if got := int64(len(k.entries) - k.head); got != 100 {
+		t.Fatalf("live entries = %d, want 100", got)
+	}
+	// 死记录压缩阈值 1 MiB、存活集约 100*350B≈35KB：索引应远小于入队总数。
+	if len(k.entries) > 15000 {
+		t.Fatalf("entries index grew without ack: %d (enqueued %d)", len(k.entries), total)
+	}
+	// WAL 应稳定在「一个死记录下限 + 存活集」量级，而不是随入队线性增长。
+	if k.fileSize > 3<<20 {
+		t.Fatalf("wal grew without ack: %d bytes", k.fileSize)
+	}
+	// 压缩不能伤到存活记录：最近一条必须还在，且能完整读出。
+	recs, err := s.Pending("s1", 200, now)
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if len(recs) != 100 {
+		t.Fatalf("pending = %d, want 100", len(recs))
+	}
+	if recs[len(recs)-1].Seq != total {
+		t.Fatalf("newest record lost: last seq = %d, want %d", recs[len(recs)-1].Seq, total)
+	}
+	if !bytes.Equal(recs[len(recs)-1].Data, payload) {
+		t.Fatal("payload corrupted after compaction")
+	}
+}
+
 func recordSeqs(recs []Record) []uint64 {
 	out := make([]uint64, len(recs))
 	for i, r := range recs {

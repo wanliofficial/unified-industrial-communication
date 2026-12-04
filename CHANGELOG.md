@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **outbox「死记录」压缩已补（资源滥用）**：`internal/outbox` 对单个 sink 承诺
+  「条数 / 字节 / TTL」三重上限，但 `enforce` 丢旧记录时只推进 `head`，被丢记录
+  仍占着内存里的 `entries` 索引与 WAL 文件字节；真正的 `compact` 只由 `Ack`
+  路径触发。于是「下游长期不可达、从不 Ack」的 sink 永远等不到那次压缩——
+  `len(entries)` 与 `fileSize` 随入队次数线性增长，`MaxRecords`/`MaxBytes` 只
+  约束了「存活记录」，约束不住这份死空间。边缘网关可连续运行数月，单个 sink
+  即可吃掉数十 MB 内存 + 数百 MB 磁盘（多 sink 叠加更甚），而这正是断网队列
+  最该待得住的场景。现在 `enforce` 在丢弃后检查死字节占比：`dead = fileSize -
+  bytes`，当 `dead ≥ 1 MiB` 且 `dead ≥ live`（死记录过半）时就地 `compact`，
+  把索引与文件一起收紧到存活集规模；判据用字节而非条数，WAL 大小由字节决定，
+  死记录过半才压缩可把文件稳定控制在「约两倍存活集 + 一次入队」以内。
+  新增 `TestNeverAckedSinkStaysBounded`：`MaxRecords=100`、不 Ack、连入 3 万条
+  200B 载荷，断言存活记录仍为 100、`entries` 索引 < 15000（无修复时为 30000）、
+  WAL < 3 MiB（无修复时约 10 MB），且最新一条记录与载荷经压缩后完好可读；
+  2 个变异体（禁用压缩调用、把 `dead` 算成 `live - fileSize`）均先用 `go vet`
+  过编译再变红、还原复绿。顺带复核 `internal/audit.readSegment` 的 `size` 入参：
+  它完全未使用 `size`，唯一的 `size` 驱动分配在 `lastRecord` 且数学上封顶
+  `64 KiB`（`off = max(0, size-tail)`），`seg.size` 又来自 `os.FileInfo.Size()`
+  而非持久化索引——无缺口，不改。
 - **S7 驱动 TPKT 长度上界的回归测试**（资源滥用/输入校验）：S7（ISO-on-TCP）
   的 TPKT 长度字段由对端给出，`readFrame` 会按它 `ReadFull(n-4)` 读取正文。长度
   已收紧到 `[4, 8192]`（`if n < 4 || n > 8192`），但**没有测试钉住**：去掉任一侧
