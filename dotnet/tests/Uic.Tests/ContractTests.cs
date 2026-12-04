@@ -2225,7 +2225,7 @@ internal static class ContractTests
 
     /// <summary>
     /// northbound-api.md §配置 :871 把 `GET /api/v1/config/versions/{id}` 列为「某个版本的完整内容」。
-    /// 但既有用例只打过 <c>versions/nope</c> 的 404（`contract/config_version_unknown_is_not_found`），
+    /// 但既有用例只打过 <c>versions/nope</c> 的 404（`contract/unknown_config_version_returns_not_found`），
     /// 从没取过<b>真实存在</b>的版本——这条成功路径全测试套件零 HTTP 断言：把处理器里的
     /// <c>LoadVersion(id)</c> 换成「总是返回当前版本」，或让响应永远回某一版，都能 200 通过。
     /// 控制台配置页「查看/对比历史版本」正是靠它；一旦它静默返回当前配置，运维以为在看旧版、

@@ -66,7 +66,7 @@ got <"Renamed Target">`。分组 `contract/*` 103、总基线 513（带 `--opcua
  上一轮（511 条、**新增 1 条** `contract/version_content_loads_the_requested_historical_config`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 `GET /api/v1/config/versions/{id}` 一处**文档点名、
 成功路径零 HTTP 断言**的端点：northbound-api.md §配置 :871 把它列为「某个版本的完整内容」，但既有用例只打过
-`versions/nope` 的 404（`contract/config_version_unknown_is_not_found`），从没取过真实存在的版本。把处理器里的
+`versions/nope` 的 404（`contract/unknown_config_version_returns_not_found`），从没取过真实存在的版本。把处理器里的
 `LoadVersion(id)` 换成「总是返回当前版本」，或让响应永远回某一固定版，都能 200 通过；控制台配置页「查看/对比历史版本」
 正是靠它，一旦静默返回当前配置，运维以为在看旧版、实际看到的是正在跑的那版，回滚决策就建立在错误前提上。新增
 `contract/version_content_loads_the_requested_historical_config`：造两版（只改 `description`、不碰设备避免热更新），
