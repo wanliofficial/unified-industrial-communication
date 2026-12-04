@@ -512,6 +512,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **审计外发 panic 收敛测试的时序假红**：`TestAuditForwardLoopContainsPanic` 只轮询指标
+  `uic_audit_forward_panics_total`，而 recover 里是**先 Inc 指标、后写日志**。测试一旦在
+  「指标已 +1、日志尚未落」的中间态读到指标为 1，就立刻断言日志内容，于是间歇性报
+  `panic log missing evidence`（高负载、`-race`、`-count>1` 下稳定复现）。现改为同时轮询
+  「指标 == 1 且日志含 `audit_forward_loop_panic` 与 panic 文本」再断言——日志最后写，等到
+  它就一定等到指标。连续 100 次 `-race -count` 通过；回退到只等指标即复现假红。
 - **basePath 不匹配的 404 也带统一安全响应头**：配了反向代理前缀（`BasePath`）时，
   路径不在前缀下的请求会被判 404。此前这条分支在设置安全响应头**之前**直接写原始
   `ResponseWriter` 并 `return`，绕过了 `X-Content-Type-Options: nosniff`、

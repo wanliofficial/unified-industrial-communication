@@ -68,11 +68,20 @@ func TestAuditForwardLoopContainsPanic(t *testing.T) {
 	})
 
 	// 首次 flushForward -> Flush -> post 失败 -> notify -> Observe panic。
-	// panic 若不冒到进程，计数必然 +1；冒到进程则测试进程崩溃（红灯）。
+	// panic 若不冒到进程，计数与日志必然都产生；冒到进程则测试进程崩溃（红灯）。
+	//
+	// 注意同步点：recover 里先 Inc 指标、后写日志（日志在指标之后）。只等指标
+	// 会在高负载（-race、-count）下读到「指标已 +1、日志尚未落」的中间态而假红。
+	// 因此同时轮询两者，等到日志也出现再断言——日志最后写，等到它就一定等到指标。
 	deadline := time.Now().Add(5 * time.Second)
-	for m.Value("uic_audit_forward_panics_total", nil) == 0 {
+	for {
+		gotLog := containsAll(logs.String(), "audit_forward_loop_panic", "boom: audit forward observer")
+		if m.Value("uic_audit_forward_panics_total", nil) == 1 && gotLog {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("audit forward panic was not counted")
+			t.Fatalf("audit forward panic not fully observed: counter=%v logs=%q",
+				m.Value("uic_audit_forward_panics_total", nil), logs.String())
 		}
 		time.Sleep(time.Millisecond)
 	}
