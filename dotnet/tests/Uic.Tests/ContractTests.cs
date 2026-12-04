@@ -73,6 +73,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/unknown_user_returns_error_envelope", UnknownUserReturnsErrorEnvelope));
         tests.Add(new TestCase("contract/unknown_config_version_returns_not_found", UnknownConfigVersionReturnsNotFound));
         tests.Add(new TestCase("contract/version_list_marks_the_current_one", VersionListMarksTheCurrentOne));
+        tests.Add(new TestCase("contract/version_content_loads_the_requested_historical_config",
+            VersionContentLoadsTheRequestedHistoricalConfig));
         tests.Add(new TestCase("contract/config_diff_requires_from_and_defaults_to_current", ConfigDiffRequiresFromAndDefaultsToCurrent));
         tests.Add(new TestCase("contract/unknown_template_returns_not_found", UnknownTemplateReturnsNotFound));
         tests.Add(new TestCase("contract/config_is_redacted", ConfigIsRedacted));
@@ -2171,6 +2173,63 @@ internal static class ContractTests
             t.Equal(1, current.Length, "exactly one version is marked as the current one");
             t.Equal(v2, current[0].GetProperty("id").GetString(),
                 "the current marker points at the version that was actually applied");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §配置 :871 把 `GET /api/v1/config/versions/{id}` 列为「某个版本的完整内容」。
+    /// 但既有用例只打过 <c>versions/nope</c> 的 404（`contract/config_version_unknown_is_not_found`），
+    /// 从没取过<b>真实存在</b>的版本——这条成功路径全测试套件零 HTTP 断言：把处理器里的
+    /// <c>LoadVersion(id)</c> 换成「总是返回当前版本」，或让响应永远回某一版，都能 200 通过。
+    /// 控制台配置页「查看/对比历史版本」正是靠它；一旦它静默返回当前配置，运维以为在看旧版、
+    /// 实际看到的是正在跑的那版，回滚决策就建立在错误前提上。
+    ///
+    /// 造两版（只改 <c>description</c>、不碰设备避免热更新），分别按 id 取回：
+    /// ① 响应里的 <c>version</c> 回显请求的 id；② 取<b>旧</b>版拿到旧描述（证明不是「总返回当前」）；
+    /// ③ 取<b>新</b>版拿到新描述（证明不是「总返回某一固定版」，例如永远回最旧那版）。
+    /// 三处各绑一条独立表达式，分别扰动分别 FAIL：<c>version</c> 写死 <c>"wrong"</c> → ① 红；
+    /// <c>LoadVersion(id)</c> 改成 <c>CurrentConfig</c> → 只有 ② 红（新版本那半仍对）；
+    /// 改成 <c>Versions().Last()</c>（最旧）→ 只有 ③ 红（旧版本那半仍对）。
+    /// </summary>
+    private static Task VersionContentLoadsTheRequestedHistoricalConfig(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            using var before = await ReadJsonAsync(t,
+                await host.Client.SendAsync(Get("/api/v1/config"), t.Ct));
+            var v1 = before.RootElement.GetProperty("version").GetString()!;
+            var firstDescription = before.RootElement.GetProperty("config")
+                .GetProperty("description").GetString();
+
+            // 造第二个版本：只改描述，避免触发设备热更新。
+            var edited = JsonNode.Parse(
+                before.RootElement.GetProperty("config").GetRawText())!.AsObject();
+            edited["description"] = "contract tests v2 marker";
+
+            using var applied = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Post("/api/v1/config/apply", edited.ToJsonString()), t.Ct));
+            var v2 = applied.RootElement.GetProperty("version").GetString()!;
+
+            if (v1 == v2)
+                t.Fail("the edit did not produce a second version: nothing to distinguish");
+
+            // 取历史版本 v1：内容必须是 v1 自己的描述，而不是当前 v2 的描述。
+            using var old = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get($"/api/v1/config/versions/{v1}"), t.Ct));
+            t.Equal(v1, old.RootElement.GetProperty("version").GetString(),
+                "the response echoes the requested version id");
+            t.Equal(firstDescription, old.RootElement.GetProperty("config")
+                    .GetProperty("description").GetString(),
+                "the endpoint returns that historical version's own content, not the current config");
+
+            // 取当前版本 v2：内容必须是 v2 自己的描述。两版分别取，证明是按 id 选而非永远回某一版。
+            using var newer = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get($"/api/v1/config/versions/{v2}"), t.Ct));
+            t.Equal("contract tests v2 marker", newer.RootElement.GetProperty("config")
+                    .GetProperty("description").GetString(),
+                "the endpoint also returns the newer version's own content, not a fixed older one");
         });
     }
 

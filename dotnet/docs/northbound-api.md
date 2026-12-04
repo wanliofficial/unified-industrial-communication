@@ -890,6 +890,12 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 `contract/version_list_marks_the_current_one` 钉住（恰好一版为真 + 指向 apply 后生效的版本号，
 两处分别扰动）。
 
+`GET /api/v1/config/versions/{id}` 返回该版本的**完整内容**（`{ version, config }`，`config` 与
+其它配置端点一样脱敏）。它必须按 id 取回那个历史版本，而不是顺手返回当前生效配置——控制台
+「查看/对比历史版本」靠它，静默返回当前配置会让运维以为在看旧版、实际看到正在跑的那版。
+这条成功路径由 `contract/version_content_loads_the_requested_historical_config` 钉住：造两版后
+分别按 id 取回，旧版得旧内容、新版得新内容、`version` 回显请求 id，三处分别扰动。
+
 `validate` 的语义刻意是「永远返回 200 + 问题清单」：
 
 ```json
