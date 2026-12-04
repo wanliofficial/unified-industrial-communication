@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **BACnet MS/TP 分帧器长度上界的回归测试**（资源滥用/输入校验）：MS/TP 的
+  长度字段是 2 字节，`frameScanner.next` 会据它 `more(need-len)` 预取正文；代码
+  已在预取前检查 `length <= MSTPMaxData`(501)，但**没有测试钉住**。不检查时，
+  一条声称 502/65535 的畸形头即可让每条连接按声称长度多读至多 64 KiB（RS-485
+  上还会一直等到超时）。新增 `TestFrameScannerRejectsOversizeLengthBeforeReading`
+  （502/65535 均在读正文前拒绝，且断言单次 `ReadFull` 索要 ≤ 8 字节头）与
+  `TestFrameScannerAcceptsMaxDataLength`（恰好 501 的合法帧完整读出，钉住
+  `<=` 而非 `<`）；2 个变异体（去长度上界、`<=` 改 `<`）均先编译通过再变红、
+  还原复绿。
 - **outbox「死记录」压缩已补（资源滥用）**：`internal/outbox` 对单个 sink 承诺
   「条数 / 字节 / TTL」三重上限，但 `enforce` 丢旧记录时只推进 `head`，被丢记录
   仍占着内存里的 `entries` 索引与 WAL 文件字节；真正的 `compact` 只由 `Ack`
