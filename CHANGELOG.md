@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **审计 Detail 键截断的回归测试**（资源滥用）：`boundRecord` 对审计记录的 Detail 条目既截值
+  （512 字节）也截**键**（128 字节），且都按 rune 边界。但此前只测了值与条目数，**没测键**——
+  而 Detail 的键来自命令 `params` 的 `"param."+k`，k 完全由请求体决定（等保「审计记录保护」的
+  可用性面）。新增断言：构造「第 128 字节正好劈开一个 3 字节汉字」的超长键，落盘后键长度必须
+  有界且是合法 UTF-8。两个变异体（去掉 `truncateField(k, …)` 的键截断、用裸切片 `k[:max]`
+  劈开 rune）均先编译通过再变红、还原复绿。命令 `detail` map 虽是逐键构造，但条目数受 4MB 请求
+  体上界约束、持久化记录又由 `boundRecord` 截到 64 条，属有界放大，无新的无界缺口。
 - **SNMP 单报文 varbind 数量上限的回归测试**（资源滥用）：`MaxVarbinds`（2048）是防御而非协议
   限制——同一条 UDP 报文（≤64KB）里每个 varbind 只需十几字节，2048 个仅占约 28KB，畸形长度
   字段可以声明「几万个 varbind」，让解析器把整轮采集的时间/内存耗在一条恶意应答上。`parsePDU`

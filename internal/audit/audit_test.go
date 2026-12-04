@@ -796,7 +796,16 @@ func TestAppendBoundsRecordFields(t *testing.T) {
 	target := strings.Repeat("t", 1023) + "中" + strings.Repeat("t", 100)
 	detail := map[string]string{}
 	for i := 0; i < 100; i++ {
-		detail["k"+itoa3(i)] = strings.Repeat("v", 1000)
+		key := "k" + itoa3(i)
+		if i == 0 {
+			// Detail 的键同样来自客户端（命令 params 的 "param."+k，k 完全由
+			// 请求体决定），也必须按 rune 边界截到上界。构造「第 128 字节正好
+			// 劈开一个 3 字节汉字」的键：前缀 1+126=127 字节后接汉字，尾部再
+			// 补足到上界之上，这样不截断时长度一定越界、截断后必须仍是合法
+			// UTF-8。键以 "0" 开头，排序后在保留窗口内。
+			key = "0" + strings.Repeat("k", 126) + "中" + strings.Repeat("t", 20)
+		}
+		detail[key] = strings.Repeat("v", 1000)
 	}
 	rec := Record{
 		User:      strings.Repeat("u", 5000),
@@ -858,6 +867,12 @@ func TestAppendBoundsRecordFields(t *testing.T) {
 	for k, v := range got.Detail {
 		if k == detailTruncatedKey {
 			continue
+		}
+		if len(k) > maxAuditDetailKeyLen+mark {
+			t.Fatalf("detail key not bounded: %d bytes (max %d)", len(k), maxAuditDetailKeyLen)
+		}
+		if !utf8.ValidString(k) {
+			t.Fatalf("detail key is not valid UTF-8: %q", k)
 		}
 		if len(v) > maxAuditDetailValLen+mark {
 			t.Fatalf("detail[%q] value not bounded: %d bytes", k, len(v))
