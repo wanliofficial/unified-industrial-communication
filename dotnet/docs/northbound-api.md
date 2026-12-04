@@ -111,7 +111,8 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 该用户的所有旧会话立即作废。`PUT` 停用账号或改角色同样会撤销其会话——权限变更不能
 等 12 小时自然过期。这两条在重置路径上由 `contract/reset_password_without_password_generates_and_revokes`
 钉住：不带新口令重置会生成一次性口令（响应里 `temporaryPassword` 非空）、账号标记必须改密、
-重置前的旧会话随即 401。
+重置前的旧会话随即 401。改角色那一半由 `contract/role_change_revokes_existing_sessions` 钉住：
+只改角色（保持启用）后该用户旧 token 立即 401。
 
 内置角色（`admin` / `operator` / `viewer` / `auditor`）：
 

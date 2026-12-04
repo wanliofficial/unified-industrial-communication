@@ -113,6 +113,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/account_changes_are_audited", AccountChangesAreAudited));
         tests.Add(new TestCase("contract/reset_password_without_password_generates_and_revokes",
             ResetPasswordWithoutPasswordGeneratesAndRevokes));
+        tests.Add(new TestCase("contract/role_change_revokes_existing_sessions",
+            RoleChangeRevokesExistingSessions));
         tests.Add(new TestCase("contract/auth_change_password_rejects_wrong_current",
             AuthChangePasswordRejectsWrongCurrent));
         tests.Add(new TestCase("contract/auth_change_password_rejects_api_token",
@@ -5000,6 +5002,46 @@ internal static class ContractTests
             var (_, user) = await LoginAsync(t, host, target, temporary!);
             t.Equal(true, user.GetProperty("mustChangePassword").GetBoolean(),
                 "the temporary password logs in and still demands a change");
+        });
+    }
+
+    /// <summary>
+    /// 改角色同样要立刻踢掉旧会话。northbound-api.md :110-112 明写「`PUT` 停用账号或改角色
+    /// 同样会撤销其会话——权限变更不能等 12 小时自然过期」。停用那半边由 <c>auth/disabled_user_loses_sessions</c>
+    /// 在服务层钉住（<c>Resolve</c> 见到 <c>!Enabled</c> 就吊销），但「改角色」是**独立**的一条分支：
+    /// <c>Resolve</c> 每次请求都按 <c>user.Role</c> 重算权限，所以改角色**不**靠 <c>Resolve</c>
+    /// 吊销——只有 <c>PUT</c> 里那句 <c>user.Role != before.Role</c> 才会删掉旧 token。删掉它，
+    /// 被改角色（尤其是降级）的账号旧会话仍是一条有效登录，能继续用 12 小时；配合前端缓存，
+    /// 现场表现为「权限已经改了、那个人还能点」。
+    ///
+    /// 断言两处独立分支：① 改角色前旧会话 <c>/auth/me</c> 是 200（前置，证明确有会话）；
+    /// ② 把角色从 operator 改成 auditor 后，同一 token 变 401（<c>RevokeUser</c> 被调用）。
+    /// 若把条件里的 <c>|| user.Role != before.Role</c> 删掉，② 变成 200、断言 FAIL。
+    /// </summary>
+    private static Task RoleChangeRevokesExistingSessions(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            var adminToken = await SignInAsAsync(t, host, "roleadmin", "admin", "roleadmin-pw-1");
+
+            const string target = "roleuser";
+            var targetToken = await SignInAsAsync(t, host, target, "operator", "roleuser-pw-1");
+
+            // 前置：旧会话现在确实有效，否则「改角色后 401」证明不了任何事。
+            var before = await host.Client.SendAsync(GetWith("/api/v1/auth/me", targetToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, before.StatusCode,
+                "the target session works before the role change");
+
+            // 只改角色（保持启用），必须触发会话吊销。
+            var changed = await host.Client.SendAsync(PutWith($"/api/v1/users/{target}",
+                """{"role":"auditor"}""", adminToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, changed.StatusCode, "an admin changes the role");
+
+            var after = await host.Client.SendAsync(GetWith("/api/v1/auth/me", targetToken), t.Ct);
+            t.Equal(HttpStatusCode.Unauthorized, after.StatusCode,
+                "changing a role revokes the user's existing sessions");
         });
     }
 
