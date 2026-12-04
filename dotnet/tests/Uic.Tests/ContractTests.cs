@@ -162,6 +162,8 @@ internal static class ContractTests
             OutboxDropReportsNotImplementedInsteadOfSilentSuccess));
         tests.Add(new TestCase("contract/diagnostics_network_reports_channel",
             DiagnosticsNetworkReportsChannel));
+        tests.Add(new TestCase("contract/diagnostics_network_checks_serial_port_existence",
+            DiagnosticsNetworkChecksSerialPortExistence));
         tests.Add(new TestCase("contract/logs_endpoint_filters_by_level_and_device",
             LogsEndpointFiltersByLevelAndDevice));
     }
@@ -6182,6 +6184,106 @@ internal static class ContractTests
                 "the channel protocol is reported");
             t.Equal("none", root.GetProperty("transport").GetString(),
                 "the channel transport is reported");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §诊断 :1018 把 <c>GET /api/v1/diagnostics/network</c> 定义为「通道连通性检查」。
+    /// 上一轮的 <c>contract/diagnostics_network_reports_channel</c> 只覆盖了设备/通道解析那半截，
+    /// 而且**主动绕开**了 serial 分支——注释里说 serial 的文件探测「依赖网络、不稳定」。这个判断
+    /// 对 tcp 的 DNS/连接成立，对 serial 不成立：串口的连通性判据就是「这个端口路径在不在」
+    /// （<c>exists = !string.IsNullOrEmpty(port) &amp;&amp; File.Exists(port)</c>），用真实文件即可完全
+    /// 确定地钉住。也就是说，端点唯一能在本机稳定验证的「连通性检查」此前零断言：把
+    /// <c>File.Exists</c> 删掉或改成常量，端点会把不存在的串口报成「在」，运维照着去接一台
+    /// 根本不存在的设备，而响应仍是 200。
+    ///
+    /// 配两条 serial 通道：一条指向真实创建的临时文件（在），一条指向从不创建的路径（不在）。
+    /// 三条断言各绑一处可独立扰动的表达式：
+    /// 1）<c>port</c> 字段回显配置里的端口路径（绑 <c>result["port"] = port</c>）；
+    /// 2）真实文件那条 <c>exists = true</c>（绑存在侧）；
+    /// 3）不存在的路径 <c>exists = false</c>（绑 <c>File.Exists</c> 的否定侧）。
+    /// 分别扰动：把 port 置空 → ① 红；把 exists 恒设 true → ③ 红；恒设 false → ② 红。
+    /// </summary>
+    private static Task DiagnosticsNetworkChecksSerialPortExistence(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 端口路径放数据目录下的子目录，避免与配置/审计文件混在一起。
+            var probeDir = Path.Combine(t.TempDir, "serial-probe");
+            Directory.CreateDirectory(probeDir);
+            var presentPath = Path.Combine(probeDir, "present.tty");
+            File.WriteAllText(presentPath, "");
+            var missingPath = Path.Combine(probeDir, "missing.tty");
+
+            var config = new ConfigDocument
+            {
+                SchemaVersion = 1,
+                Site = "contract-site",
+                Description = "serial connectivity probe",
+                Channels = new List<Channel>
+                {
+                    new()
+                    {
+                        Id = "serial-present", Name = "在的串口", Protocol = "modbus-rtu", Transport = "serial",
+                        Serial = new SerialOptions { Port = presentPath },
+                    },
+                    new()
+                    {
+                        Id = "serial-missing", Name = "不在的串口", Protocol = "modbus-rtu", Transport = "serial",
+                        Serial = new SerialOptions { Port = missingPath },
+                    },
+                },
+                Devices = new List<Device>
+                {
+                    new()
+                    {
+                        Id = "present", Name = "在", ChannelId = "serial-present",
+                        Interval = TimeSpan.FromSeconds(30),
+                        Points = new List<Point>
+                        {
+                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                        },
+                    },
+                    new()
+                    {
+                        Id = "missing", Name = "不在", ChannelId = "serial-missing",
+                        Interval = TimeSpan.FromSeconds(30),
+                        Points = new List<Point>
+                        {
+                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                        },
+                    },
+                },
+                Northbound = new NorthboundOptions
+                {
+                    Rest = new RestOptions
+                    {
+                        Enabled = true,
+                        Listen = "127.0.0.1:18080",
+                        Token = TokenRef,
+                    },
+                },
+                Storage = new StorageOptions
+                {
+                    DataDir = "./data",
+                    OutboxFlushInterval = TimeSpan.FromMilliseconds(50),
+                },
+            };
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            using var present = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/diagnostics/network?device=present"), t.Ct));
+            var p = present.RootElement;
+            t.Equal(presentPath, p.GetProperty("port").GetString(),
+                "the configured serial port path is echoed so the operator knows what was checked");
+            t.Equal(true, p.GetProperty("exists").GetBoolean(),
+                "an existing port path is reported as present");
+
+            using var missing = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/diagnostics/network?device=missing"), t.Ct));
+            t.Equal(false, missing.RootElement.GetProperty("exists").GetBoolean(),
+                "an absent port path is reported as missing (File.Exists is actually consulted)");
         });
     }
 

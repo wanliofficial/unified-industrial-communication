@@ -1032,6 +1032,14 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 `limit` 截断（忽略后 `<1>, got <2>`），六处分别扰动、恢复后 PASS。过滤失效会返回一堆别的设备
 或更低级别的噪声，把一条本该一眼定位的报错埋进几百行里。
 
+`/api/v1/diagnostics/network?device=<id>` 对指定设备检查其**通道**的连通性，按传输分两支：
+`tcp` 走 DNS 解析 + 一次 TCP 连接（响应里是 `dnsOk` / `tcpOk`，失败时附带 `dnsError` /
+`tcpError`）；`serial` 则检查配置里的端口路径是否存在（响应里是 `port` 路径 + `exists`
+布尔）。serial 这一支是**纯文件系统判断**（`exists = !string.IsNullOrEmpty(port) && File.Exists(port)`），
+不依赖网络、可在本机稳定断言，由 `contract/diagnostics_network_checks_serial_port_existence`
+钉住——真实临时文件报 `exists=true`、从未创建的路径报 `exists=false`，把 `File.Exists` 删掉
+或改成常量都会 FAIL。tcp 支依赖真实网络，未做自动断言，只在用例注释里说明为什么绕开。
+
 ## SSE
 
 `GET /api/v1/stream?points=meter-1/voltage,meter-2/*&quality=good&heartbeat=15`

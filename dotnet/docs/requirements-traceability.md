@@ -12,8 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**507 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/audit_query_filters_by_actor`）。
-全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是审计查询 `actor` 一处**文档点名、零有效断言**的过滤维度：
+当前测试基线：**508 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/diagnostics_network_checks_serial_port_existence`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是诊断端点 `/api/v1/diagnostics/network` 的 **serial 连通性检查**
+一处**文档点名、此前被主动绕开**的分支：northbound-api.md §诊断 :1018 把该端点定义为「通道连通性检查」，但上一轮加入的
+`contract/diagnostics_network_reports_channel` 只覆盖设备/通道解析，且注释里主动避开 serial 分支——理由写成「serial 的文件探测
+依赖网络、不稳定」。这个判断对 tcp 的 DNS/连接成立，对 serial 不成立：串口的连通性判据就是「这个端口路径在不在」
+（`exists = !string.IsNullOrEmpty(port) && File.Exists(port)`），用真实临时文件即可完全确定地钉住。也就是说端点唯一能在本机稳定
+验证的「连通性检查」此前零断言：把 `File.Exists` 删掉或改成常量，端点会把不存在的串口报成「在」，运维照着去接一台根本不存在的
+设备，而响应仍是 200。新增 `contract/diagnostics_network_checks_serial_port_existence`：配两条 serial 通道，一条指向真实创建的
+临时文件（在）、一条指向从不创建的路径（不在）。三条断言各绑一处可独立扰动的表达式，分别扰动分别 FAIL：① `port` 字段回显配置
+路径（把 `result["port"]` 置 null → `expected <…/present.tty>, got <null>`）；② 真实文件那条 `exists=true`（把 exists 恒设
+false → `expected <True>, got <False>`）；③ 不存在路径 `exists=false`（把 exists 恒设 true → `expected <False>, got <True>`）。
+分组 `contract/*` 98、总基线 508（带 `--opcua` 全量：508 passed；不带 `--opcua`：504 passed + 4 skipped）。
+
+上一轮（507 条、**新增 1 条** `contract/audit_query_filters_by_actor`）。
 northbound-api.md §审计 :791 明写查询参数 `actor`（账号 id、`api-token`（静态令牌）或 `anonymous`（认证失败））只返回该
 执行者的记录，`AuditLog.Matches` 用一行 `OrdinalIgnoreCase` 比较落实它（:285）。但这个维度**全测试套件从未真正绑定**：
 唯一发过 `actor=` 的 `contract/forbidden_audit_dedupes_by_actor_and_path` 只播种 `viewer4` 一个账号，删掉这行过滤它照样
@@ -25,6 +37,17 @@ operator 账号（`SignInAsAsync` 建号并登录，operator 角色含 `point.wr
 `got 2: operator-audit, api-token`。分组 `contract/*` 97、总基线 507（带 `--opcua` 全量：507 passed；不带 `--opcua`：503 passed + 4 skipped）。
 
 上一轮（506 条、**新增 1 条** `contract/audit_query_filters_by_time_window`）。
+northbound-api.md §审计 :789 明写查询参数 `from` / `to`（默认 `to-24h` / 现在，ISO-8601，带偏移自动转 UTC）划定时间窗，
+`AuditLog.Matches` 里用一行闭区间比较 `entry.At < query.From || entry.At > query.To`（:283）落实它，但全测试套件从不传
+`from`/`to`——把这一行删掉，端点会无视时间窗、把归档里的记录全倒出来，「查过去一小时谁改的」这种最常见用法静默失效、
+响应仍是 200。新增 `contract/audit_query_filters_by_time_window`：先写一条真实 `point.write` 留痕（`At`≈现在），再用三个
+窗口钉住两端——覆盖现在的窗口应返回这一条（防止把有效区间也筛掉）；落在写入之后的过去窗口（`to` 早于写入）应为空
+（钉 `At>To` 上界）；落在写入之前的未来窗口（`from` 晚于写入）应为空（钉 `At<From` 下界）。三条断言各对应一处可独立扰动的
+表达式，分别扰动分别 FAIL：让上界永假 → 只坏「过去窗口」`got 1`；让下界永假 → 只坏「未来窗口」`got 1`；让整行恒返回 false
+（过度过滤）→ 只坏「覆盖窗口」`got 0`。时间窗都在同一天内，`MayContain` 的按日跳读不会掩盖结果。分组 `contract/*`
+96、总基线 506（带 `--opcua` 全量：506 passed；不带 `--opcua`：502 passed + 4 skipped）。
+
+上一轮（505 条、**新增 1 条** `contract/audit_query_filters_by_result_and_target`）。
 northbound-api.md §审计 :785-795 的查询参数表列了 `result`（`ok` / `failed` / `denied`）与 `target`（`device/point`、
 版本、被拒路径等），`AuditLog.Matches` 里各是一行独立的 `OrdinalIgnoreCase` 比较（:287 / :289）。但既有审计用例只
 用过 `action`（偶尔一个 `actor`），`result` 与 `target` 全测试套件零 HTTP 断言——把这两行删掉，端点会静默返回全部记录，
