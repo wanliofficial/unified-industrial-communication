@@ -70,13 +70,15 @@ func TestNoGoroutinesInHTTPAPI(t *testing.T) {
 // 触发条件要求 MaxBytesReader 存在；本测试把使用点锁在已知的同步读形态，
 // 新增/移动使用点会失败，强制 review 是否仍满足「读 body 与写头不并发」。
 //
-// 当前三处（均同步读完 body 后才返回）：
-//   - Server.body        : MaxBytesReader → json.Decoder.Decode（同步）
-//   - Server.readConfig  : MaxBytesReader → io.ReadAll（同步）
-//   - staged policy 处理 : MaxBytesReader → json.Decoder.Decode（同步）
+// 当前五处（均同步读完 body 后才返回）：
+//   - Server.body           : MaxBytesReader → json.Decoder.Decode（同步）
+//   - Server.readConfig     : MaxBytesReader → io.ReadAll（同步）
+//   - staged policy 处理    : MaxBytesReader → json.Decoder.Decode（同步）
+//   - Server.authRevoke     : MaxBytesReader → json.Decoder.Decode（同步）
+//   - Server.authRevokeAll  : MaxBytesReader → json.Decoder.Decode（同步）
 //
-// ADR-0004 §2.2 写下时为 2 处，后新增 staged policy 一处；此测试把数量
-// 与位置锁定，避免再静默漂移。
+// ADR-0004 §2.2 写下时为 2 处，后新增 staged policy 一处与 auth revoke 两处；
+// 此测试把数量与位置锁定，避免再静默漂移。
 func TestMaxBytesReaderSites(t *testing.T) {
 	files, fset := nonTestSources(t)
 	type site struct {
