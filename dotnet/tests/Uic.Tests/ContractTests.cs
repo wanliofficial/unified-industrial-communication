@@ -58,6 +58,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
+        tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -1038,6 +1039,91 @@ internal static class ContractTests
             // ③ 死区模式原样来自配置（percent 的线上形态是小写），否则两边过滤规则不一致。
             t.Equal("percent", point.GetProperty("deadbandMode").GetString(),
                 "deadbandMode reflects the configured mode");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §健康 :233 的 `/api/v1/health` 示例把设备按运行态拆成
+    /// <c>devices.collecting</c> / <c>degraded</c> / <c>faulted</c> 三个数，这是监控告警
+    /// 「有几台在采、几台降级、几台整个挂了」的唯一来源。但既有健康用例只断言了外层的
+    /// <c>status</c>、<c>resources</c>、<c>outbox</c> 与 <c>problems</c>，<c>devices</c>
+    /// 三个桶全测试套件**零断言**（Prometheus 的 <c>uic_devices_collecting</c> 只覆盖
+    /// 「全是采集中」这一种情形）。把 <see cref="HealthView"/> 构造里三个 Count 的谓词写错
+    /// ——例如把 degraded 也数进 collecting、或把 faulted 恒置 0——现有用例都照常通过；
+    /// 现场则表现为「三台设备全挂了，看板说零故障」。
+    ///
+    /// 用三台虚拟设备造出三种确定共存的运行态（见 <c>DeviceActor.Fail</c>）：
+    /// 正常设备 → collecting；<c>fault=bad</c> + <c>failureThreshold=1000</c> 让每次读都
+    /// 全坏、失败计数远未到阈值 → 一直 degraded；<c>fault=bad</c> + <c>failureThreshold=1</c>
+    /// → 首次失败即 faulted。先轮询设备列表确认三台各自进入目标运行态，再抓 /health。
+    ///
+    /// 四条断言分别对应 <c>Scheduler.Health</c> 里四处独立的汇总表达式（total/collecting/
+    /// degraded/faulted），逐条扰动分别 FAIL。
+    /// </summary>
+    private static Task HealthStateBucketsSplitByRuntimeState(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var template = WithMode("const").Devices[0];
+            var config = WithMode("const");
+            config.Devices.Clear();
+
+            Device Make(string id, Dictionary<string, string> labels, int failureThreshold) => new()
+            {
+                Id = id,
+                Name = id,
+                ChannelId = template.ChannelId,
+                Interval = template.Interval,
+                FailureThreshold = failureThreshold,
+                Labels = labels,
+                Points = template.Points,
+            };
+
+            config.Devices.Add(Make("good",
+                new(StringComparer.Ordinal) { ["mode"] = "const", ["amplitude"] = "10", ["baseline"] = "42" }, 3));
+            // 全坏但阈值极高：第一轮失败后进入 degraded，且测验期间到不了 1000 次失败。
+            config.Devices.Add(Make("degraded",
+                new(StringComparer.Ordinal) { ["fault"] = "bad" }, 1000));
+            // 全坏且阈值 1：首次失败直接 faulted。
+            config.Devices.Add(Make("faulted",
+                new(StringComparer.Ordinal) { ["fault"] = "bad" }, 1));
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // 等三台各自进入目标运行态——这是「健康聚合有东西可数」的真实前置条件。
+            // 只等到 collecting/degraded/faulted 三种态同时出现，不断言健康计数本身。
+            async Task<bool> Settled()
+            {
+                using var devices = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/devices"), t.Ct));
+                var states = devices.RootElement.GetProperty("items").EnumerateArray()
+                    .ToDictionary(d => d.GetProperty("id").GetString()!,
+                        d => d.GetProperty("runtimeState").GetString());
+                return states.GetValueOrDefault("good") == "collecting"
+                    && states.GetValueOrDefault("degraded") == "degraded"
+                    && states.GetValueOrDefault("faulted") == "faulted";
+            }
+
+            var deadline = Stopwatch.StartNew();
+            while (!await Settled() && deadline.Elapsed < TimeSpan.FromSeconds(15))
+                await Task.Delay(100, t.Ct);
+
+            using var health = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/health"), t.Ct));
+            var devices = health.RootElement.GetProperty("devices");
+
+            // ① 三台设备都进汇总（把 total 写死 / 漏数一台都会错）。
+            t.Equal(3, devices.GetProperty("total").GetInt32(),
+                "all configured devices are counted");
+            // ② 只有正常设备在采。
+            t.Equal(1, devices.GetProperty("collecting").GetInt32(),
+                "only the healthy device is collecting");
+            // ③ 全坏但未熔断的那台算降级，而不是被并进 collecting 或 faulted。
+            t.Equal(1, devices.GetProperty("degraded").GetInt32(),
+                "the failing-but-not-tripped device is degraded");
+            // ④ 越过熔断阈值的那台算故障。
+            t.Equal(1, devices.GetProperty("faulted").GetInt32(),
+                "the device past the breaker threshold is faulted");
         });
     }
 
