@@ -490,7 +490,10 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 服务端只接受自己发出的那个形式。`cursor` 解不出非负整数、或被改写（补零、夹空白、
 自行重编）时一律 `400 request.invalid_cursor`，**不会**「当成从头开始」——那样会把第一页
 重复发一遍，而状态码仍是 200，调用方只能看到「数据重复」或「数据少了」。
-列表查询支持 `limit`（1..1000，默认 100）与 `cursor`。
+列表查询支持 `limit`（1..1000，默认 100）与 `cursor`。超过 1000 一律夹到 1000，
+不传取 100，传 0 或负数也落回 100（都不是「取全部」或「取 0 条」）——`limit` 是防
+一次拉爆整表的护栏，由 `contract/list_limit_is_capped_and_defaults` 钉住（造 1001 个点位
+把「夹到 1000」「缺省 100」「落回 100」区分开）。
 
 设备列表另支持 `q`（按 id / 名称过滤）；点位列表支持 `device`、`quality`、`q`。
 `quality` 必须是契约里的九个质量码之一，未知值返回 `400 request.invalid_parameter`——

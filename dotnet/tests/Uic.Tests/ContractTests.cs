@@ -55,6 +55,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/apply_keeps_redacted_secrets", ApplyKeepsRedactedSecrets));
         tests.Add(new TestCase("contract/history_query_reads_journal", HistoryQueryReadsJournal));
         tests.Add(new TestCase("contract/pagination_cursor_is_validated", PaginationCursorIsValidated));
+        tests.Add(new TestCase("contract/list_limit_is_capped_and_defaults",
+            ListLimitIsCappedAndDefaults));
         tests.Add(new TestCase("contract/api_requires_bearer_token", ApiRequiresBearerToken));
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
@@ -849,6 +851,75 @@ internal static class ContractTests
                 $"/api/v1/points?device=v1&limit=1&cursor={Uri.EscapeDataString("MDEw")}"), t.Ct);
             t.Equal(HttpStatusCode.BadRequest, rewritten.StatusCode,
                 "a rewritten cursor that decodes to a number is rejected");
+        });
+    }
+
+    /// <summary>
+    /// 列表分页的 <c>limit</c> 上限与缺省值。northbound-api.md :493 明写「列表查询支持
+    /// <c>limit</c>（1..1000，默认 100）」。这是防止一次拉爆整表的护栏：去掉上限，
+    /// 一个 <c>limit=99999999</c> 就能把整张点表 / 整本审计塞进单个响应（内存 + 传输双爆）；
+    /// 改错缺省值，客户端不传 <c>limit</c> 时拿到的页大小会悄悄漂。
+    ///
+    /// 这条此前**零断言**：既有分页用例只传 <c>limit=1/2/100</c> 验证「截断生效」与游标，
+    /// 从没探过「超过 1000 会被夹到 1000」「不传是 100」「传 0/负数落回 100」。三个行为来自
+    /// 三处不同代码——<c>ParseInt(http.Request.Query["limit"], 100)</c> 的缺省、
+    /// <c>ClampLimit</c> 里的 <c>limit &lt;= 0 ? fallback</c>、以及 <c>Math.Min(limit, max)</c>——
+    /// 可分别扰动。造 1001 个点位，才能把「夹到 1000」「缺省 100」与「返回全部 1001」区分开。
+    /// </summary>
+    private static Task ListLimitIsCappedAndDefaults(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var template = BuildConfig().Devices[0];
+
+            // 1001 个点位：多到足以让「夹到 1000」「缺省 100」与「返回全部」各自可辨。
+            var points = Enumerable.Range(0, 1001).Select(i => new Point
+            {
+                Id = $"p{i:0000}",
+                Address = Address.Register("holding", i),
+                DataType = DataType.UInt16,
+            }).ToList();
+
+            // 只查配置里的点表列表，不需要采集：停用设备，免得 1001 个点位每轮都去采。
+            var device = new Device
+            {
+                Id = template.Id,
+                Name = template.Name,
+                ChannelId = template.ChannelId,
+                Enabled = false,
+                Interval = template.Interval,
+                Timeout = template.Timeout,
+                Retries = template.Retries,
+                UnitId = template.UnitId,
+                ByteOrder = template.ByteOrder,
+                FailureThreshold = template.FailureThreshold,
+                RecoverInterval = template.RecoverInterval,
+                Labels = template.Labels,
+                Points = points,
+            };
+
+            var source = BuildConfig().WithDevices(new[] { device });
+            await using var host = await Host.StartAsync(t, () => source);
+
+            // ① 上限 1000：超上限的 limit 夹到 1000，但 total 仍如实统计全部 1001。
+            using var capped = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/points?limit=99999"), t.Ct));
+            var cappedItems = capped.RootElement.GetProperty("items").EnumerateArray().Count();
+            t.Equal(1000, cappedItems, "a limit above 1000 is clamped to the page cap");
+            t.Equal(1001, capped.RootElement.GetProperty("total").GetInt32(),
+                "total still counts every configured point, not just the page");
+
+            // ② 缺省 limit = 100。
+            using var defaulted = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/points"), t.Ct));
+            t.Equal(100, defaulted.RootElement.GetProperty("items").GetArrayLength(),
+                "an absent limit defaults to 100");
+
+            // ③ limit=0（以及负数）落回缺省 100：不能「取 0 条」也不能「取全部」。
+            using var zero = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/points?limit=0"), t.Ct));
+            t.Equal(100, zero.RootElement.GetProperty("items").GetArrayLength(),
+                "limit <= 0 falls back to the default 100");
         });
     }
 
