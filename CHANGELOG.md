@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **管理 API 批量写入条目数上限的回归测试**（资源滥用/输入校验）：`POST /api/v1/points/{device}/write`
+  的 `writeBatch` 用 `if len(body.Writes) > 100` 限制单次批量写入的条目数，但**此前没有
+  任何测试**——去掉上界或把一百放宽到十万都不会被发现。每条写入都会进 `doWrite` 的逐项
+  处理（幂等键、审计记录、驱动下发），没有上限时一个 4MB 的默认 body 就能塞进上万个写入
+  项，让单条请求做无界工作、并写出海量审计记录（与 `alarms/ack` 的 `maxAckIDs` 同类放大）。
+  新增 `TestWriteBatchCap`：恰好 100 放行（锁住 `>` 而非 `>=` 的边界）、101 拒绝且后端
+  `writeFn` 根本不被调用（不做无界工作）。变异体把 `> 100` 改成 `> 100000` 先编译通过再
+  变红、还原复绿。
 - **IEC 60870-5-101 串口收帧层的回归测试**（输入校验/健壮性）：`internal/codec/iec101`
   的 `Reader.Next()` 是主站与内置从站共用的收帧逻辑，解析的是串行总线上的不可信
   字节，但**此前完全没有测试**。新增 4 个用例钉住那些"只在现场偶发"的语义：噪声与

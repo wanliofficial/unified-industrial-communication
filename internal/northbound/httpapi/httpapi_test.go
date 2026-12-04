@@ -1453,6 +1453,49 @@ func TestAlarmsAckBatchIDCap(t *testing.T) {
 	}
 }
 
+// TestWriteBatchCap 守护单次批量写入的条目数上限（100）：每条写入都会进 doWrite
+// 的逐项处理（幂等键、审计记录、驱动下发）。没有上限时一个 4MB 的默认 body 就能
+// 塞进上万个写入项，让单条请求做无界工作、并写出海量审计记录（与 alarms/ack 的
+// maxAckIDs 同类放大，见 TestAlarmsAckBatchIDCap）。这里钉住：恰好 100 放行、
+// 101 拒绝且后端根本不被调用（不做无界工作）。
+func TestWriteBatchCap(t *testing.T) {
+	s, be := newServer(t, Options{})
+	called := false
+	be.writeFn = func(_ context.Context, _ string, items []WriteItem) ([]WriteResult, error) {
+		called = true
+		out := make([]WriteResult, 0, len(items))
+		for _, it := range items {
+			out = append(out, WriteResult{Point: it.Point, OK: true})
+		}
+		return out, nil
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/points/d1/write", strings.NewReader(body)))
+		return rec
+	}
+	mkWrites := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = `{"point":"p1","value":{"type":"float32","num":1}}`
+		}
+		return `{"writes":[` + strings.Join(parts, ",") + `]}`
+	}
+
+	// 恰好等于上限：放行（锁住「>」而非「>=」的边界）。
+	if rec := post(mkWrites(100)); rec.Code != http.StatusOK {
+		t.Fatalf("at-limit writes: code = %d body = %s", rec.Code, rec.Body.String())
+	}
+	called = false
+	// 超过上限：拒绝，且处理器根本不被调用（不做无界工作）。
+	if rec := post(mkWrites(101)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("over-limit writes: code = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Fatal("over-limit write batch still reached the backend (unbounded work)")
+	}
+}
+
 func TestAlarmStream(t *testing.T) {
 	s, be := alarmServer(t)
 	srv := httptest.NewServer(s)
