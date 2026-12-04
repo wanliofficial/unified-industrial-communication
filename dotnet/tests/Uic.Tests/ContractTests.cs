@@ -60,6 +60,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
+        tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -1193,6 +1194,62 @@ internal static class ContractTests
                 $"target narrows to the specified point (got {temp.Length}: "
                 + string.Join(", ", temp.Select(i =>
                     $"{i.GetProperty("target").GetString()}={i.GetProperty("result").GetString()}")) + ")");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §审计 :789 明写查询参数 <c>from</c> / <c>to</c>（默认 <c>to-24h</c> / 现在，
+    /// ISO-8601，带偏移自动转 UTC）划定时间窗。<c>AuditLog.Matches</c> 里用一行闭区间比较
+    /// <c>entry.At &lt; query.From || entry.At &gt; query.To</c>（:283）落实它，但全测试套件从不
+    /// 传 <c>from</c>/<c>to</c>——把这一行删掉，端点会无视时间窗、把归档里的记录全倒出来，
+    /// 「查过去一小时谁改的」这种最常见的用法就静默失效，而响应仍是 200。
+    ///
+    /// 先写一条真实 <c>point.write</c> 留痕（<c>At</c>≈现在），再用三个窗口钉住两端：
+    /// 覆盖现在的窗口应返回这一条（防止把有效区间也筛掉）；落在写入之后的过去窗口（<c>to</c>
+    /// 早于写入）应为空（钉住 <c>At &gt; To</c> 上界）；落在写入之前的未来窗口（<c>from</c>
+    /// 晚于写入）应为空（钉住 <c>At &lt; From</c> 下界）。三条断言各对应一处可独立扰动的表达式：
+    /// 让上界永假 → 只坏「过去窗口」那条；让下界永假 → 只坏「未来窗口」那条；让整行恒返回
+    /// false（过度过滤）→ 只坏「覆盖窗口」那条。时间窗都在同一天内，<c>MayContain</c> 的按日
+    /// 跳读不会掩盖结果，真正起作用的只有 <c>At</c> 比较。
+    /// </summary>
+    private static Task AuditQueryFiltersByTimeWindow(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            var stamp = DateTimeOffset.UtcNow;
+            var write = await host.Client.SendAsync(
+                Post("/api/v1/points/v1/write",
+                    """{ "writes": [ { "point": "temp", "value": { "type": "float64", "num": 50 } } ] }"""),
+                t.Ct);
+            t.Equal(HttpStatusCode.OK, write.StatusCode, "the write is accepted so there is an entry to query");
+
+            // ISO-8601、UTC（Z 结尾，避免 '+' 在 query 里被当成空格）。
+            static string Iso(DateTimeOffset at)
+                => at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+            async Task<int> QueryCountAsync(DateTimeOffset from, DateTimeOffset to)
+            {
+                var url = $"/api/v1/audit?action=point.write&from={Iso(from)}&to={Iso(to)}";
+                using var doc = await ReadJsonAsync(t, await host.Client.SendAsync(Get(url), t.Ct));
+                return doc.RootElement.GetProperty("items").GetArrayLength();
+            }
+
+            // ① 覆盖现在的窗口：那条写入必须在里面（否则有效区间被误筛）。
+            var inside = await QueryCountAsync(stamp.AddMinutes(-1), stamp.AddMinutes(10));
+            t.Ok(inside == 1,
+                $"a window covering the write returns it (got {inside})");
+
+            // ② 过去窗口：from<to 但都早于写入，条目应全部落在 to 之后 → 空。钉住 At>To 上界。
+            var past = await QueryCountAsync(stamp.AddMinutes(-10), stamp.AddMinutes(-1));
+            t.Ok(past == 0,
+                $"a window that ends before the write excludes it (At>To; got {past})");
+
+            // ③ 未来窗口：from>写入，条目应全部落在 from 之前 → 空。钉住 At<From 下界。
+            var future = await QueryCountAsync(stamp.AddMinutes(1), stamp.AddMinutes(10));
+            t.Ok(future == 0,
+                $"a window that starts after the write excludes it (At<From; got {future})");
         });
     }
 
