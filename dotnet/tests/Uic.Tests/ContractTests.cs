@@ -97,6 +97,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/idempotency_window_ignores_a_clock_jump", IdempotencyWindowIgnoresAClockJump));
         tests.Add(new TestCase("contract/idempotency_ledger_is_per_runtime", IdempotencyLedgerIsPerRuntime));
         tests.Add(new TestCase("contract/template_instantiates_and_applies_devices", TemplateInstantiatesAndApplies));
+        tests.Add(new TestCase("contract/template_rejects_device_id_collisions", TemplateRejectsDeviceIdCollisions));
         tests.Add(new TestCase("contract/points_csv_import_previews_and_applies", PointsCsvImportPreviewsAndApplies));
         tests.Add(new TestCase("contract/config_export_import_round_trip", ConfigExportImportRoundTrip));
         tests.Add(new TestCase("contract/config_import_migrates_legacy_shape", ConfigImportMigratesLegacy));
@@ -3409,6 +3410,119 @@ internal static class ContractTests
                     "the record names every device it created");
                 t.Ok(entry.GetProperty("target").GetString()!.StartsWith('v'),
                     "the record points at the version it produced");
+            }
+        });
+    }
+
+    /// <summary>
+    /// 模板实例化时设备 id 撞车必须被拒成 <c>template.invalid_instance</c>，且问题点落在 <c>device.id</c>。
+    /// northbound-api.md :727 明写「<c>apply: true</c> 时，实例化出的设备 id 与现有设备冲突会被拒（422），
+    /// 不会静默覆盖」。这条此前只是部分断言：既有 <see cref="TemplateInstantiatesAndApplies"/> 只校验了
+    /// 「再 apply 一次返回 422」这个状态码，而 422 同样匹配泛化的 <c>config.invalid</c>——把撞车护栏整段删掉、
+    /// 让候选配置落到 <c>ModelValidator</c> 的「duplicate device id」分支，返回的仍是 422，状态码断言照常通过，
+    /// 但错误从「模板实例化的专属诊断」退化成「配置校验的泛泛重复」，调用方再也无法按 code 区分是哪类问题、
+    /// 更拿不到 <c>device.id</c> 这个精确定位。这里把 code + path 钉死，堵住这个退化。
+    ///
+    /// 两条撞车路径来自不同代码分支、可分别扰动：
+    /// <list type="bullet">
+    /// <item>同一次请求里两个实例渲染出同一个设备 id（<description>分支①</description>，重复检测在
+    /// apply 之前，连预览都要拒）；</item>
+    /// <item><c>apply: true</c> 时实例化出的 id 撞上现有设备（<description>分支②</description>，即 doc :727 那句）。</item>
+    /// </list>
+    /// 分支①删掉重复检测块 → 预览直接 200；分支②删掉撞现有设备块 → 错误退化成 <c>config.invalid</c>。两条各自独立 FAIL。
+    /// </summary>
+    private static Task TemplateRejectsDeviceIdCollisions(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 分支①：同一次请求里两个实例渲染出同一个设备 id。模板 id 用占位符 meter-{index}，
+            // 两个实例都显式传 index=1（显式给出即关掉「多实例自动注入」），都渲染成 meter-1。
+            const string dupTemplate = """
+                                      {
+                                        "schemaVersion": 1,
+                                        "id": "dup-meter",
+                                        "name": "撞车表计",
+                                        "protocol": "virtual",
+                                        "parameters": [
+                                          { "name": "index", "type": "int", "required": true }
+                                        ],
+                                        "device": {
+                                          "id": "meter-{index}",
+                                          "channelId": "virtual-bus",
+                                          "interval": "1s",
+                                          "points": [
+                                            {
+                                              "id": "voltage",
+                                              "address": { "kind": "register", "area": "holding", "offset": 0 },
+                                              "dataType": "float64"
+                                            }
+                                          ]
+                                        }
+                                      }
+                                      """;
+
+            var created = await host.Client.SendAsync(Post("/api/v1/templates", dupTemplate), t.Ct);
+            t.Equal(HttpStatusCode.Created, created.StatusCode, "the template is stored");
+
+            const string dupBody = """
+                                   { "instances": [ { "index": "1" }, { "index": "1" } ], "apply": false }
+                                   """;
+            var dup = await host.Client.SendAsync(
+                Post("/api/v1/templates/dup-meter/instantiate", dupBody), t.Ct);
+            t.Equal(HttpStatusCode.UnprocessableEntity, dup.StatusCode,
+                "two instances that render to the same device id are rejected even in preview");
+            using (var dupJson = await ReadJsonAsync(t, dup))
+            {
+                var error = dupJson.RootElement.GetProperty("error");
+                t.Equal("template.invalid_instance", error.GetProperty("code").GetString(),
+                    "the intra-request duplicate is reported as template.invalid_instance, not a generic fault");
+                t.Ok(error.GetProperty("details").EnumerateArray()
+                        .Any(d => d.GetProperty("path").GetString() == "device.id"),
+                    "the problem points at device.id");
+            }
+
+            // 分支②：apply:true 时实例化出的 id 撞上现有设备（预置设备 v1）。用一个固定 id=v1、
+            // 无占位符的模板，apply:true 时它必然与现有 v1 冲突——正是 doc :727 那句的场景。
+            const string collideTemplate = """
+                                          {
+                                            "schemaVersion": 1,
+                                            "id": "collide-meter",
+                                            "name": "撞现有设备",
+                                            "protocol": "virtual",
+                                            "parameters": [],
+                                            "device": {
+                                              "id": "v1",
+                                              "channelId": "virtual-bus",
+                                              "interval": "1s",
+                                              "points": [
+                                                {
+                                                  "id": "injected",
+                                                  "address": { "kind": "register", "area": "holding", "offset": 5 },
+                                                  "dataType": "float64"
+                                                }
+                                              ]
+                                            }
+                                          }
+                                          """;
+
+            var created2 = await host.Client.SendAsync(Post("/api/v1/templates", collideTemplate), t.Ct);
+            t.Equal(HttpStatusCode.Created, created2.StatusCode, "the second template is stored");
+
+            const string applyBody = """{ "instances": [ {} ], "apply": true }""";
+            var collide = await host.Client.SendAsync(
+                Post("/api/v1/templates/collide-meter/instantiate", applyBody), t.Ct);
+            t.Equal(HttpStatusCode.UnprocessableEntity, collide.StatusCode,
+                "an instantiated id that collides with an existing device is rejected");
+            using (var collideJson = await ReadJsonAsync(t, collide))
+            {
+                var error = collideJson.RootElement.GetProperty("error");
+                t.Equal("template.invalid_instance", error.GetProperty("code").GetString(),
+                    "the apply collision keeps the template-specific code, not a generic config.invalid");
+                t.Ok(error.GetProperty("details").EnumerateArray()
+                        .Any(d => d.GetProperty("path").GetString() == "device.id"),
+                    "the apply collision problem points at device.id");
             }
         });
     }

@@ -191,7 +191,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 上表是跨端点共用的 code。端点专属的（`request.invalid_cursor`、`request.invalid_json`、
 `request.empty_body`、`request.invalid_value`、`request.too_many_writes`、
 `request.idempotency_conflict`、`point.not_writable`、`config.version_not_found`、
-`template.not_found`、`command.*`）在对应章节就地说明——把它们全塞进一张表反而看不出
+`template.not_found`、`template.invalid_instance`、`command.*`）在对应章节就地说明——把它们全塞进一张表反而看不出
 「这个错误是哪个接口才会返回」。
 
 `service.not_ready` 值得单独说一句：它是**防御性**的，正常运行接不到。宿主在起 HTTP 监听之前
@@ -724,7 +724,12 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
 ```
 
 - 批量实例化未显式给 `index` 时自动注入 `1..N`，50 台设备不需要手写 50 个 `index`；
-- `apply: true` 时，实例化出的设备 id 与现有设备冲突会被拒（422），不会静默覆盖；
+- 设备 id 撞车一律拒成 `422 template.invalid_instance`、问题点落在 `device.id`（精确到是哪台设备、是哪种冲突），
+  **不会**静默覆盖：两种撞车路径都覆盖——① 同一次请求里两个实例渲染出同一个 id（连预览都拒）；
+  ② `apply: true` 时实例化出的 id 撞上现有设备。特意把 code + path 钉死（而不是只钉 422 状态码）：
+  422 同样匹配泛化的 `config.invalid`（撞车护栏若被删、候选配置落到 `ModelValidator` 的「duplicate device id」
+  分支，返回的仍是 422），按 code 才能区分「模板实例化的专属诊断」与「配置校验的泛泛重复」。
+  由 `contract/template_rejects_device_id_collisions` 钉住，两条路径分别扰动各自独立 FAIL；
 - 保存模板时会静态检查「设备骨架里用了但参数表里没声明的占位符」，把错误挡在写入前。
 
 ### 历史查询
