@@ -62,6 +62,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
+        tests.Add(new TestCase("contract/health_faulted_outranks_degraded", HealthFaultedOutranksDegraded));
         tests.Add(new TestCase("contract/health_points_split_good_stale_bad", HealthPointsSplitByQuality));
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
@@ -604,6 +605,104 @@ internal static class ContractTests
                 "health returns to ok after recovery");
             t.Equal("ok", healthy.RootElement.GetProperty("resources").GetProperty("status").GetString(),
                 "the resource block returns to ok");
+        });
+    }
+
+    /// <summary>
+    /// 顶层 <c>status</c> 取「最坏」，且 <c>faulted</c> 压过 <c>degraded</c>——故障优先。
+    /// northbound-api.md :256-257 明写「资源告急不会把已经 faulted 的设备状态掩盖成 degraded」，
+    /// <c>Scheduler.Health</c> 里就是那一行 <c>status = faulted &gt; 0 ? "faulted" : degraded &gt; 0 ? "degraded" : "ok"</c>，
+    /// 其中 <c>degraded</c>/<c>faulted</c> 数的是 <see cref="DeviceViews"/> 里处于 <c>Degraded</c>/<c>Connecting</c>
+    /// 与 <c>Faulted</c> 的设备，与 <c>$resources</c> 那块独立。这条优先级此前**零断言**：既有
+    /// <c>contract/resource_pressure_degrades_health</c> 只测了「纯资源告急 → status=degraded」（没有 faulted 设备参与），
+    /// <c>contract/health_state_buckets_split_by_runtime_state</c> 只断言了 devices 四个桶、从没看顶层 status。
+    /// 把三元表达式的两个分支对调（degraded 优先），一台彻底挂掉的设备会被报成「只是降级」，
+    /// 告警级别直接差一档——看板上「有一台坏了」和「有一台不太顺」是两回事。
+    ///
+    /// 关键是要让 <c>degraded</c> 与 <c>faulted</c> 两个**设备来源**同时在场：单靠资源告急进不了顶层那两个计数
+    /// （那是 <c>$resources</c> 独立块，对调三元不会改变结果，测不到「故障优先」）。这里照
+    /// <c>contract/health_state_buckets_split_by_runtime_state</c> 的三设备布局造真实运行态：
+    /// <c>fault=bad</c> + <c>failureThreshold=1000</c> 让一台停在 degraded、<c>fault=bad</c> +
+    /// <c>failureThreshold=1</c> 让一台首次失败即 faulted。两者都在场时顶层必须报 faulted。
+    /// 把三元对调 → <c>expected &lt;"faulted"&gt;, got &lt;"degraded"&gt;</c>。
+    /// </summary>
+    private static Task HealthFaultedOutranksDegraded(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var template = BuildConfig().Devices[0];
+            var config = BuildConfig();
+            config.Devices.Clear();
+
+            Device Make(string id, Dictionary<string, string> labels, int failureThreshold, TimeSpan recoverInterval) => new()
+            {
+                Id = id,
+                Name = id,
+                ChannelId = template.ChannelId,
+                Interval = template.Interval,
+                FailureThreshold = failureThreshold,
+                RecoverInterval = recoverInterval,
+                Labels = labels,
+                Points = template.Points,
+            };
+
+            // 全坏但阈值极高：第一轮失败后进入 degraded，且测验期间到不了阈值 → 稳定停在 degraded。
+            // degraded 设备无论处于 Degraded 还是恢复探测的 Connecting 都算进 degraded 计数，始终在场。
+            config.Devices.Add(Make("degraded",
+                new(StringComparer.Ordinal) { ["fault"] = "bad" }, 1000, TimeSpan.FromSeconds(30)));
+            // 全坏且阈值 1：首次失败直接 faulted。degraded 与 faulted 两个来源同时到场。
+            // RecoverInterval 取 30s：熔断后恢复探测的退避上限就是它，于是设备在故障态稳定停 30s
+            // （而非默认短间隔下高频进 Connecting 抖动），health 单点快照能可靠抓到 faulted 窗口。
+            config.Devices.Add(Make("faulted",
+                new(StringComparer.Ordinal) { ["fault"] = "bad" }, 1, TimeSpan.FromSeconds(30)));
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // degraded 设备稳定停在 degraded、faulted 设备稳定停在 faulted 时返回 true。
+            async Task<bool> BothPresent()
+            {
+                using var devices = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/devices"), t.Ct));
+                var states = devices.RootElement.GetProperty("items").EnumerateArray()
+                    .ToDictionary(d => d.GetProperty("id").GetString()!,
+                        d => d.GetProperty("runtimeState").GetString());
+                return states.GetValueOrDefault("degraded") == "degraded"
+                    && states.GetValueOrDefault("faulted") == "faulted";
+            }
+
+            var deadline = Stopwatch.StartNew();
+            while (!await BothPresent() && deadline.Elapsed < TimeSpan.FromSeconds(15))
+                await Task.Delay(100, t.Ct);
+
+            t.Ok(await BothPresent(),
+                "a degraded and a faulted device are both present");
+
+            // 关键：只要 health 里 faulted 计数 >= 1，顶层 status 就必须报 faulted——不能因为
+            // degraded 设备在场而退回 degraded。这正是那一行三元「故障优先」的断言：faulted 与 degraded
+            // 两来源同时数到（BothPresent 已证 degraded 设备全程在场），status 仍须落在 faulted。
+            // 反过来若三元对调成 degraded 优先，这条采样里 status 会是 degraded → 本条 FAIL。
+            var sawFaulted = false;
+            var healthDeadline = Stopwatch.StartNew();
+            while (healthDeadline.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                using var health = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/health"), t.Ct));
+                var root = health.RootElement;
+                if (root.GetProperty("devices").GetProperty("faulted").GetInt32() >= 1)
+                {
+                    sawFaulted = true;
+                    // 同一采样里 degraded 计数也 >= 1，排除「只有 faulted」的平凡情形。
+                    t.Ok(root.GetProperty("devices").GetProperty("degraded").GetInt32() >= 1,
+                        "the degraded device is counted alongside the faulted one");
+                    t.Equal("faulted", root.GetProperty("status").GetString(),
+                        "a faulted device outranks a degraded device at the top level");
+                    break;
+                }
+
+                await Task.Delay(50, t.Ct);
+            }
+
+            t.Ok(sawFaulted, "a faulted device was counted during the window");
         });
     }
 

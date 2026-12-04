@@ -256,7 +256,12 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 
 `resources` 只在运行时装配了资源看门狗时出现；`freeBytes` / `diskTotalBytes` /
 `workingSetBytes` 为 `null` 表示平台读不到该项，不是 0。资源告急不会把已经
-`faulted` 的设备状态掩盖成 `degraded`——故障优先。
+`faulted` 的设备状态掩盖成 `degraded`——故障优先：顶层 `status` 取最坏，
+`faulted > 0` 就先报 `faulted`，再谈 `degraded`。这条优先级由
+`contract/health_faulted_outranks_degraded` 钉住（一台稳定 degraded 与一台稳定 faulted 设备同时在场时，
+顶层必须报 `faulted`；把三元对调成 degraded 优先 → `expected <"faulted">, got <"degraded">`）。
+注意顶层 `degraded`/`faulted` 数的是**设备运行态**（`degraded`/`connecting` 与 `faulted`），与
+`resources` 那块独立——资源告急本身走的是 `resources.status` 与 `problems` 里的 `$resources`。
 
 `outbox.droppedLastHour` 是**最近一小时**的丢弃数（按分钟分桶的滑动窗口，单调时钟），
 不是进程启动以来的累计值：累计值只会变大，一次磁盘打满之后接口会永久报同一个数，
