@@ -59,6 +59,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
+        tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -1124,6 +1125,74 @@ internal static class ContractTests
             // ④ 越过熔断阈值的那台算故障。
             t.Equal(1, devices.GetProperty("faulted").GetInt32(),
                 "the device past the breaker threshold is faulted");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §审计 :785-795 的查询参数表列了 <c>result</c>（`ok` / `failed` / `denied`）
+    /// 与 <c>target</c>（`device/point`、版本、被拒路径等）两个过滤维度，<c>AuditLog.Matches</c>
+    /// 里各是一行独立的 <c>StringComparison.OrdinalIgnoreCase</c> 比较（:287 / :289）。但既有
+    /// 审计用例只用过 <c>action</c>（偶尔一个 <c>actor</c>），<c>result</c> 与 <c>target</c>
+    /// 全测试套件**零 HTTP 断言**——把这两行删掉，端点会静默返回全部记录，「只看被拒/失败的动作」
+    /// 与「只看这台设备这台点位」两个合规视角就都失效了，而响应仍是 200，没人会察觉。
+    ///
+    /// 用一次批量写播种两条可区分的审计：可写的 <c>temp</c>（result=ok、target=<c>v1/temp</c>）
+    /// 与只读的 <c>ro</c>（result=failed、target=<c>v1/ro</c>），见 <c>RestApi.Devices</c> 逐条留痕
+    /// （<c>result.Ok ? "ok" : "failed"</c>、<c>target = "{device}/{point}"</c>）。两条查询各自只带
+    /// 一个过滤参数，因此互不牵连：<c>?action=point.write&amp;result=failed</c> 只应剩下 ro 那条；
+    /// <c>?action=point.write&amp;target=v1/temp</c> 只应剩下 temp 那条。把 result 过滤删掉会让第一条
+    /// 变成 2 条（temp+ro），把 target 过滤删掉会让第二条变成 2 条——分别扰动、分别 FAIL。
+    /// </summary>
+    private static Task AuditQueryFiltersByResultAndTarget(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 在默认配置上追加一个只读点位：写它会被逐条记成 failed，而整批仍回 200。
+            var node = JsonNode.Parse(JsonDefaults.ToJson(BuildConfig()))!.AsObject();
+            node["devices"]![0]!["points"]!.AsArray().Add(JsonNode.Parse("""
+                {
+                  "id": "ro", "name": "只读测点",
+                  "address": { "area": "holding", "offset": 30 },
+                  "dataType": "uint16", "writable": false
+                }
+                """)!);
+
+            await using var host = await Host.StartAsync(
+                t, () => ConfigStore.Parse(node.ToJsonString()));
+
+            const string writeBody = """
+                {
+                  "writes": [
+                    { "point": "temp", "value": { "type": "float64", "num": 50 } },
+                    { "point": "ro",   "value": { "type": "uint16",  "num": 11 } }
+                  ]
+                }
+                """;
+            var write = await host.Client.SendAsync(Post("/api/v1/points/v1/write", writeBody), t.Ct);
+            t.Equal(HttpStatusCode.OK, write.StatusCode,
+                "the batch write is accepted (per-item results, so audit sees one ok and one failed)");
+
+            // ① result 过滤：只要 failed，剩 ro 那条。
+            using var failedQuery = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/audit?action=point.write&result=failed"), t.Ct));
+            var failed = failedQuery.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            t.Ok(failed.Length == 1
+                    && failed[0].GetProperty("result").GetString() == "failed"
+                    && failed[0].GetProperty("target").GetString() == "v1/ro",
+                $"result=failed narrows to the one failed write (got {failed.Length}: "
+                + string.Join(", ", failed.Select(i =>
+                    $"{i.GetProperty("target").GetString()}={i.GetProperty("result").GetString()}")) + ")");
+
+            // ② target 过滤：只要 v1/temp，剩 ok 那条。
+            using var targetQuery = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/audit?action=point.write&target=v1/temp"), t.Ct));
+            var temp = targetQuery.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            t.Ok(temp.Length == 1
+                    && temp[0].GetProperty("target").GetString() == "v1/temp"
+                    && temp[0].GetProperty("result").GetString() == "ok",
+                $"target narrows to the specified point (got {temp.Length}: "
+                + string.Join(", ", temp.Select(i =>
+                    $"{i.GetProperty("target").GetString()}={i.GetProperty("result").GetString()}")) + ")");
         });
     }
 
