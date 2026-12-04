@@ -57,6 +57,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/api_requires_bearer_token", ApiRequiresBearerToken));
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
+        tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -981,6 +982,62 @@ internal static class ContractTests
                 $"successRate is (reads-failed)/reads, not a constant (total={total}, failed={failed}, rate={rate})");
             // ③ P95 是真实测得的读耗时，而不是永远 0。
             t.Ok(p95 > 0, $"p95DurationMs measures real read durations (got {p95})");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §设备与点位 :516-534 的单点响应示例点名了 <c>writable</c> /
+    /// <c>deadband</c> / <c>deadbandMode</c> 三个「原样来自点位配置」的字段，并解释它们
+    /// 存在的理由：上位机既要显示量程，又要用同一套死区规则自行过滤，而不必猜网关的阈值。
+    /// 但既有 <c>contract/devices_and_points_are_listed</c> / <c>contract/point_write_to_readonly_is_rejected</c>
+    /// 等用例只断言了 value / quality / unit / seq / interval / effectiveInterval / rangeMin /
+    /// rangeMax / count，这三个字段全测试套件**零断言**——把 <c>ToPointView</c> 里的
+    /// `point.Writable` 写死成 true、`point.Deadband` 写死成 0、`JsonEnum.ToWire(point.DeadbandMode)`
+    /// 写死成 "absolute"，现有用例都照常通过。
+    ///
+    /// 后果不是「少一个字段」这么轻：上位机按 <c>deadbandMode</c>=percent 计算自己的过滤窗口，
+    /// 网关却按 absolute 过滤时，两边算出的「值变了没有」不一致——网关没发的样本，上位机以为
+    /// 还会来；<c>writable</c> 写死成 true 则会让上位机把只读点位画成可写，点下去才报
+    /// `point.not_writable`。用一条 <c>writable=false</c> + <c>deadband=5</c> +
+    /// <c>deadbandMode=percent</c>（percent 需量程，配 0..100）的点位，GET 单点后逐条断言。
+    ///
+    /// 三条断言各自对应 <c>ToPointView</c> 采集分支里的一处独立表达式（:534/:535/:536），
+    /// 逐条扰动分别 FAIL：writable 写死 true → `expected <False>, got <True>`；
+    /// deadband 写死 0 → `expected 5, got 0`；deadbandMode 写死 "absolute" →
+    /// `expected <"percent">, got <"absolute">`。这条点位仍会被采集（首个样本必发），
+    /// 因此走的是采集分支而非 not_connected 空值分支。
+    /// </summary>
+    private static Task PointViewExposesConfigFields(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 用 JSON 改配置：Point 的属性是 init-only，且 deadbandMode 走的是线上字符串
+            // （percent/absolute/rate），走一次真实的反序列化路径更贴近现场配置。
+            var node = JsonNode.Parse(JsonDefaults.ToJson(BuildConfig()))!.AsObject();
+            var temp = node["devices"]![0]!["points"]![0]!.AsObject();
+            temp["writable"] = false;
+            temp["deadband"] = 5;
+            temp["deadbandMode"] = "percent";
+            // percent 模式按量程百分比算死区，配置校验要求成对给出量程。
+            temp["rangeMin"] = 0;
+            temp["rangeMax"] = 100;
+            var source = ConfigStore.Parse(node.ToJsonString());
+
+            await using var host = await Host.StartAsync(t, () => source);
+
+            // 等首个样本：确保走 ToPointView 的采集分支（writable/deadband 在两条分支里
+            // 是各自独立的两处表达式，扰动采集分支必须在有样本时才会生效）。
+            var point = await WaitForPointAsync(host, "v1", "temp", t);
+
+            // ① 只读点位必须如实报 writable=false，否则上位机会把它画成可写。
+            t.Equal(false, point.GetProperty("writable").GetBoolean(),
+                "writable reflects the configured read-only flag");
+            // ② 死区阈值原样来自配置，上位机据此自行过滤。
+            t.Equal(5d, point.GetProperty("deadband").GetDouble(),
+                "deadband reflects the configured threshold");
+            // ③ 死区模式原样来自配置（percent 的线上形态是小写），否则两边过滤规则不一致。
+            t.Equal("percent", point.GetProperty("deadbandMode").GetString(),
+                "deadbandMode reflects the configured mode");
         });
     }
 
