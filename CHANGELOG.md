@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **Modbus 串口从站 RTU/ASCII 分帧长度上界的回归测试**（资源滥用/输入校验）：串口
+  从站与 TCP 不同，RTU 没有长度前缀，只能按功能码推导帧长；推导不出来时读静默，
+  并以 `len(frame) > mb.RTUMaxFrame` 兜底。三条上界此前都没有测试：总线上持续
+  吐字节的故障设备（或写坏的长度字段）能否被及时截断，改动不会被发现。新增
+  `TestReadRTUFrameBoundsUnknownFuncCode`（未知功能码 + 超过 `RTUMaxFrame` 的字节流
+  必须在读满上限时丢弃，消费字节数不超过上限）、
+  `TestReadRTUFrameRejectsCorruptByteCount`（FC16 字节数写成 0xFF 推导出 264 字节
+  帧长，必须直接丢弃，绝不照它去读一段不存在的长帧、把后续请求一起吞掉）、
+  `TestReadASCIIFrameBoundsOverlongFrame`（无 CRLF 的字节流必须在 `ASCIIMaxFrame`
+  处截断）。三个用例都用计数式内存串口断言实际消费字节数，3 个变异体（三处上界
+  都抬到 `1<<20`）均先编译通过再变红、还原复绿。
 - **Modbus TCP 从站 MBAP 分帧长度上界的回归测试**（资源滥用/输入校验）：从站的
   TCP `serve()` 用 `if length < 2 || length > 254 { return }` 校验 MBAP 长度
   字段，但**此前没有测试钉住**，去掉上界或把下界改松都不会被发现。上界防的是
