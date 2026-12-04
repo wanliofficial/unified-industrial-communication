@@ -110,6 +110,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/auth_login_forces_password_change", AuthLoginForcesPasswordChange));
         tests.Add(new TestCase("contract/auth_roles_are_enforced", AuthRolesAreEnforced));
         tests.Add(new TestCase("contract/auth_users_require_manage", AuthUsersRequireManage));
+        tests.Add(new TestCase("contract/account_changes_are_audited", AccountChangesAreAudited));
         tests.Add(new TestCase("contract/auth_change_password_rejects_wrong_current",
             AuthChangePasswordRejectsWrongCurrent));
         tests.Add(new TestCase("contract/auth_change_password_rejects_api_token",
@@ -4771,6 +4772,109 @@ internal static class ContractTests
             var remove = await host.Client.SendAsync(
                 DeleteWith("/api/v1/users/operator1", Token), t.Ct);
             t.Equal(HttpStatusCode.NoContent, remove.StatusCode, "an admin can delete an account");
+        });
+    }
+
+    /// <summary>
+    /// 账号生命周期四条变更各自留痕。northbound-api.md §审计 :842 明写「<c>user.create</c> /
+    /// <c>user.update</c> / <c>user.reset_password</c> / <c>user.delete</c>：账号变更本身必须留痕」，
+    /// requirements-traceability.md FR-OPS-02/可观测段也把「账号变更都落 NDJSON」列为契约。
+    /// 这是账号目录的问责线：谁开了这个号、谁改了它、谁重置了它的口令、谁把它删了——出问题时
+    /// 唯一能回答「是谁动的」的就是这几条审计。
+    ///
+    /// 但这四条此前**零断言**：<c>contract/auth_users_require_manage</c> 把增删改都走了一遍，
+    /// 却只断言操作成功与副作用（停用号登不进、列表里有它），从不查审计。把端点里任何一条
+    /// <c>WriteAudit(ctx, http, "user.*", …)</c> 删掉，账号操作照样成功、那条用例照样全绿，
+    /// 而对应变更在审计里彻底消失，没人会察觉。
+    ///
+    /// 用真实管理员账号（<c>SignInAsAsync</c> 建 admin，actor 才是真实账号 id——静态 API Token
+    /// 的身份是 api-token，钉不出「actor 是真实账号」这一点）对被操作的 <c>target1</c> 依次做
+    /// 建号 / 改名 / 重置口令 / 删号，四条断言各查一条 <c>action+target</c>，逐条扰动分别 FAIL：
+    /// 删 user.create 的 WriteAudit → 第一条查询 0 条；删 user.update → 第二条（含 before/after
+    /// 明细）查询 0 条；删 user.reset_password → 第三条；删 user.delete → 第四条。改名的 before/
+    /// after 明细还额外钉住「审计记下了改成了什么」，而不只是「有人点了」。
+    /// </summary>
+    private static Task AccountChangesAreAudited(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 真实管理员会话：审计 actor 才会是账号 id（FR-OPS-02 的要求）。
+            const string admin = "accountadmin";
+            var adminToken = await SignInAsAsync(t, host, admin, "admin", "accountadmin-pw-1");
+
+            const string target = "target1";
+
+            // ① 建号：账号目录里凭空多了一个人，必须留痕是谁建的。
+            var create = await host.Client.SendAsync(PostWith("/api/v1/users",
+                """{"id":"target1","displayName":"Target One","role":"operator","password":"target-pw-12345"}""",
+                adminToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, create.StatusCode, "the admin creates an account");
+
+            // ② 改名：只改显示名（角色/启用不变，不触发踢会话），审计要能对比出改了哪一处。
+            var update = await host.Client.SendAsync(PutWith("/api/v1/users/target1",
+                """{"displayName":"Renamed Target"}""", adminToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, update.StatusCode, "the admin renames the account");
+
+            // ③ 重置口令：会踢掉该号所有会话，是敏感操作，必须留痕。
+            var reset = await host.Client.SendAsync(PostWith("/api/v1/users/target1/reset-password",
+                """{"password":"target-new-pw-456"}""", adminToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, reset.StatusCode, "the admin resets the password");
+
+            // ④ 删号：账号目录里少了一个人，必须留痕是谁删的。
+            var delete = await host.Client.SendAsync(
+                DeleteWith("/api/v1/users/target1", adminToken), t.Ct);
+            t.Equal(HttpStatusCode.NoContent, delete.StatusCode, "the admin deletes the account");
+
+            // 逐条查审计：每条动作对 target 恰好一行。显式宽窗（from=2000&to=2100）把全部记录
+            // 圈进来，让断言只盯「有没有这条」而不受默认「此刻前 24h」时间窗影响。
+            async Task<JsonElement[]> AuditRowsAsync(string action)
+            {
+                using var doc = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get($"/api/v1/audit?action={action}&target={target}"
+                        + "&from=2000-01-01T00:00:00.000Z&to=2100-01-01T00:00:00.000Z&limit=100"),
+                    t.Ct));
+                return doc.RootElement.GetProperty("items").EnumerateArray().Select(e => e.Clone()).ToArray();
+            }
+
+            // ① user.create：谁建的、结果 ok。
+            var createRows = await AuditRowsAsync("user.create");
+            t.Ok(createRows.Length == 1
+                    && createRows[0].GetProperty("actor").GetString() == admin
+                    && createRows[0].GetProperty("result").GetString() == "ok",
+                $"creating an account is audited once under the admin who did it (got {createRows.Length}: "
+                + string.Join(", ", createRows.Select(r =>
+                    $"{r.GetProperty("actor").GetString()}/{r.GetProperty("result").GetString()}")) + ")");
+
+            // ② user.update：谁改的、结果 ok，且 before/after 记下了改名前后——审计区别于日志的核心。
+            var updateRows = await AuditRowsAsync("user.update");
+            t.Ok(updateRows.Length == 1
+                    && updateRows[0].GetProperty("actor").GetString() == admin
+                    && updateRows[0].GetProperty("result").GetString() == "ok",
+                $"updating an account is audited once under the admin who did it (got {updateRows.Length})");
+            if (updateRows.Length == 1)
+            {
+                var detail = updateRows[0].GetProperty("detail");
+                t.Equal("Target One", detail.GetProperty("before").GetProperty("displayName").GetString(),
+                    "the audit records the display name before the change");
+                t.Equal("Renamed Target", detail.GetProperty("after").GetProperty("displayName").GetString(),
+                    "the audit records the display name after the change");
+            }
+
+            // ③ user.reset_password：谁重置的、结果 ok。
+            var resetRows = await AuditRowsAsync("user.reset_password");
+            t.Ok(resetRows.Length == 1
+                    && resetRows[0].GetProperty("actor").GetString() == admin
+                    && resetRows[0].GetProperty("result").GetString() == "ok",
+                $"resetting a password is audited once under the admin who did it (got {resetRows.Length})");
+
+            // ④ user.delete：谁删的、结果 ok。
+            var deleteRows = await AuditRowsAsync("user.delete");
+            t.Ok(deleteRows.Length == 1
+                    && deleteRows[0].GetProperty("actor").GetString() == admin
+                    && deleteRows[0].GetProperty("result").GetString() == "ok",
+                $"deleting an account is audited once under the admin who did it (got {deleteRows.Length})");
         });
     }
 
