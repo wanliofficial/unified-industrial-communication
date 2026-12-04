@@ -61,6 +61,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
+        tests.Add(new TestCase("contract/audit_query_filters_by_actor", AuditQueryFiltersByActor));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -1250,6 +1251,58 @@ internal static class ContractTests
             var future = await QueryCountAsync(stamp.AddMinutes(1), stamp.AddMinutes(10));
             t.Ok(future == 0,
                 $"a window that starts after the write excludes it (At<From; got {future})");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §审计 :791 明写查询参数 <c>actor</c>（账号 id、`api-token`（静态令牌）
+    /// 或 `anonymous`（认证失败））只返回该执行者的记录。<c>AuditLog.Matches</c> 用一行
+    /// <c>OrdinalIgnoreCase</c> 比较落实它（:285），但这个维度**全测试套件从未真正绑定**：
+    /// 唯一发送过 <c>actor=</c> 的 <c>contract/forbidden_audit_dedupes_by_actor_and_path</c>
+    /// 只播种了 `viewer4` 一个账号，删掉这行过滤它照样返回 2 条——因为库里本来就只有
+    /// `viewer4` 的记录。也就是说「按执行者过滤」此前是零有效断言：删掉这行，端点会无视
+    /// `actor=`、把所有人都倒出来，而响应仍是 200，「只看某个账号干过什么」这个最常用的
+    /// 追责视角静默失效，没人会察觉。
+    ///
+    /// 用两个**不同**执行者各写一次同一个点位，留下两条 <c>action=point.write</c>：
+    /// 静态 API Token（<c>Post</c> 默认带 <c>contract-token</c>）→ actor=`api-token`；
+    /// 真实 operator 账号（<c>SignInAsAsync</c> 建号并登录，operator 角色含 `point.write`）
+    /// → actor=该账号 id。然后按账号过滤只应剩它那一条——既证明**排除**了 api-token 的另一条，
+    /// 也证明**包含**了它自己的记录。删掉 actor 过滤这一行 → 查询变成 2 条（api-token +
+    /// operator-audit），断言红。
+    /// </summary>
+    private static Task AuditQueryFiltersByActor(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // operator 角色显式含 point.write（见 Roles.Table），因此会话写入会真的成功并留痕。
+            const string operatorId = "operator-audit";
+            var operatorToken = await SignInAsAsync(t, host, operatorId, "operator", "operator-pw-audit");
+
+            const string writeBody =
+                """{ "writes": [ { "point": "temp", "value": { "type": "float64", "num": 50 } } ] }""";
+
+            // ① 静态 API Token 写一次 → actor="api-token"。
+            var apiWrite = await host.Client.SendAsync(Post("/api/v1/points/v1/write", writeBody), t.Ct);
+            t.Equal(HttpStatusCode.OK, apiWrite.StatusCode,
+                "the static API token writes and is audited as 'api-token'");
+
+            // ② operator 会话写一次 → actor=operatorId。
+            var sessionWrite = await host.Client.SendAsync(
+                PostWith("/api/v1/points/v1/write", writeBody, operatorToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, sessionWrite.StatusCode,
+                "the operator session writes and is audited under its own account id");
+
+            // 按 operator 账号过滤：只应剩它那一条，而不是 api-token 的另一条。
+            using var doc = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get($"/api/v1/audit?action=point.write&actor={operatorId}"), t.Ct));
+            var items = doc.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            t.Ok(items.Length == 1
+                    && items[0].GetProperty("actor").GetString() == operatorId,
+                $"actor narrows to the one write by that account (got {items.Length}: "
+                + string.Join(", ", items.Select(i => i.GetProperty("actor").GetString())) + ")");
         });
     }
 
