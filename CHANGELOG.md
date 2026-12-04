@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **管理 API 响应条数上限的回归测试**（资源滥用/输入校验）：`GET /api/v1/logs` 用
+  `if limit > 2000 { limit = 2000 }`、`GET /api/v1/points` 用 `if limit > 1000 { limit = 1000 }`
+  夹取单次响应条数，但**此前都没有测试**——去掉上界后，客户端用 `?limit=999999` 就能让
+  单条请求拉取远超需要的日志/点位，响应体积与后端逐条组装的工作同时放大（与 `writeBatch`
+  的 100 条目上限同类）。新增 `TestLogsLimitClamp`、`TestPointsLimitClamp`：用 `fakeBackend`
+  记录实际传入后端的 limit，断言夹取到 2000 / 1000、默认值 200 / 100 生效、边界值
+  （恰好 2000 / 1000）不误伤。两个变异体（各自把上界改成 `> 999999`）均先编译通过再变红、
+  还原复绿。
 - **管理 API 批量写入条目数上限的回归测试**（资源滥用/输入校验）：`POST /api/v1/points/{device}/write`
   的 `writeBatch` 用 `if len(body.Writes) > 100` 限制单次批量写入的条目数，但**此前没有
   任何测试**——去掉上界或把一百放宽到十万都不会被发现。每条写入都会进 `doWrite` 的逐项

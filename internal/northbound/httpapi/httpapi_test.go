@@ -70,6 +70,11 @@ type fakeBackend struct {
 	// probeQuery 记录最近一次调用入参，供路由/handler 测试断言。
 	probeQuery ProbeQuery
 
+	// logsLimit / pointsLimit 记录最近一次 Logs / Points 的 limit 入参，供
+	// 「httpapi 层在调用后端前夹取响应条数上限」的测试断言。
+	logsLimit   int
+	pointsLimit int
+
 	auditLog []audit.Record
 	auditOff bool
 	// auditState 是 required 模式门控的可控状态；auditProbe 控制探测结果。
@@ -97,6 +102,7 @@ func (f *fakeBackend) Version() VersionInfo { return f.version }
 func (f *fakeBackend) Leader() LeaderInfo   { return f.leader }
 func (f *fakeBackend) Metrics() string      { return f.metrics }
 func (f *fakeBackend) Logs(device, level string, limit int) []obs.Entry {
+	f.logsLimit = limit
 	return f.logs
 }
 
@@ -123,6 +129,7 @@ func (f *fakeBackend) Device(id string) (DeviceView, bool) {
 }
 
 func (f *fakeBackend) Points(fl PointFilter) []model.Sample {
+	f.pointsLimit = fl.Limit
 	var out []model.Sample
 	for _, s := range f.samples {
 		if fl.Device != "" && s.DeviceID != fl.Device {
@@ -1493,6 +1500,58 @@ func TestWriteBatchCap(t *testing.T) {
 	}
 	if called {
 		t.Fatal("over-limit write batch still reached the backend (unbounded work)")
+	}
+}
+
+// TestLogsLimitClamp：/api/v1/logs 的 limit 必须在 2000 处夹取。没有夹取时，
+// 客户端可用 ?limit=999999 让单条请求拉取远超需要的日志——响应体积与后端逐条
+// 组装的工作都被放大（与 writeBatch 的条目上限同类）。断言实际传到后端的 limit。
+func TestLogsLimitClamp(t *testing.T) {
+	s, be := newServer(t, Options{})
+	for _, tc := range []struct {
+		q    string
+		want int
+	}{
+		{"?limit=999999", 2000},
+		{"?limit=2000", 2000},
+		{"?limit=50", 50},
+		{"", 200}, // 默认
+	} {
+		be.logsLimit = -1
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/logs"+tc.q, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%q: code = %d body = %s", tc.q, rec.Code, rec.Body.String())
+		}
+		if be.logsLimit != tc.want {
+			t.Fatalf("%q: logs limit passed to backend = %d, want %d", tc.q, be.logsLimit, tc.want)
+		}
+	}
+}
+
+// TestPointsLimitClamp：/api/v1/points 的 limit 必须在 1000 处夹取（默认 100）。
+// 该端点是「跨设备扫点位」的入口，没有上界时 ?limit=999999 会让单请求拉取整个
+// 站点所有点位并逐条序列化。断言实际传到后端的 PointFilter.Limit。
+func TestPointsLimitClamp(t *testing.T) {
+	s, be := newServer(t, Options{})
+	for _, tc := range []struct {
+		q    string
+		want int
+	}{
+		{"?limit=999999", 1000},
+		{"?limit=1000", 1000},
+		{"?limit=10", 10},
+		{"", 100}, // 默认
+	} {
+		be.pointsLimit = -1
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/points"+tc.q, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%q: code = %d body = %s", tc.q, rec.Code, rec.Body.String())
+		}
+		if be.pointsLimit != tc.want {
+			t.Fatalf("%q: points limit passed to backend = %d, want %d", tc.q, be.pointsLimit, tc.want)
+		}
 	}
 }
 
