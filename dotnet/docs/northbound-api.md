@@ -1038,7 +1038,12 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 布尔）。serial 这一支是**纯文件系统判断**（`exists = !string.IsNullOrEmpty(port) && File.Exists(port)`），
 不依赖网络、可在本机稳定断言，由 `contract/diagnostics_network_checks_serial_port_existence`
 钉住——真实临时文件报 `exists=true`、从未创建的路径报 `exists=false`，把 `File.Exists` 删掉
-或改成常量都会 FAIL。tcp 支依赖真实网络，未做自动断言，只在用例注释里说明为什么绕开。
+或改成常量都会 FAIL。tcp 这一支同样能在本机确定地钉住，不依赖外网：`dnsOk` 与 `tcpOk`
+各有「成功 / 失败」两侧，由 `contract/diagnostics_network_checks_tcp_dns_and_connect` 用
+**回环 + 真实监听器 + 必然解析失败的主机名**造出——`127.0.0.1`（IP 字面量，解析不查 DNS）
+对上真实监听的端口 → `dnsOk=true`、`tcpOk=true`；先绑定再释放的端口 → `tcpOk=false`
+（连接被拒）；单个超长标签的非法主机名 → `dnsOk=false`（解析器当场判 `label too long`）。
+四条断言各绑一处独立表达式，把任一侧写成常量都会被另一侧抓出来。
 
 ## SSE
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -165,6 +166,8 @@ internal static class ContractTests
             DiagnosticsNetworkReportsChannel));
         tests.Add(new TestCase("contract/diagnostics_network_checks_serial_port_existence",
             DiagnosticsNetworkChecksSerialPortExistence));
+        tests.Add(new TestCase("contract/diagnostics_network_checks_tcp_dns_and_connect",
+            DiagnosticsNetworkChecksTcpDnsAndConnect));
         tests.Add(new TestCase("contract/logs_endpoint_filters_by_level_and_device",
             LogsEndpointFiltersByLevelAndDevice));
     }
@@ -6406,6 +6409,160 @@ internal static class ContractTests
                 Get("/api/v1/diagnostics/network?device=missing"), t.Ct));
             t.Equal(false, missing.RootElement.GetProperty("exists").GetBoolean(),
                 "an absent port path is reported as missing (File.Exists is actually consulted)");
+        });
+    }
+
+    /// <summary>
+    /// 同一个诊断端点 <c>GET /api/v1/diagnostics/network</c> 的 <b>tcp 分支</b>此前同样零断言：
+    /// serial 分支已由 <c>contract/diagnostics_network_checks_serial_port_existence</c> 钉住，
+    /// 而 tcp 分支（<c>dnsOk</c> / <c>tcpOk</c>）此前被注释以「依赖网络、不稳定」为由绕开。这个
+    /// 判断可以绕开：DNS 与 TCP 探测都能用**回环 + 真实监听器 + 必然解析失败的主机名**完全确定地
+    /// 造出，不依赖外网。两个字段各有「成功 / 失败」两侧，任何一侧写成常量都会被另一侧抓出来——
+    /// 这就是「通道连通性检查」真正在探测、而不是回一个固定值。
+    ///
+    /// 三条通道各钉一个分支（设备设 <c>Enabled=false</c>，只让端点的探测去连，调度器不掺和）：
+    /// - <c>tcp-live</c>：host=127.0.0.1 + 真实监听的端口 → <c>dnsOk=true</c>、<c>tcpOk=true</c>
+    ///   （IP 字面量解析不查 DNS；端口上真有监听器）；
+    /// - <c>tcp-dead</c>：127.0.0.1 + 先绑定再释放的端口 → <c>tcpOk=false</c>（连接被拒）；
+    /// - <c>tcp-nodns</c>：单个超长标签的非法主机名 → <c>dnsOk=false</c>（解析器当场判
+    ///   <c>label too long</c>，不查外网）。
+    /// 四条断言各绑一条独立表达式，分别扰动分别 FAIL：<c>dnsOk</c> 写死 false → ① 红；
+    /// <c>tcpOk</c> 写死 false → ② 红；把 TCP catch 里的 false 改成 true → ③ 红；把 DNS catch
+    /// 里的 false 改成 true → ④ 红。
+    /// </summary>
+    private static Task DiagnosticsNetworkChecksTcpDnsAndConnect(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 真实监听器：连接握手成功即 tcpOk=true。accept 后立刻关闭，让端点自检的 Modbus 读
+            // 尽快拿到 EOF，而不是一直挂到超时。
+            var live = new TcpListener(IPAddress.Loopback, 0);
+            live.Start();
+            var livePort = ((IPEndPoint)live.LocalEndpoint).Port;
+            using var acceptCts = CancellationTokenSource.CreateLinkedTokenSource(t.Ct);
+            var acceptLoop = Task.Run(async () =>
+            {
+                try
+                {
+                    while (!acceptCts.IsCancellationRequested)
+                    {
+                        using var client = await live.AcceptTcpClientAsync(acceptCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+            });
+
+            // 先绑定再立即释放的端口：之后连它必然被本机拒绝（没有监听者）。
+            var dead = new TcpListener(IPAddress.Loopback, 0);
+            dead.Start();
+            var deadPort = ((IPEndPoint)dead.LocalEndpoint).Port;
+            dead.Stop();
+
+            // 单个超长标签：解析器当场判非法，不查外网；用 IP 字面量能解析成功做正侧对照。
+            var badHost = new string('a', 300);
+
+            try
+            {
+                var config = new ConfigDocument
+                {
+                    SchemaVersion = 1,
+                    Site = "contract-site",
+                    Description = "tcp connectivity probe",
+                    Channels = new List<Channel>
+                    {
+                        new()
+                        {
+                            Id = "tcp-live", Name = "有人听", Protocol = "modbus-tcp", Transport = "tcp",
+                            Host = "127.0.0.1", Port = livePort,
+                            Timeout = TimeSpan.FromMilliseconds(300),
+                            ConnectTimeout = TimeSpan.FromMilliseconds(300),
+                        },
+                        new()
+                        {
+                            Id = "tcp-dead", Name = "没人听", Protocol = "modbus-tcp", Transport = "tcp",
+                            Host = "127.0.0.1", Port = deadPort,
+                            Timeout = TimeSpan.FromMilliseconds(300),
+                            ConnectTimeout = TimeSpan.FromMilliseconds(300),
+                        },
+                        new()
+                        {
+                            Id = "tcp-nodns", Name = "解析不了", Protocol = "modbus-tcp", Transport = "tcp",
+                            Host = badHost, Port = 502,
+                            Timeout = TimeSpan.FromMilliseconds(300),
+                            ConnectTimeout = TimeSpan.FromMilliseconds(300),
+                        },
+                    },
+                    Devices = new List<Device>
+                    {
+                        new()
+                        {
+                            Id = "live-dev", Name = "在听", ChannelId = "tcp-live", Enabled = false,
+                            Points = new List<Point>
+                            {
+                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            },
+                        },
+                        new()
+                        {
+                            Id = "dead-dev", Name = "没人听", ChannelId = "tcp-dead", Enabled = false,
+                            Points = new List<Point>
+                            {
+                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            },
+                        },
+                        new()
+                        {
+                            Id = "nodns-dev", Name = "解析不了", ChannelId = "tcp-nodns", Enabled = false,
+                            Points = new List<Point>
+                            {
+                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            },
+                        },
+                    },
+                    Northbound = new NorthboundOptions
+                    {
+                        Rest = new RestOptions
+                        {
+                            Enabled = true,
+                            Listen = "127.0.0.1:18080",
+                            Token = TokenRef,
+                        },
+                    },
+                    Storage = new StorageOptions
+                    {
+                        DataDir = "./data",
+                        OutboxFlushInterval = TimeSpan.FromMilliseconds(50),
+                    },
+                };
+
+                await using var host = await Host.StartAsync(t, () => config);
+
+                using var liveResp = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/diagnostics/network?device=live-dev"), t.Ct));
+                var liveJson = liveResp.RootElement;
+                t.Equal(true, liveJson.GetProperty("dnsOk").GetBoolean(),
+                    "a loopback IP literal resolves without any external DNS");
+                t.Equal(true, liveJson.GetProperty("tcpOk").GetBoolean(),
+                    "a listening loopback port reports a successful connect");
+
+                using var deadResp = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/diagnostics/network?device=dead-dev"), t.Ct));
+                t.Equal(false, deadResp.RootElement.GetProperty("tcpOk").GetBoolean(),
+                    "a closed loopback port reports a refused connect");
+
+                using var nodnsResp = await ReadJsonAsync(t, await host.Client.SendAsync(
+                    Get("/api/v1/diagnostics/network?device=nodns-dev"), t.Ct));
+                t.Equal(false, nodnsResp.RootElement.GetProperty("dnsOk").GetBoolean(),
+                    "an invalid hostname fails DNS resolution instead of being reported as reachable");
+            }
+            finally
+            {
+                acceptCts.Cancel();
+                try { await acceptLoop.ConfigureAwait(false); } catch { }
+                live.Stop();
+            }
         });
     }
 

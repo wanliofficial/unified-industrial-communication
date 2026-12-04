@@ -12,7 +12,19 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**509 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/health_points_split_good_stale_bad`）。
+当前测试基线：**510 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/diagnostics_network_checks_tcp_dns_and_connect`）。
+全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是诊断端点 `/api/v1/diagnostics/network` 的 **tcp 分支**
+（`dnsOk` / `tcpOk`）一处**文档点名、此前被主动绕开**的分支：上一轮给 serial 分支补了断言，却把 tcp 分支写成「依赖真实网络、
+未做自动断言」。这个判断可以绕开——DNS 与 TCP 探测都能用**回环 + 真实监听器 + 必然解析失败的主机名**完全确定地造出，不依赖
+外网。两个字段各有「成功 / 失败」两侧，任何一侧写成常量都会被另一侧抓出来，而既有用例只覆盖设备/通道解析，tcp 分支此前零断言。
+新增 `contract/diagnostics_network_checks_tcp_dns_and_connect`：三条 tcp 通道各钉一个分支（设备设 `Enabled=false`，只让端点的
+探测去连，调度器不掺和）——`tcp-live`（host=127.0.0.1 + 真实监听端口 → `dnsOk=true`、`tcpOk=true`）、`tcp-dead`（127.0.0.1 +
+先绑定再释放的端口 → `tcpOk=false`，连接被拒）、`tcp-nodns`（单个超长标签的非法主机名 → `dnsOk=false`）。四条断言各绑一条
+独立表达式，分别扰动分别 FAIL：`dnsOk` 写死 false → `expected <True>, got <False>`；`tcpOk` 写死 false →
+`expected <True>, got <False>`；TCP catch 的 false 改 true → `expected <False>, got <True>`；DNS catch 的 false 改 true →
+`expected <False>, got <True>`。分组 `contract/*` 100、总基线 510（带 `--opcua` 全量：510 passed；不带 `--opcua`：506 passed + 4 skipped）。
+
+上一轮（509 条、**新增 1 条** `contract/health_points_split_good_stale_bad`）。
 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是健康检查 `/api/v1/health` 的 **点位质量三向聚合**
 一处**文档点名、零断言**的维度：northbound-api.md §健康 :236 的示例把点位拆成 `points.total/good/stale/bad`，
 `Scheduler.Health` 里是三条独立表达式——good = `Quality == Good`、stale = `Quality == Stale`、bad = `Quality is not (Good or Stale)`。
