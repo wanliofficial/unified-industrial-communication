@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **配置端点 body 上限的行为回归测试**（资源滥用/输入校验）：配置的 validate/apply/staged
+  走 `readConfig`（`http.MaxBytesReader` → `io.ReadAll`），与其它端点的 `json.Decoder` 是
+  **不同**的读 body 路径，但**此前没有任何行为测试**。静态守护 `TestMaxBytesReaderSites` 只钉
+  住「`MaxBytesReader` 调用存在」，挡不住「把上限调成天文数字」这种变异——那样 `io.ReadAll`
+  会把整段超大 body 读进内存（一次 OOM 攻击）。新增 `TestReadConfigBodyLimit`：用很小的
+  `MaxBodyBytes` 放大，合法小配置放行、超过上限的 body 必须以 400 拒绝。变异体把 `readConfig`
+  的上限改成 `1<<40`（此时静态守护仍通过）时该测试变红、还原复绿，正好补上静态守护覆盖不到、
+  却决定「一次配置 POST 会不会 OOM」的那一格。
 - **管理 API 响应条数上限的回归测试**（资源滥用/输入校验）：`GET /api/v1/logs` 用
   `if limit > 2000 { limit = 2000 }`、`GET /api/v1/points` 用 `if limit > 1000 { limit = 1000 }`
   夹取单次响应条数，但**此前都没有测试**——去掉上界后，客户端用 `?limit=999999` 就能让

@@ -1555,6 +1555,31 @@ func TestPointsLimitClamp(t *testing.T) {
 	}
 }
 
+// TestReadConfigBodyLimit：配置端点走的是 `readConfig`（MaxBytesReader → io.ReadAll），
+// 与其它端点的 json.Decoder 是**不同**的读 body 路径。静态守护
+// （TestMaxBytesReaderSites）只钉住「MaxBytesReader 存在」，却挡不住「把上限调成
+// 天文数字」这种变异——那样 io.ReadAll 会把整段超大 body 读进内存（一次 OOM 攻击）。
+// 这里用一个很小的 MaxBodyBytes 放大：合法的小配置放行、超过上限的 body 必须以
+// 400 拒绝（MaxBytesReader 在读超限时让 io.ReadAll 返回错误），堵住无界读取。
+func TestReadConfigBodyLimit(t *testing.T) {
+	s, _ := newServer(t, Options{MaxBodyBytes: 16})
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/config/validate", strings.NewReader(body)))
+		return rec
+	}
+
+	// 合法的小配置（<= 16 字节）：放行。
+	if rec := post(`{"a":1}`); rec.Code != http.StatusOK {
+		t.Fatalf("small config: code = %d body = %s", rec.Code, rec.Body.String())
+	}
+	// 超过 MaxBodyBytes：必须 400（而不是把整段 body 读完再交给后端）。
+	big := `{"site":"` + strings.Repeat("x", 64) + `"}`
+	if rec := post(big); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized config body: code = %d body = %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAlarmStream(t *testing.T) {
 	s, be := alarmServer(t)
 	srv := httptest.NewServer(s)
