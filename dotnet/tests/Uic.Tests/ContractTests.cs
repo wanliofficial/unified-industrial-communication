@@ -56,6 +56,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/pagination_cursor_is_validated", PaginationCursorIsValidated));
         tests.Add(new TestCase("contract/api_requires_bearer_token", ApiRequiresBearerToken));
         tests.Add(new TestCase("contract/devices_and_points_are_listed", DevicesAndPointsAreListed));
+        tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -923,6 +924,63 @@ internal static class ContractTests
                 Get("/api/v1/points?quality=good"), t.Ct));
             t.Ok(filtered.RootElement.GetProperty("items").GetArrayLength() >= 1,
                 "a known quality code still filters normally");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §设备与点位 :471 明写设备列表「含运行态、成功率、P95」，但既有
+    /// <c>contract/devices_and_points_are_listed</c> 只断言了 id / protocol / points 几项，
+    /// <c>stats.successRate</c> 与 <c>stats.p95DurationMs</c> 全测试套件零断言。它们是控制台
+    /// 设备卡片上「健康度」与「响应耗时」的唯一数据源：成功率写死成 1.0，一台一直在读失败
+    /// （地址错、超时）的设备也会被画成满绿；P95 写死成 0，则「这台是不是变慢了」永远看不出来。
+    ///
+    /// 构造一台会失败一次的虚拟设备：<c>labels.fault=address</c> + <c>faultAt=1</c> 让第 1 次
+    /// 读抛地址错——地址错**不计入熔断**（见 <c>DeviceActor.Fail</c>：地址错是点表配置问题，
+    /// 算进熔断会让一个点位写错拖垮整台设备），状态回到 collecting、链路继续读，于是
+    /// <c>readsFailed</c> 停在 1、<c>readsTotal</c> 持续增长、<c>successRate=(total-failed)/total &lt; 1</c>。
+    ///
+    /// 三条断言各自对应一处独立代码：失败被计数（<c>_readsFailed</c> 自增）、成功率是按计数器
+    /// 算出的真值（不是常数 1）、P95 是真实测得的时长（不是常数 0）。
+    /// </summary>
+    private static Task DeviceStatsReportSuccessRateAndP95(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var config = WithMode("const");
+            // 注入一次地址错：第 1 次读失败，之后链路照常（地址错不触发熔断）。
+            config.Devices[0].Labels["fault"] = "address";
+            config.Devices[0].Labels["faultAt"] = "1";
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // 轮询到「至少一次失败 + 至少一次成功」：只有 total >= 2 时 (total-failed)/total
+            // 才严格落在 (0,1)，能把它和写死的常数 1 区分开。
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            var stats = default(JsonElement);
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                using var devices = await ReadJsonAsync(t,
+                    await host.Client.SendAsync(Get("/api/v1/devices"), t.Ct));
+                stats = devices.RootElement.GetProperty("items")[0].GetProperty("stats").Clone();
+                if (stats.GetProperty("readsFailed").GetInt64() >= 1 &&
+                    stats.GetProperty("readsTotal").GetInt64() >= 2)
+                    break;
+                await Task.Delay(100, t.Ct);
+            }
+
+            var total = stats.ValueKind == JsonValueKind.Object ? stats.GetProperty("readsTotal").GetInt64() : 0;
+            var failed = stats.ValueKind == JsonValueKind.Object ? stats.GetProperty("readsFailed").GetInt64() : 0;
+            var rate = stats.ValueKind == JsonValueKind.Object ? stats.GetProperty("successRate").GetDouble() : -1;
+            var p95 = stats.ValueKind == JsonValueKind.Object ? stats.GetProperty("p95DurationMs").GetDouble() : -1;
+
+            // ① 注入的这次读失败真的被计入失败数（否则成功率永远是满分）。
+            t.Ok(failed >= 1,
+                $"the injected read failure is counted (total={total}, failed={failed})");
+            // ② 成功率是按 (reads-failed)/reads 算出来的真值，不是写死的常数 1。
+            t.Close(Math.Round((total - failed) / (double)total, 4), rate, 1e-9,
+                $"successRate is (reads-failed)/reads, not a constant (total={total}, failed={failed}, rate={rate})");
+            // ③ P95 是真实测得的读耗时，而不是永远 0。
+            t.Ok(p95 > 0, $"p95DurationMs measures real read durations (got {p95})");
         });
     }
 
