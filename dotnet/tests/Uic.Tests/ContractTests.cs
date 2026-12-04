@@ -133,6 +133,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/sse_hello_echoes_subscription", SseHelloEchoesSubscription));
         tests.Add(new TestCase("contract/sse_heartbeat_is_sent_when_idle", SseHeartbeatIsSentWhenIdle));
         tests.Add(new TestCase("contract/metrics_export_runtime_series", MetricsExportRuntimeSeries));
+        tests.Add(new TestCase("contract/samples_published_counter_is_exported", SamplesPublishedCounterIsExported));
         tests.Add(new TestCase("contract/outbox_pending_gauge_reflects_a_real_backlog", OutboxPendingGaugeReflectsARealBacklog));
         tests.Add(new TestCase("contract/audit_write_failures_metric_reports_degradation", AuditWriteFailuresMetricReportsDegradation));
         tests.Add(new TestCase("contract/stream_filters_by_point_pattern", StreamFiltersByPointPattern));
@@ -4947,6 +4948,95 @@ internal static class ContractTests
             // 未配置任何北向 sink 时队列必须稳定在 0，而不是缺失：缺失会被当成「没上报」。
             t.Equal(0d, MetricValue(body, "uic_outbox_pending"), "the outbox backlog is exported even at zero");
         });
+    }
+
+    /// <summary>
+    /// architecture.md :208 与 requirements-traceability.md FR-OPS-05 都把「样本发布」列为
+    /// <c>/api/v1/metrics</c> 的一条序列，但 <c>uic_samples_published_total</c> 此前只在
+    /// <c>SampleFanout</c> 里自增、全测试套件零断言。它是「原始采样速率」与「按质量分布」的
+    /// 唯一数据源：序列缺失、<c>device</c> / <c>quality</c> 标签写错、或计数不走时，看板上的
+    /// 「每秒样本数」「坏质量占比」要么是空的、要么是错的，而采集本身照常跑——不会有人发现
+    /// 监控塌了，等到要靠它判断「哪台设备掉数」时才发现那条线根本不存在。
+    ///
+    /// 注意 <c>SampleFanout.Publish</c> 在没有任何 sink 时直接 return（那是「样本没发出去」的
+    /// 正确语义），所以这里必须开 journal 让它成为一个真实的 outbox sink，计数器才会自增；
+    /// 既有的 <c>contract/metrics_export_runtime_series</c> 用的是无 sink 的最小配置，那里
+    /// 这条序列根本不会出现，也就无法断言。
+    /// </summary>
+    private static Task SamplesPublishedCounterIsExported(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var config = WithStorage(WaveConfig(), new StorageOptions { Journal = true });
+            await using var host = await Host.StartAsync(t, () => config);
+            await WaitForPointAsync(host, "v1", "temp", t);
+
+            // 轮询到计数器出现且 >= 1：正弦波形保证订阅后持续有新样本。
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            var body = string.Empty;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                body = await host.Client.GetStringAsync("/api/v1/metrics", t.Ct);
+                if (MetricSeries(body, "uic_samples_published_total")
+                    .Any(s => s.Labels.GetValueOrDefault("device") == "v1" && s.Value >= 1))
+                    break;
+                await Task.Delay(50, t.Ct);
+            }
+
+            var published = MetricSeries(body, "uic_samples_published_total");
+            var perDevice = published.Where(s => s.Labels.GetValueOrDefault("device") == "v1").ToList();
+
+            // ① 按 device 分出独立序列：device 标签或取值写错，抓取端就按错误维度聚合。
+            t.Ok(perDevice.Count == 1,
+                $"uic_samples_published_total is exported per device (got {published.Count} series)");
+            // ② 计数真的随样本走动，而不是一条挂在 0 上的空序列。
+            t.Ok(perDevice.Count == 1 && perDevice[0].Value >= 1,
+                $"uic_samples_published_total reflects published samples (got {(perDevice.Count == 1 ? perDevice[0].Value : -1)})");
+            // ③ quality 标签是样本自身的线上质量码，不是写死的常量（否则「坏质量占比」永远为 0）。
+            t.Equal("good",
+                perDevice.Count == 1 ? perDevice[0].Labels.GetValueOrDefault("quality") : null,
+                "the counter carries the sample's wire quality instead of a hardcoded one");
+        });
+    }
+
+    /// <summary>
+    /// 解析一条（可带标签的）指标序列的全部时间线，返回 (标签集合, 数值) 列表。
+    /// <see cref="MetricValue"/> 只认无标签、值直接到行尾的序列，遇到 <c>{...}</c> 会把它当成
+    /// 数值报错；这里专门用于 <c>uic_samples_published_total{device=...,quality=...}</c>
+    /// 这类按标签分组的计数器。名称必须精确匹配（后面紧跟空白或 <c>{</c>），
+    /// 避免把 <c>uic_x_total_bucket</c> 当成 <c>uic_x_total</c>。
+    /// </summary>
+    private static List<(Dictionary<string, string> Labels, double Value)> MetricSeries(
+        string body, string name)
+    {
+        var result = new List<(Dictionary<string, string>, double)>();
+        foreach (var line in body.Split('\n'))
+        {
+            if (line.Length == 0 || line[0] == '#') continue;
+            if (!line.StartsWith(name, StringComparison.Ordinal)) continue;
+
+            var rest = line[name.Length..];
+            if (rest.Length == 0 || (rest[0] != ' ' && rest[0] != '{')) continue;
+
+            var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (rest[0] == '{')
+            {
+                var close = rest.IndexOf('}');
+                if (close < 0) continue;
+                foreach (var pair in rest[1..close].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = pair.IndexOf('=');
+                    if (eq < 0) continue;
+                    labels[pair[..eq].Trim()] = pair[(eq + 1)..].Trim().Trim('"');
+                }
+                rest = rest[(close + 1)..];
+            }
+
+            if (double.TryParse(rest.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+                result.Add((labels, value));
+        }
+
+        return result;
     }
 
     /// <summary>

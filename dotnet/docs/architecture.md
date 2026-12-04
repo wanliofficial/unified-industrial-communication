@@ -205,7 +205,7 @@ Configured ──start──► Connecting ──probe ok──► Collecting
 
 ## 观测
 
-- `/api/v1/metrics` 输出 Prometheus 文本：采集次数、失败按错误分类、样本发布、队列积压（`uic_outbox_pending` 是**当前等待投递的记录数**，反映真实积压而不是常数 0——`contract/outbox_pending_gauge_reflects_a_real_backlog` 构造一段只入队不投递的积压来钉住）；
+- `/api/v1/metrics` 输出 Prometheus 文本：采集次数、失败按错误分类、样本发布（`uic_samples_published_total`，按 `device`/`quality` 分组的采样速率与质量分布——`contract/samples_published_counter_is_exported` 钉住它按设备分出序列、计数随样本走动、quality 标签是样本自身的线上质量码；注意它只在有 sink 时自增）、队列积压（`uic_outbox_pending` 是**当前等待投递的记录数**，反映真实积压而不是常数 0——`contract/outbox_pending_gauge_reflects_a_real_backlog` 构造一段只入队不投递的积压来钉住）；
 - `/api/v1/logs` 读环形缓冲（默认 2000 条），支持按级别（最低级别）、设备过滤，`limit` 截断（`contract/logs_endpoint_filters_by_level_and_device` 钉住）；
 - `/api/v1/diagnostics/bundle` 打包配置、日志、指标与环境信息，便于贴工单；
 - 启动顺序固定：**先读配置（失败就别启动）→ 起采集 → 起北向**，
