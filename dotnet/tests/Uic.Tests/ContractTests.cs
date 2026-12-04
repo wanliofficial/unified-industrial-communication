@@ -59,6 +59,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/device_stats_report_success_rate_and_p95", DeviceStatsReportSuccessRateAndP95));
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
+        tests.Add(new TestCase("contract/health_points_split_good_stale_bad", HealthPointsSplitByQuality));
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
         tests.Add(new TestCase("contract/audit_query_filters_by_actor", AuditQueryFiltersByActor));
@@ -1129,6 +1130,127 @@ internal static class ContractTests
             // ④ 越过熔断阈值的那台算故障。
             t.Equal(1, devices.GetProperty("faulted").GetInt32(),
                 "the device past the breaker threshold is faulted");
+        });
+    }
+
+    /// <summary>
+    /// northbound-api.md §健康 :236 的示例把点位按质量拆成 <c>points.total/good/stale/bad</c>。
+    /// <c>Scheduler.Health</c> 里这是三条独立表达式：good = `Quality == Good`、stale =
+    /// `Quality == Stale`、bad = `Quality is not (Good or Stale)`。但既有健康用例只断言了设备
+    /// 分桶，<c>points</c> 这三个质量桶**全测试套件零断言**——把 stale 那行写成 `== Good`、
+    /// 或把 bad 的 `is not (Good or Stale)` 放宽成 `is not Good`（把 stale 也算进 bad），
+    /// 现有用例照样全绿，而看板从此分不清「确实坏」和「只是没收到报文」。
+    ///
+    /// 三种质量都用**真实数据源**造，不靠 seed：Good 用虚拟设备（正常读回）；Bad 用
+    /// <c>fault=bad</c> 的虚拟设备（每次读都回 Bad）；Stale 只能来自「订阅了但从未收到报文」
+    /// 的南向设备——MQTT 驱动在首条报文前报 Stale（protocol-status.md §3.5），虚拟驱动不产生
+    /// Stale。三台设备各一个点位，先轮询缓存直到三种质量都出现过，再抓 <c>/health</c>。
+    /// 三条断言各绑一条聚合表达式，分别扰动分别 FAIL：good 谓词改成 Uncertain → 0（`expected
+    /// &lt;1&gt;, got &lt;0&gt;`）；stale 谓词改成 Uncertain → 0；bad 的 `is not (Good or Stale)` 放宽成
+    /// `is not Good` → 2（把 stale 也数进去，`expected &lt;1&gt;, got &lt;2&gt;`）。
+    /// </summary>
+    private static Task HealthPointsSplitByQuality(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // Stale 的真实来源：订阅成功但一条报文都没有的 MQTT 南向设备。
+            await using var broker = new FakeMqttBroker();
+
+            var config = new ConfigDocument
+            {
+                SchemaVersion = 1,
+                Site = "contract-site",
+                Description = "points good/stale/bad split",
+                Channels = new List<Channel>
+                {
+                    new() { Id = "virt-bus", Name = "虚拟总线", Protocol = "virtual", Transport = "none" },
+                    new()
+                    {
+                        Id = "broker", Name = "MQTT 订阅", Protocol = MqttClientDriver.Protocol,
+                        Transport = "tcp", Host = "127.0.0.1", Port = broker.Port,
+                    },
+                },
+                Devices = new List<Device>
+                {
+                    new()
+                    {
+                        Id = "good-dev", Name = "正常", ChannelId = "virt-bus",
+                        Interval = TimeSpan.FromMilliseconds(200),
+                        Labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["mode"] = "const" },
+                        Points = new List<Point>
+                        {
+                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                        },
+                    },
+                    new()
+                    {
+                        Id = "bad-dev", Name = "坏值", ChannelId = "virt-bus",
+                        Interval = TimeSpan.FromMilliseconds(200),
+                        // 阈值抬高，让它一直「坏但未熔断」地持续产出 Bad，而不是很快进入 Faulted。
+                        FailureThreshold = 1000,
+                        Labels = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["mode"] = "const", ["fault"] = "bad",
+                        },
+                        Points = new List<Point>
+                        {
+                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                        },
+                    },
+                    new()
+                    {
+                        Id = "stale-dev", Name = "从未收到报文", ChannelId = "broker",
+                        Interval = TimeSpan.FromMilliseconds(200),
+                        FailureThreshold = 1000,
+                        Points = new List<Point>
+                        {
+                            new() { Id = "p", Name = "p", Address = Address.Symbol("plant/line1/temp"), DataType = DataType.Float64 },
+                        },
+                    },
+                },
+                Northbound = new NorthboundOptions
+                {
+                    Rest = new RestOptions
+                    {
+                        Enabled = true,
+                        Listen = "127.0.0.1:18080",
+                        Token = TokenRef,
+                    },
+                },
+                Storage = new StorageOptions
+                {
+                    DataDir = "./data",
+                    OutboxFlushInterval = TimeSpan.FromMilliseconds(50),
+                },
+            };
+
+            await using var host = await Host.StartAsync(t, () => config);
+
+            // 等三种质量都真实出现过（按缓存判据轮询，而不是固定 sleep）。
+            static bool HasAll(IReadOnlyList<Sample> all)
+                => all.Any(s => s.Quality == Quality.Good)
+                   && all.Any(s => s.Quality == Quality.Stale)
+                   && all.Any(s => s.Quality == Quality.Bad);
+
+            var deadline = Stopwatch.StartNew();
+            while (!HasAll(host.Runtime.Engine.Cache.All()))
+            {
+                if (deadline.Elapsed > TimeSpan.FromSeconds(15))
+                    t.Fail("the three devices never produced good/stale/bad samples");
+                await Task.Delay(50, t.Ct);
+            }
+
+            using var health = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/health"), t.Ct));
+            var points = health.RootElement.GetProperty("points");
+
+            // 每台设备恰好一个点位，因此每个桶应恰好是 1。
+            t.Equal(1, points.GetProperty("good").GetInt32(),
+                "the healthy virtual point is counted as good");
+            t.Equal(1, points.GetProperty("stale").GetInt32(),
+                "the subscribed-but-silent MQTT point is counted as stale");
+            t.Equal(1, points.GetProperty("bad").GetInt32(),
+                "the fault=bad virtual point is counted as bad, not folded into stale");
         });
     }
 
