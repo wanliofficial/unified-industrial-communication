@@ -64,6 +64,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
         tests.Add(new TestCase("contract/audit_query_filters_by_actor", AuditQueryFiltersByActor));
+        tests.Add(new TestCase("contract/login_audit_event_records_who_logged_in", LoginAuditEventRecordsWhoLoggedIn));
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
@@ -1431,6 +1432,50 @@ internal static class ContractTests
             t.Ok(items.Length == 1
                     && items[0].GetProperty("actor").GetString() == operatorId,
                 $"actor narrows to the one write by that account (got {items.Length}: "
+                + string.Join(", ", items.Select(i => i.GetProperty("actor").GetString())) + ")");
+        });
+    }
+
+    /// <summary>
+    /// 登录成功后写的那条 <c>auth.login</c> / <c>ok</c> / <c>actor=账号id</c> 审计记录。
+    /// FR-OPS-04 与 northbound-api.md §认证 :835 都把「登录成功也留痕」写成一条契约：
+    /// 与失败登录（<c>auth.login</c>/<c>denied</c>/<c>actor=anonymous</c>，由
+    /// <c>contract/audit_denies_are_recorded</c> 钉住）成对，构成「谁成功登录了」这个
+    /// 最基础的追责证据。但成功分支此前零断言：<c>audit_denies_are_recorded</c> 只造拒绝，
+    /// 既有 <c>auth_login_*</c> 用例也只断言响应体里的 <c>token</c>/<c>role</c>，
+    /// 从不查询审计——把登录成功分支那行 <c>ctx.Audit?.Write("auth.login","ok",…)</c>
+    /// 删掉，端点照样返回 token、<c>audit_denies_are_recorded</c> 照样绿，
+    /// 而「审计里能看到某账号成功登录」这件事会静默失效，没人会察觉。
+    ///
+    /// 用一个真实 operator 账号（<c>SignInAsAsync</c> 建号并登录）造一条成功登录，
+    /// 再查 <c>?action=auth.login&amp;result=ok&amp;actor=&lt;账号id&gt;</c> 只应剩这一条：
+    /// 既证明 result=ok 过滤排掉了建号/改密留下的其它记录，也证明 actor 过滤定位到本人。
+    /// 删掉成功登录那行审计 → 查询 0 条，断言红。
+    /// </summary>
+    private static Task LoginAuditEventRecordsWhoLoggedIn(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            const string accountId = "login-audit-user";
+            // SignInAsAsync 内部会建号 + 首次登录 + 强制改密，其中那次登录即成功登录。
+            await SignInAsAsync(t, host, accountId, "operator", "operator-pw-login");
+
+            // 显式给足时间窗：默认查询窗口是「此刻前 24h ~ 此刻」，而审计条目的 At 走运行时
+            // 注入的时钟、查询窗口的 to 走 DateTimeOffset.UtcNow，全量高负载下两者可能差出
+            // 一点，落在窗口外就查不到——那不是「没留痕」，是窗口把刚写的条目挡在外面。给一个
+            // 宽窗把这条记录稳稳圈进来，让断言只盯「有没有这条 auth.login/ok」而不受时钟竞态影响。
+            using var doc = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get($"/api/v1/audit?action=auth.login&result=ok&actor={accountId}"
+                    + "&from=2000-01-01T00:00:00.000Z&to=2100-01-01T00:00:00.000Z"), t.Ct));
+            var items = doc.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            t.Ok(items.Length == 1
+                    && items[0].GetProperty("actor").GetString() == accountId
+                    && items[0].GetProperty("result").GetString() == "ok"
+                    && items[0].GetProperty("action").GetString() == "auth.login",
+                $"a successful login is recorded as an auth.login/ok row under the account id "
+                + $"(got {items.Length}: "
                 + string.Join(", ", items.Select(i => i.GetProperty("actor").GetString())) + ")");
         });
     }
