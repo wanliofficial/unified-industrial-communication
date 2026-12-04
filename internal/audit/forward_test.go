@@ -463,3 +463,43 @@ func TestForwardDoesNotMutateInjectedClient(t *testing.T) {
 		t.Fatal("forwarder copy lost the redirect policy")
 	}
 }
+
+// TestForwarderClampsBatch 钉住单次外发批次的条数上界。
+//
+// Batch 决定一次 Flush 从 Store 里取多少条记录、编码成一整块 NDJSON 再 POST，
+// 直接决定峰值内存。配置层 `validateAudit` 已经拒绝 >MaxForwardBatch 的值，
+// 但 NewForwarder 也是公开 API、可被程序化构造（测试、嵌入式集成）绕过配置：
+// 这里给它留一道构造期夹取，避免「Batch 写成天文数字 → 一次 Flush 把整个
+// 保留窗口读进内存」。零值/负值回落到 DefaultForwardBatch。
+func TestForwarderClampsBatch(t *testing.T) {
+	s := openStore(t, Options{})
+	newF := func(batch int) *Forwarder {
+		t.Helper()
+		f, err := NewForwarder(s, ForwardOptions{
+			URL:        "https://collector.example/api/audit",
+			CursorPath: filepath.Join(t.TempDir(), "forward.cursor"),
+			Batch:      batch,
+			Log:        testLog(),
+		})
+		if err != nil {
+			t.Fatalf("NewForwarder(batch=%d): %v", batch, err)
+		}
+		return f
+	}
+
+	// 零值与负值都是「未配置」，回落到默认批次。
+	if got := newF(0).o.Batch; got != DefaultForwardBatch {
+		t.Fatalf("batch=0 clamped to %d, want default %d", got, DefaultForwardBatch)
+	}
+	if got := newF(-1).o.Batch; got != DefaultForwardBatch {
+		t.Fatalf("batch=-1 clamped to %d, want default %d", got, DefaultForwardBatch)
+	}
+	// 恰好等于上界：原样保留（夹取不该改动合法值）。
+	if got := newF(MaxForwardBatch).o.Batch; got != MaxForwardBatch {
+		t.Fatalf("batch=%d clamped to %d, want %d", MaxForwardBatch, got, MaxForwardBatch)
+	}
+	// 超过上界：夹到上界而不是原样放行。
+	if got := newF(MaxForwardBatch + 100).o.Batch; got != MaxForwardBatch {
+		t.Fatalf("batch=%d clamped to %d, want %d", MaxForwardBatch+100, got, MaxForwardBatch)
+	}
+}

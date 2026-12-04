@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **审计外发批次上界的回归测试**（资源滥用）：`ForwardOptions.Batch` 决定一次 `Flush` 从 Store
+  取多少条记录、编码成一整块 NDJSON 再 POST，直接决定峰值内存。配置层 `validateAudit` 已拒绝
+  大于 `MaxForwardBatch` 的值，但 `NewForwarder` 是公开 API、可被程序化构造（测试/嵌入式集成）
+  绕过配置：构造期夹取（零值/负值回落到 `DefaultForwardBatch`、超上界夹到 `MaxForwardBatch`）
+  此前无测试。新增 `TestForwarderClampsBatch`：0 与 -1 回落默认、恰好上界原样保留、超上界夹到
+  上界。两个变异体（去掉上界夹取、去掉默认回落）均先编译通过再变红、还原复绿。
 - **审计 Detail 键截断的回归测试**（资源滥用）：`boundRecord` 对审计记录的 Detail 条目既截值
   （512 字节）也截**键**（128 字节），且都按 rune 边界。但此前只测了值与条目数，**没测键**——
   而 Detail 的键来自命令 `params` 的 `"param."+k`，k 完全由请求体决定（等保「审计记录保护」的
