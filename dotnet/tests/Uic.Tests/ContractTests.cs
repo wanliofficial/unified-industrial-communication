@@ -91,6 +91,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/write_values_are_engineering_units", WriteValuesAreEngineeringUnits));
         tests.Add(new TestCase("contract/single_point_write_is_idempotent", SinglePointWriteIsIdempotent));
         tests.Add(new TestCase("contract/malformed_write_body_is_a_client_error", MalformedWriteBodyIsAClientError));
+        tests.Add(new TestCase("contract/write_body_guards_are_client_errors",
+            WriteBodyGuardsAreClientErrors));
         tests.Add(new TestCase("contract/idempotency_key_rejects_a_different_body", IdempotencyKeyRejectsADifferentBody));
         tests.Add(new TestCase("contract/idempotency_window_ignores_a_clock_jump", IdempotencyWindowIgnoresAClockJump));
         tests.Add(new TestCase("contract/idempotency_ledger_is_per_runtime", IdempotencyLedgerIsPerRuntime));
@@ -3065,6 +3067,61 @@ internal static class ContractTests
             // 误报成网关故障，污染告警与错误看板。
             t.Ok(single.StatusCode != HttpStatusCode.InternalServerError,
                 "a malformed body must never surface as a server fault");
+        });
+    }
+
+    /// <summary>
+    /// 写请求体的另外三道客户端错误护栏。§写入 只点名了 <c>request.invalid_json</c>（坏语法），
+    /// 但同一个 <c>ReadWriteBodyAsync</c> 还有三处判据，此前 doc 不提、用例不测——它们都是同一条
+    /// 「客户端送错东西时网关不能背锅」的原则：
+    /// <list type="bullet">
+    /// <item>空请求体 → <c>400 request.empty_body</c>（不去 Parse 空串、更不冒成 500）；</item>
+    /// <item>单点 <c>value</c> 解不出（JSON <c>null</c>）→ <c>400 request.invalid_value</c>（不把 null 带进执行路径）；</item>
+    /// <item>一次批量超过 100 条 → <c>400 request.too_many_writes</c>（防一个请求把整台设备的点表塞满）。</item>
+    /// </list>
+    /// 去掉任何一条，对应请求就不再是「干净的 400 + 点名的 code」：空体退化成 <c>request.invalid_json</c>、
+    /// null 值 NRE 成 500、超量批量照单全收。三处不同代码分支，可分别扰动。
+    /// </summary>
+    private static Task WriteBodyGuardsAreClientErrors(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // ① 空请求体：直接 400 request.empty_body，而不是去解析空串。
+            var empty = await host.Client.SendAsync(Post("/api/v1/points/v1/write", ""), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, empty.StatusCode, "an empty write body is a client error");
+            using (var body = await ReadJsonAsync(t, empty))
+            {
+                t.Equal("request.empty_body",
+                    body.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the empty body is named as such");
+            }
+
+            // ② 单点 value 解不出（JSON null）：400 request.invalid_value，而不是把 null 带进执行路径。
+            var badValue = await host.Client.SendAsync(
+                Post("/api/v1/points/v1/temp/write", """{"value": null}"""), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, badValue.StatusCode, "a null single-point value is a client error");
+            using (var body = await ReadJsonAsync(t, badValue))
+            {
+                t.Equal("request.invalid_value",
+                    body.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the unparseable value is named as such");
+            }
+
+            // ③ 一次批量 > 100 条：400 request.too_many_writes，防止一个请求把整台设备的点表塞满。
+            var writes = Enumerable.Range(0, 101)
+                .Select(i => new { point = "temp", value = new { type = "float64", num = (double)i } })
+                .ToArray();
+            var tooMany = await host.Client.SendAsync(
+                Post("/api/v1/points/v1/write", JsonSerializer.Serialize(new { writes })), t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, tooMany.StatusCode, "more than 100 writes is rejected");
+            using (var body = await ReadJsonAsync(t, tooMany))
+            {
+                t.Equal("request.too_many_writes",
+                    body.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the batch cap is named as such");
+            }
         });
     }
 

@@ -189,6 +189,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 | 503 | `service.not_ready` | 运行时未就绪的**防御性**兜底（正常部署不会命中，见下） |
 
 上表是跨端点共用的 code。端点专属的（`request.invalid_cursor`、`request.invalid_json`、
+`request.empty_body`、`request.invalid_value`、`request.too_many_writes`、
 `request.idempotency_conflict`、`point.not_writable`、`config.version_not_found`、
 `template.not_found`、`command.*`）在对应章节就地说明——把它们全塞进一张表反而看不出
 「这个错误是哪个接口才会返回」。
@@ -625,6 +626,11 @@ BACnet 的 `address.property` 是**属性标识符**（85=present-value），不
   就地翻译，它会冒到最外层兜底 catch 被当成「未处理异常」返回 500——而 500 在运维那里专指
   「网关自身故障」，会触发告警、进错误看板，把一次客户端格式错误误报成发布事故。配置导入早就
   把语法错误归成客户端错误，写接口保持一致；
+- 另外三种「客户端送错东西」的请求体同样归 400、各自点名，而不是笼统 `request.invalid` 或冒成 500：
+  空请求体 → `request.empty_body`；单点 `value` 解不出（如 JSON `null`）→ `request.invalid_value`
+  （不把 null 带进执行路径再 NRE 成 500）；一次批量超过 **100 条** → `request.too_many_writes`
+  （防止一个请求把整台设备的点表一次性塞满，是资源护栏）。三者由
+  `contract/write_body_guards_are_client_errors` 钉住：空体 / null 值 / 101 条批量三处分支分别扰动。
 - `value` 是**工程量**，与读方向共用点位上的 `scale`/`offset`：写入时网关按
   `(工程量 - offset) / scale` 反算成寄存器原始值，整型点位四舍五入。
   所以「写 10 再读回」得到的是 10，而不是 1；写后确认也在同一口径下比较；
