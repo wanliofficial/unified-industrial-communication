@@ -12,7 +12,17 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**523 条**（带 `--opcua` 全量；本轮**新增 1 条** `config/migrates_mqtt_broker_to_host_and_port`）。
+当前测试基线：**523 条**（带 `--opcua` 全量；本轮**不新增用例、加固既有矩阵** `config/rejects_twenty_invalid_shapes`，追加 5 条 MQTT 主题/命令主题的静态校验规则）。
+  全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**北向 MQTT 主题模板与命令主题的静态校验**一批
+  **文档点名、此前零断言**的规则：configuration.md §mqtt :631-643、:750 明列——数据通道主题必须含 `{device}` 与 `{point}`、
+  且以 `topicPrefix` 开头或含 `{site}`；命令主题不得含 `{device}`/`{point}`（命令是逐站点的）；命令结果主题必须与命令主题不同；
+  另设「设了密码却没有用户名时无意义」。但 `ModelValidator` 里这一批 `northbound.mqtt.*` 规则此前只测了 `qos` 一条，
+  主题模板写错会让不同设备的点位渲染到同一条主题上互相串数据、命令主题写错会让每条设备订阅到同一条命令流把别的设备的命令也执行了——
+  全是评审阶段就该拒、且能精确定位到字段路径的判据。把五条各加进 `config/rejects_twenty_invalid_shapes` 矩阵（只测「缺 `{point}`」与
+  「既不在前缀又无 `{site}`」两个方向、省略「缺 `{device}`」这个对称的 OR 另一侧），逐条各自扰动、各自独立 FAIL，恢复后 225 ms PASS。
+  分组 `config/*` 22（不新增用例）、总基线 523（带 `--opcua` 全量：523 passed；不带 `--opcua`：519 passed + 4 skipped）。
+ 
+ 上一轮（523 条、**新增 1 条** `config/migrates_mqtt_broker_to_host_and_port`）。
  全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是配置迁移里 `northbound.mqtt.broker`（`tcp://host:port`）
  → `host`/`port` 这一条**文档点名、零断言**的映射：configuration.md §旧配置迁移 的映射表明列它，`ConfigMigrations.SplitBroker`
  干三件事——去掉 `scheme://` 前缀、把 `:port` 拆成端口、再由迁移块删掉旧的 `broker` 键。但 `config/migrates_v0_legacy_shapes`
@@ -1270,7 +1280,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-03 | 字节序 ABCD/CDAB/BADC/DCBA | 已实现 | 四种排列见 `codec/byte_order_encodes_as_expected`、`codec/byte_order_roundtrip`、`json/enums_are_lowercase_wire_names`；字序只作用于 32/64 位数值，`string`/`bytes` 按原样字节流读写（否则设备级 `byteOrder` 为 `float32` 设成 `cdab` 会把该设备所有文本点位读成乱码）：`codec/byte_order_does_not_scramble_text` |
 | FR-CFG-04 | 设备模板 + 参数化实例化（≥50 实例） | 已实现 | `template/instantiate_fifty_devices`（50 个实例逐个断言）、`contract/template_instantiates_and_applies_devices`、`template/rejects_bad_parameters`、`template/store_rejects_unknown_placeholder`。设备 id 撞车拒成 `422 template.invalid_instance`（问题点 `device.id`，不静默覆盖）：两条撞车路径分别钉住——同一次请求两实例渲染出同一 id（连预览都拒）、`apply:true` 撞上现有设备；**code + path 都钉死而非只钉 422 状态码**（422 同样匹配泛化的 `config.invalid`，撞车护栏若被删会退化成配置校验的泛泛重复）：`contract/template_rejects_device_id_collisions` |
 | FR-CFG-05 | 点表 CSV 导入（地址表达式 + 命名规则） | 已实现 | `csv/address_expressions`、`csv/import_merges_and_reports_conflicts`、`csv/rejects_non_register_addressing`、`contract/points_csv_import_previews_and_applies`、`contract/points_csv_import_overlays_by_id_without_full_replace`；支持 `40001` / `holding:100` / 分列三种写法；**只表达寄存器寻址**——file/symbol/object 的专属列（fileId/recordId/path/objectType）与非 register 的 `kind` 值会被明确拒绝并提示改用 JSON 配置，不当成寄存器地址静默忽略。**同 id 覆盖、其余保留**（合并而非整表替换）此前只在 `csv/*` 与「预览+新增」用例里间接经过、`contract/*` 从不发同 id 行，覆盖分支零断言；`points_csv_import_overlays_by_id_without_full_replace` 用一条同 id 行钉住 `updated` 分类、覆盖生效、未提及点位保留三件事 |
-| FR-CFG-06 | 命名唯一性与非法字符校验 | 已实现 | 通道/设备/点位各自的重复 id 与命名规则都在 `ModelValidator` 里一次列全，且**每条都定位到出问题的字段路径**（`channels[BAD].id` 这类）。语法合法但语义不可用（空 site、指向不存在的通道、无点位）一次报出全部问题而不是只报第一条：`config/rejects_invalid_documents`。逐类非法形态覆盖 29 类，其中三类是重复 id —— 重复通道 id、重复设备 id、同一设备内重复点位 id：`config/rejects_twenty_invalid_shapes` |
+| FR-CFG-06 | 命名唯一性与非法字符校验 | 已实现 | 通道/设备/点位各自的重复 id 与命名规则都在 `ModelValidator` 里一次列全，且**每条都定位到出问题的字段路径**（`channels[BAD].id` 这类）。语法合法但语义不可用（空 site、指向不存在的通道、无点位）一次报出全部问题而不是只报第一条：`config/rejects_invalid_documents`。逐类非法形态覆盖 29 类，其中三类是重复 id —— 重复通道 id、重复设备 id、同一设备内重复点位 id：`config/rejects_twenty_invalid_shapes`。**北向 MQTT 的主题模板与命令主题静态校验此前只测了 `qos`，其余规则零断言**（configuration.md §mqtt 明列数据通道主题必须含 `{device}` 与 `{point}`、且以 `topicPrefix` 开头或含 `{site}`，命令主题不得含 `{device}`/`{point}`、命令结果主题必须与命令主题不同，另设了密码没用户名时无意义这条）——主题模板写错会让不同设备的点位渲染到同一条主题上互相串数据，命令主题写错会让每条设备订阅到同一条命令流、把别的设备的命令也执行了。本轮把五条规则各加进 `config/rejects_twenty_invalid_shapes` 矩阵（只测「缺 `{point}`」与「既不在前缀又无 `{site}`」两个方向、省略「缺 `{device}`」这个对称的 OR 另一侧），逐条各自扰动、恢复后 225 ms PASS |
 | FR-CFG-07 | 配置 Schema 校验（启动即校验） | 已实现 | `config/rejects_invalid_documents`、`contract/config_validate_reports_problems`；非法配置退出码 2。`uic check` 与启动共用同一份引用检查（`Scheduler.CheckReferences`）与同一组驱动注册表：协议没注册时同样退出码 2 并指出 `channels[x].protocol`，不会「check 通过、启动失败」：`sdk/check_command_rejects_unregistered_protocol`、`sdk/check_references_flags_unregistered_protocol` |
 | FR-CFG-08 | 配置版本化（内容哈希）+ 历史列表 | 已实现 | `config/id_is_content_addressed`、`config/recommit_of_identical_content_keeps_one_version`、`config/bootstrap_prefers_current_pointer`；REST 版本列表每项带 `current` 标记指出当前生效的那一版（控制台据此打「当前」芯片、只对非当前版本显示回滚），此前零断言，`contract/version_list_marks_the_current_one` 钉住「恰好一版为真 + 指向 apply 后生效的版本号」，两处分别扰动（写死 true → `<1>, got <2>`；写死 false / `!= current` → 标记落到旧版本）。`GET /api/v1/config/versions/{id}`「某个版本的完整内容」此前只有 404 覆盖、成功路径零 HTTP 断言，`contract/version_content_loads_the_requested_historical_config` 造两版后按 id 取回：响应回显请求的 id、取旧版得旧描述（不是当前）、取新版得新描述（不是固定某版），三处分别扰动——`version` 写死 `"wrong"`、`LoadVersion(id)` 换成 `CurrentConfig`（只坏旧版那半）、换成 `Versions().Last()`（只坏新版那半） |
 | FR-CFG-09 | 配置差异对比 | 已实现 | `config/diff_finds_changed_added_removed`、`config/diff_text_is_human_readable`；字段级路径（点号连字段、数组用 `[i]`，如 `channels[0].name`、`devices[1]`；**不是** RFC 6901 JSON Pointer，`Diff` 直接产出这种可读路径）；凭据字段的前后值在 REST 响应里脱敏（`contract/config_is_redacted`）；REST 参数语义：`from` 必填（缺 → 400 `request.missing_parameter`，不是 404「版本不存在」）、省 `to` 时默认与当前生效版本比（响应 `to` 指向刚 apply 的新版本），由 `contract/config_diff_requires_from_and_defaults_to_current` 钉住，两处分别扰动 |

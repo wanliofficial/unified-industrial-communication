@@ -642,6 +642,12 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 主题模板必须含 `{device}` 与 `{point}`，且以 `topicPrefix` 开头或含 `{site}` ——
 否则同一套主题可能把两个站点的数据混在一起。
 
+> 数据通道主题的这两条「占位符 + 前缀」规则与命令通道的「逐站点」规则，此前只写在文档里、零断言：
+> 主题模板缺 `{device}`/`{point}` 会让不同设备的点位渲染到同一条主题上、订阅互相串数据；
+> 命令主题带 `{device}`/`{point}` 会让每条设备订阅到同一条命令流、把别的设备的命令也执行了。
+> 现已由 `config/rejects_twenty_invalid_shapes` 逐条钉住（数据通道主题缺 `{point}`、既不在前缀又无 `{site}`、
+> 命令主题带 `{device}`、命令结果主题与命令主题相同、密码没用户名，五条各做扰动各自独立 FAIL）。
+
 `publishedSnapshotOnStart` 只控制**已知状态的回放**，不控制 `$birth`：Broker 重启会清空
 retained，`$birth`（网关在线标记）每次连上都必须补发。点位多的站点，重连时一次性回放全部
 `$state` 会在 Broker 上形成一波突发；关掉回放后，订阅者应自己拉一次快照

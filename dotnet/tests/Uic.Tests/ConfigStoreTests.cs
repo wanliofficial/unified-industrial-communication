@@ -231,6 +231,57 @@ internal static class ConfigStoreTests
                 n["northbound"]!["mqtt"]!["enabled"] = true;
                 n["northbound"]!["mqtt"]!["qos"] = 2;
             }, "northbound.mqtt.qos"),
+
+            // MQTT 主题模板与命令主题的静态校验（configuration.md §mqtt :631-643、:750）：
+            // 数据通道主题必须同时含 {device} 与 {point}，否则不同设备的点位会渲染成同一条
+            // 主题、订阅互相串数据。这里只测「缺 {point}」——「缺 {device}」是同一条 OR 表达式的
+            // 另一侧，扰动对称，故省略其一即可。
+            ("mqtt topic without a point placeholder", n =>
+            {
+                var mqtt = n["northbound"]!["mqtt"]!.AsObject();
+                mqtt["enabled"] = true;
+                mqtt["topic"] = "uic/{site}/{device}/value";
+            }, "northbound.mqtt.topic"),
+            // 主题既不以 topicPrefix 开头、也不含 {site} 时被拒：这条规则挡住「两个站点的数据
+            // 落到同一主题前缀下互相覆盖」。默认 demo 主题的 prefix 是 uic，这里换成完全无关的
+            // 前缀且未含 {site}，命中这条拒绝。
+            ("mqtt topic outside the prefix and without a site placeholder", n =>
+            {
+                var mqtt = n["northbound"]!["mqtt"]!.AsObject();
+                mqtt["enabled"] = true;
+                mqtt["topic"] = "plant/{device}/{point}";
+            }, "northbound.mqtt.topic"),
+
+            // 下行命令是逐站点的（无用户身份）：命令主题不得含 {device}/{point}，
+            // 否则每条设备都会订阅到同一条命令流、把别的设备的命令也执行了。
+            ("mqtt command topic carries a device placeholder", n =>
+            {
+                var mqtt = n["northbound"]!["mqtt"]!.AsObject();
+                mqtt["enabled"] = true;
+                mqtt["commands"] = true;
+                mqtt["commandTopic"] = "uic/{site}/{device}/$command";
+            }, "northbound.mqtt.commandTopic"),
+            // 命令主题与结果主题必须不同：两者相同会让「下发的命令」和「回执」落到同一条
+            // 主题上，订阅者分不清哪条是自己刚发出去的、哪条是回执。
+            ("mqtt command result topic equals the command topic", n =>
+            {
+                var mqtt = n["northbound"]!["mqtt"]!.AsObject();
+                mqtt["enabled"] = true;
+                mqtt["commands"] = true;
+                mqtt["commandTopic"] = "uic/{site}/$command";
+                mqtt["commandResultTopic"] = "uic/{site}/$command";
+            }, "northbound.mqtt.commandResultTopic"),
+
+            // 设了密码却没有用户名：匿名 MQTT 通道上带密码无意义（没有用户名，密码无处投递），
+            // 配置评审阶段就拒绝，而不是留到连 broker 时握手失败。
+            ("mqtt password without a username", n =>
+            {
+                var mqtt = n["northbound"]!["mqtt"]!.AsObject();
+                mqtt["enabled"] = true;
+                mqtt["username"] = "";
+                mqtt["password"] = "secret";
+            }, "northbound.mqtt.username"),
+
             ("opc ua certificate policy", n =>
             {
                 n["northbound"]!["opcUa"]!["enabled"] = true;
