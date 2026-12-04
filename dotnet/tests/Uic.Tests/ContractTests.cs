@@ -133,6 +133,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/forbidden_audit_dedupes_by_actor_and_path",
             ForbiddenAuditDedupesByActorAndPath));
         tests.Add(new TestCase("contract/auth_login_is_rate_limited", AuthLoginIsRateLimited));
+        tests.Add(new TestCase("contract/password_change_audit_event_records_who_changed_it", PasswordChangeAuditEventRecordsWhoChangedIt));
         tests.Add(new TestCase("contract/auth_invalid_credentials_does_not_distinguish",
             AuthInvalidCredentialsDoesNotDistinguish));
         tests.Add(new TestCase("contract/auth_logout_revokes_session", AuthLogoutRevokesSession));
@@ -4013,6 +4014,65 @@ internal static class ContractTests
                 await host.Client.SendAsync(GetWith("/api/v1/auth/me", newToken), t.Ct));
             t.Equal("session", me.RootElement.GetProperty("kind").GetString(),
                 "a logged-in user is a session, not the static token");
+        });
+    }
+
+    /// <summary>
+    /// 改密成功也留痕。northbound-api.md §审计 :835 把「<c>auth.login</c>（成功与
+    /// 失败）、<c>auth.logout</c>、<c>auth.password_changed</c>」三者并列点名，与失败登录
+    /// （`contract/audit_denies_are_recorded` 钉的 `auth.failed`/`denied`/`anonymous`）成对，
+    /// 构成「谁改了自己的口令」这条问责线。改密是最敏感的自服务动作之一：它吊销该账号所有
+    /// 会话、删掉磁盘上的初始口令文件。若「谁在什么时候改过谁的口令」不被记录，出事后
+    /// 唯一的线索就断了——而这恰好是最容易被漏掉的一条：成功路径没有错误码、没有异常，
+    /// 删掉那行 <c>WriteAudit</c> 后端点照样返回 200、会话照常吊销、文件照常删除，
+    /// <c>contract/auth_login_forces_password_change</c> 全程绿，而这条审计会静默消失。
+    ///
+    /// 用真实 operator 账号（<c>SignInAsAsync</c> 建号并首次改密，actor 才是真实账号 id）
+    /// 再改一次口令，然后查 <c>?action=auth.password_changed</c>：只应剩这一条，
+    /// actor 是改密者、result=ok。显式宽窗（from=2000&to=2100）让断言只盯「有没有这条」，
+    /// 不受默认「此刻前 24h」时间窗影响。
+    /// </summary>
+    private static Task PasswordChangeAuditEventRecordsWhoChangedIt(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 建一个 operator 并完成首次强制改密：SignInAsAsync 内部那次改密也会写一条
+            // auth.password_changed，但它 actor 仍是同一个账号 id——所以我们断言「至少一条、
+            // 且存在一条 actor=该账号、result=ok」，不写死条数，避免把 SignInAsAsync 的内部
+            // 改密算进来造成脆弱的精确计数。
+            const string who = "passworduser";
+            await SignInAsAsync(t, host, who, "operator", "passworduser-pw-1");
+
+            // 用该账号会话再改一次口令（显式给出 body，绕过 ChangePasswordAsync 内部登录），
+            // 明确触发 RestApi.Auth.cs:107 那行审计。
+            var (loginToken, _) = await LoginAsync(t, host, who, "passworduser-pw-1-changed");
+            var body = JsonSerializer.Serialize(new
+            {
+                currentPassword = "passworduser-pw-1-changed",
+                newPassword = "passworduser-pw-2",
+            });
+            var changed = await host.Client.SendAsync(PostWith("/api/v1/auth/password", body, loginToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, changed.StatusCode, "the password change succeeds");
+
+            using var audit = await ReadJsonAsync(t, await host.Client.SendAsync(
+                Get("/api/v1/audit?action=auth.password_changed"
+                    + "&from=2000-01-01T00:00:00.000Z&to=2100-01-01T00:00:00.000Z&limit=100"),
+                t.Ct));
+
+            var root = audit.RootElement;
+            var total = root.GetProperty("total").GetInt32();
+            t.Ok(total >= 1, $"a successful password change is audited (got {total})");
+
+            // 最新一条必是刚才那次改密（审计按 seq/时间倒序返回）：actor 是改密者、result=ok。
+            // 把「谁改的、成没成」钉死，而非只数条数——这正是 doc :835 并列点名 auth.password_changed
+            // 想要的那条问责证据。
+            var newest = root.GetProperty("items")[0];
+            t.Equal(who, newest.GetProperty("actor").GetString(),
+                "the audit records who changed the password");
+            t.Equal("ok", newest.GetProperty("result").GetString(),
+                "a successful change is recorded as ok");
         });
     }
 
