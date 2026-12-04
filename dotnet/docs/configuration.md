@@ -989,7 +989,8 @@ uic user reset-password --user admin   # 重置为一次性口令，口令走 st
 
 迁移**不删字段以外的东西**：`northbound.webhook` 这类当前版本还不支持的段落
 原样保留、只是被忽略，等它们变成正式功能时再读，避免「升级即丢数据」。
-（`logging` 已是正式段落，不再属于这一类。）
+（`logging` 已是正式段落，不再属于这一类。）这一点由 `config/migration_preserves_unknown_sections`
+钉住：迁移末尾若只保留认得的 `northbound` 键，`webhook` 连同内容被删，断言立刻红。
 
 `server.token` 迁移成引用之前的明文令牌仍能读进来（迁移不能凭空造一个环境变量），
 但 `check`、启动与 apply 都会拒绝它，见 [凭据](#凭据)。

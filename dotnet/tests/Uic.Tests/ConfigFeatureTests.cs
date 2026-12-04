@@ -31,6 +31,7 @@ internal static class ConfigFeatureTests
         tests.Add(new TestCase("config/migration_is_explicit_and_versioned", MigrationIsExplicitAndVersioned));
         tests.Add(new TestCase("config/migration_rejects_non_string_legacy_fields", MigrationRejectsNonStringLegacyFields));
         tests.Add(new TestCase("config/migrates_v0_legacy_shapes", MigratesLegacyShapes));
+        tests.Add(new TestCase("config/migration_preserves_unknown_sections", MigrationPreservesUnknownSections));
         tests.Add(new TestCase("config/composite_durations_parse", CompositeDurationsParse));
         tests.Add(new TestCase("config/redacted_secrets_are_restored", RedactedSecretsAreRestored));
         tests.Add(new TestCase("config/repository_examples_validate", RepositoryExamplesValidate));
@@ -1079,6 +1080,46 @@ internal static class ConfigFeatureTests
             "the device points at the migrated channel id");
         t.Ok(devices[0]!.AsObject()["channel"] is null, "the legacy device field is removed");
 
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 迁移只删它认得的旧字段，**不碰**其它段落。configuration.md §旧配置迁移 :990 明写
+    /// 「迁移不删字段以外的东西：`northbound.webhook` 这类当前版本还不支持的段落原样保留、
+    /// 只是被忽略，等它们变成正式功能时再读，避免『升级即丢数据』」。这条此前零断言：
+    /// 既有迁移用例只查被搬走的旧字段与被删掉的旧键，从不检查「不认识的段落还在不在」。
+    ///
+    /// 而它恰恰最容易被「顺手清理」掉：只要有人把 <see cref="ConfigMigrations.Upgrade"/> 改成
+    /// 「先 Deserialize 成强类型 <c>ConfigDocument</c>、再序列化回去」（和 `ConfigStore.Parse→Save`
+    /// 同一套类型往返），`ConfigDocument` 不认识 `webhook`，往返后就被静默丢弃——用户为将来
+    /// 版本写的段落，一次迁移就没了，正是文档要防的「升级即丢数据」。
+    ///
+    /// 输入是一份含旧字段 `server.listen` 与未知段落 `northbound.webhook` 的真实旧配置；断言
+    /// 只做一件事：迁移后 `webhook` 连同内容整份还在。被删掉、或被留成空壳，都算回归。用一次
+    /// 扰动实测——迁移末尾只保留认得的 `northbound` 键（`rest`/`mqtt`/`opcUa`）时，
+    /// `webhook` 被删、此断言立刻红。
+    /// </summary>
+    private static Task MigrationPreservesUnknownSections(TestContext t)
+    {
+        const string legacy = """
+                              {
+                                "schemaVersion": 1,
+                                "site": "plant",
+                                "server": { "listen": "0.0.0.0:9090" },
+                                "northbound": {
+                                  "webhook": { "url": "https://hooks.example/ingest", "retries": 3 }
+                                }
+                              }
+                              """;
+
+        var migration = ConfigMigrations.Upgrade(legacy);
+
+        // 未知段落必须连内容整份保留——只剩一个空对象也算「丢了数据」。
+        var webhook = migration.Root["northbound"]!["webhook"] as JsonObject;
+        t.Ok(webhook is not null
+                && webhook["url"]?.GetValue<string>() == "https://hooks.example/ingest"
+                && webhook["retries"]?.GetValue<int>() == 3,
+            "an unknown section survives migration with its content intact");
         return Task.CompletedTask;
     }
 

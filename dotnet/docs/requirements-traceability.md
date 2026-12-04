@@ -12,19 +12,20 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
 
-当前测试基线：**514 条**（带 `--opcua` 全量；本轮**新增 1 条** `contract/password_change_audit_event_records_who_changed_it`）。
- 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**账号变更留痕**这条审计契约的一处
-**文档点名、零断言**的缺口：northbound-api.md §审计 :842 明写「`user.create` / `user.update` /
-`user.reset_password` / `user.delete`：账号变更本身必须留痕」，FR-OPS-02 与可观测段也把「账号变更都落
-NDJSON」列为契约——这是账号目录唯一的问责线（谁开的号、谁改的、谁重置的口令、谁删的）。但四条此前零断言：
-`contract/auth_users_require_manage` 把增删改都走了一遍，却只断言操作成功与副作用，从不查审计。删掉端点里
-任一条 `WriteAudit(ctx, http, "user.*", …)`，账号操作照样成功、那条用例照样绿，而对应变更在审计里彻底消失。
-新增 `contract/account_changes_are_audited`：用真实管理员账号（`SignInAsAsync` 建 admin，actor 才是真实
-账号 id）对被操作账号依次建号 / 改名 / 重置口令 / 删号，四条断言各查一条 `action+target`，逐条扰动分别 FAIL
-（删 user.create / user.update / user.reset_password / user.delete 各自的 WriteAudit → 对应查询 0 条）；改名的
-before/after 明细还额外钉住「审计记下了改成了什么」，把 before/after 显示名对调 → `expected <"Target One">,
-got <"Renamed Target">`。分组 `contract/*` 103、总基线 513（带 `--opcua` 全量：513 passed；不带 `--opcua`：509 passed + 4 skipped）。
+当前测试基线：**515 条**（带 `--opcua` 全量；本轮**新增 1 条** `config/migration_preserves_unknown_sections`）。
+ 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**升级迁移保留未知段落**这条配置契约的一处
+**文档点名、零断言**的缺口：configuration.md §旧配置迁移 :990 明写「迁移不删字段以外的东西：`northbound.webhook`
+这类当前版本还不支持的段落原样保留、只是被忽略，等它们变成正式功能时再读，避免『升级即丢数据』」。既有迁移用例
+（`config/migrates_v0_legacy_shapes`、`config/migration_is_explicit_and_versioned`）只查被搬走的旧字段与被删的旧键，
+从不验证「不认识的段落还在不在」。这条最容易被「顺手清理」：只要有人把 `ConfigMigrations.Upgrade` 改成经强类型
+`ConfigDocument` 往返（与 `ConfigStore.Parse→Save` 同一套），`ConfigDocument` 不认识 `webhook`，往返即静默丢弃——
+用户为将来版本写的段落一次迁移就没了，正是文档要防的「升级即丢数据」。新增 `config/migration_preserves_unknown_sections`：
+输入含旧字段 `server.listen` 与未知段落 `northbound.webhook{url,retries}`，断言迁移后 `webhook` 连同内容整份还在
+（被删、或只剩空壳都算回归）。扰动实测——迁移末尾只保留认得的 `northbound` 键（`rest`/`mqtt`/`opcUa`）时 webhook
+被删，断言立刻红（`an unknown section survives migration with its content intact`）。分组 `config/*` 21、总基线 515
+（带 `--opcua` 全量：515 passed；不带 `--opcua`：511 passed + 4 skipped）。
 
+ 上一轮（514 条、**新增 1 条** `contract/password_change_audit_event_records_who_changed_it`）。
  全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**改密成功也留痕**这条审计契约的一处
 **文档点名、零断言**的缺口：northbound-api.md §审计 :835 把「`auth.login`（成功与失败）、`auth.logout`、
 `auth.password_changed`」三者并列点名，`auth.failed` 与 `auth.logout` 已各有断言（`contract/audit_denies_are_recorded`、
@@ -37,6 +38,19 @@ got <"Renamed Target">`。分组 `contract/*` 103、总基线 513（带 `--opcua
 &to=2100），最新一条必是这次改密、actor 是改密者、result=ok。删掉那行审计 → 查询 `got 0`；把 actor 写成
 `anonymous` → `expected <"passworduser">, got <"anonymous">`，两向各 FAIL。分组 `contract/*` 104、总基线 514
 （带 `--opcua` 全量：514 passed；不带 `--opcua`：510 passed + 4 skipped）。
+
+ 上一轮（513 条、**新增 1 条** `contract/account_changes_are_audited`）。
+ 全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**账号变更留痕**这条审计契约的一处
+**文档点名、零断言**的缺口：northbound-api.md §审计 :842 明写「`user.create` / `user.update` /
+`user.reset_password` / `user.delete`：账号变更本身必须留痕」，FR-OPS-02 与可观测段也把「账号变更都落
+NDJSON」列为契约——这是账号目录唯一的问责线（谁开的号、谁改的、谁重置的口令、谁删的）。但四条此前零断言：
+`contract/auth_users_require_manage` 把增删改都走了一遍，却只断言操作成功与副作用，从不查审计。删掉端点里
+任一条 `WriteAudit(ctx, http, "user.*", …)`，账号操作照样成功、那条用例照样绿，而对应变更在审计里彻底消失。
+新增 `contract/account_changes_are_audited`：用真实管理员账号（`SignInAsAsync` 建 admin，actor 才是真实
+账号 id）对被操作账号依次建号 / 改名 / 重置口令 / 删号，四条断言各查一条 `action+target`，逐条扰动分别 FAIL
+（删 user.create / user.update / user.reset_password / user.delete 各自的 WriteAudit → 对应查询 0 条）；改名的
+before/after 明细还额外钉住「审计记下了改成了什么」，把 before/after 显示名对调 → `expected <"Target One">,
+got <"Renamed Target">`。分组 `contract/*` 103、总基线 513（带 `--opcua` 全量：513 passed；不带 `--opcua`：509 passed + 4 skipped）。
 
  上一轮（512 条、**新增 1 条** `contract/login_audit_event_records_who_logged_in`）。
  全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是**登录成功也留痕**这条审计契约的一处
@@ -1163,7 +1177,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-CFG-10 | 一键回滚（回滚也产生新版本） | 已实现 | 需求要的是「历史只增不改，回滚不是把指针往回拨」；实现上 `Rollback` 走 `Commit`，而版本 id 是内容寻址的——回滚到某个旧内容时该版本文件已存在，**不会**多出一个重复版本文件，改动的是 `current` 指针。`config/rollback_adds_a_version` 断言的正是这个精确语义：`Rollback(firstId)` 返回 `firstId`、版本数仍为 2、被越过的那份仍在盘上、`current` 指回原版本。回滚作为**一次独立操作**留痕在审计里（`config.rollback`，带 `requested`/`durationMs`/`restartedDevices`）。这三个 detail 字段此前的空白由 `contract/rollback_audit_carries_requested_duration_restarted` 钉住：改一处设备名 apply 成 v2 后回滚到 v1，查 `GET /api/v1/audit?action=config.rollback` 断言 `detail.requested` 正是回滚到的版本 id、`detail.durationMs` 是非负整数、`detail.restartedDevices` 是数组（只含被重启的设备 id）。非空验证：把 `requested` 写死成常量 → FAIL `the audit names the version the rollback requested`；把 `restartedDevices` 从 detail 去掉 → FAIL（字段缺失）；把 `durationMs` 写成 `-1` → FAIL `the recorded duration is non-negative, got -1`。所以「产生新版本」在内容寻址模型下应读作「产生一次可追溯的新提交」，而不是磁盘上多一份同内容文件 |
 | FR-CFG-11 | 配置原子写（临时文件 + fsync + rename） | 已实现 | 原子写机制本身由 `config/atomic_write_never_leaves_a_half_written_state` 钉住：连写 20 份后目录里不残留 `.tmp`、指针切过去的那份版本文件是完整可解析 JSON、`current` 指向最新提交（`reload_after_restart` 只证「重启捡得到」，证不了「不残留临时文件 + 指针指向的文件完整」） |
 | FR-CFG-12 | 热更新：只重启受影响设备 | 已实现 | 「**只**重启受影响设备」由 `lifecycle/hot_update_only_restarts_affected_devices` 钉住：两台设备只改其中一台的周期，`ApplyResult.Restarted` 只含被改的那台、`Unchanged` 只含另一台，并用 actor 实例身份作最强证据——未改动那台的 `Find` 返回同一对象（真没被拆过），改动那台换成新实例。此前 `Restarted`/`Unchanged` 与 apply 响应里的 `restartedDevices` 从未被断言（既有用例只查 `Removed`/设备数/配置应用成功），若 `ApplyAsync` 退化成「任何 apply 都拆掉重建所有设备」它们照样全绿。diff 按设备/点位粒度（`SameDevice` 走 JSON 全量比较、`ChannelChangedForDevice` 单独判通道）。下线设备的观测状态一并清理（否则删了又加回来不重推 `$state`、且吞掉第一轮停滞告警）：`lifecycle/removed_device_is_forgotten`、`lifecycle/readded_device_republishes_its_state`；读挂死时下线不被阻塞，否则配置应用与关机一起挂住：`lifecycle/hung_read_does_not_block_shutdown`。apply 是原子的：动 actor 之前先做 `Preflight`（设备 → 通道 → 驱动全量解析），驱动没注册整份拒绝（422 + `channels[x].protocol`），不会留下「旧设备已拆、新设备建不出、配置没换」的半应用状态：`lifecycle/failed_apply_leaves_running_devices_alone`、`contract/apply_refuses_unregistered_driver`。版本写不下盘（磁盘满/只读挂载）时把设备退回上一份配置再报错，「apply 失败 = 什么都没变」：`lifecycle/unpersisted_apply_rolls_the_devices_back`；北向 sink 的装配（MQTT 自签 CA）也前移到无副作用阶段，不会先断旧连接、提交版本再报 422：`lifecycle/bad_mqtt_ca_fails_before_anything_changes` |
-| FR-CFG-13 | 配置导入/导出（跨版本迁移） | 已实现 | `config/migration_is_explicit_and_versioned`、`config/migrates_v0_legacy_shapes`、`config/repository_examples_validate`（仓库 `examples/` 三个示例都能直接 `check` 通过）、`contract/config_export_import_round_trip`、`contract/config_import_migrates_legacy_shape`、`config/redacted_secrets_are_restored`、`contract/apply_keeps_redacted_secrets`（默认导出的 `***` 在 apply/import 时按同路径还原）。迁移覆盖 `server.*`、`storage.dir`、`concurrency`、`devices[].channel`、transport 对象、数字 stopBits；时长接受 Go 复合写法。v0 旧字段写成非字符串（`server.listen` 为数字、`token`/`transport.kind` 为对象/布尔）时迁移链归 `ConfigException` 而不是抛裸 `InvalidOperationException` 冒成 500——客户端配置错误不能误报成网关故障：`config/migration_rejects_non_string_legacy_fields`（单元层钉异常类型）、`contract/malformed_legacy_field_is_not_a_server_fault`（HTTP 层钉 validate 200/`valid:false`、apply 422） |
+| FR-CFG-13 | 配置导入/导出（跨版本迁移） | 已实现 | `config/migration_is_explicit_and_versioned`、`config/migrates_v0_legacy_shapes`、`config/migration_preserves_unknown_sections`（未知段落 `northbound.webhook` 迁移后连同内容原样保留，删光即红）、`config/repository_examples_validate`（仓库 `examples/` 三个示例都能直接 `check` 通过）、`contract/config_export_import_round_trip`、`contract/config_import_migrates_legacy_shape`、`config/redacted_secrets_are_restored`、`contract/apply_keeps_redacted_secrets`（默认导出的 `***` 在 apply/import 时按同路径还原）。迁移覆盖 `server.*`、`storage.dir`、`concurrency`、`devices[].channel`、transport 对象、数字 stopBits；时长接受 Go 复合写法。v0 旧字段写成非字符串（`server.listen` 为数字、`token`/`transport.kind` 为对象/布尔）时迁移链归 `ConfigException` 而不是抛裸 `InvalidOperationException` 冒成 500——客户端配置错误不能误报成网关故障：`config/migration_rejects_non_string_legacy_fields`（单元层钉异常类型）、`contract/malformed_legacy_field_is_not_a_server_fault`（HTTP 层钉 validate 200/`valid:false`、apply 422） |
 
 ## 3. 调度与运行时（FR-RUN）
 
