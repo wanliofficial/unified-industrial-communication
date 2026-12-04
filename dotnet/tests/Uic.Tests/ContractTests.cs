@@ -111,6 +111,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/auth_roles_are_enforced", AuthRolesAreEnforced));
         tests.Add(new TestCase("contract/auth_users_require_manage", AuthUsersRequireManage));
         tests.Add(new TestCase("contract/account_changes_are_audited", AccountChangesAreAudited));
+        tests.Add(new TestCase("contract/reset_password_without_password_generates_and_revokes",
+            ResetPasswordWithoutPasswordGeneratesAndRevokes));
         tests.Add(new TestCase("contract/auth_change_password_rejects_wrong_current",
             AuthChangePasswordRejectsWrongCurrent));
         tests.Add(new TestCase("contract/auth_change_password_rejects_api_token",
@@ -4935,6 +4937,69 @@ internal static class ContractTests
                     && deleteRows[0].GetProperty("actor").GetString() == admin
                     && deleteRows[0].GetProperty("result").GetString() == "ok",
                 $"deleting an account is audited once under the admin who did it (got {deleteRows.Length})");
+        });
+    }
+
+    /// <summary>
+    /// 管理员「只重置、不带口令」也是正式流程：服务端生成一次性临时口令并只在此次响应里返回，
+    /// 账号被标记为必须改密，且该用户所有旧会话立即作废。northbound-api.md :92 把
+    /// <c>POST /api/v1/users/{id}/reset-password</c> 描述为「重置为一次性临时口令」，:110 又写
+    /// 「新建或重置口令时，<c>temporaryPassword</c> 只返回这一次，账号同时被标记为必须改密，
+    /// 该用户的所有旧会话立即作废」。但此前只断言了「新建」那半边：<c>auth_users_require_manage</c>
+    /// 用 <c>{}</c> 建号并检查 <c>temporaryPassword</c>；重置的那半边两个用例都带显式口令
+    /// （<c>contract/user_create_rejects_invalid_id</c> 的弱口令分支、<c>contract/account_changes_are_audited</c>），
+    /// 于是「重置不带口令 → 生成临时口令 / 旧会话作废」零断言。
+    ///
+    /// 若把重置的 <c>generated ? password : null</c> 改成恒 <c>null</c>，管理员既拿不到口令、
+    /// 用户又不知道新口令，重置等于把账号锁死；若删掉 <c>auth.Sessions.RevokeUser(id)</c>，
+    /// 被重置（可能因口令泄露）的用户旧会话仍能继续用——正是重置最该防的场景。
+    ///
+    /// 三条断言各绑一条独立分支：① 响应里 <c>temporaryPassword</c> 非空（生成分支）；
+    /// ② 重置前那个有效会话在重置后 <c>/auth/me</c> 变 401（<c>RevokeUser</c>）；
+    /// ③ 用该临时口令登得进去且 <c>mustChangePassword=true</c>（<c>SetPassword(..., mustChange:true)</c>）。
+    /// 逐条扰动可分别 FAIL。
+    /// </summary>
+    private static Task ResetPasswordWithoutPasswordGeneratesAndRevokes(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            var adminToken = await SignInAsAsync(t, host, "resetadmin", "admin", "resetadmin-pw-1");
+
+            // 被重置的账号先拿到一个可用会话（SignInAsAsync 已完成首次改密）。
+            const string target = "resetuser";
+            var targetToken = await SignInAsAsync(t, host, target, "operator", "resetuser-pw-1");
+
+            // 前置：这个会话现在确实有效，否则「重置后 401」证明不了任何事。
+            var before = await host.Client.SendAsync(GetWith("/api/v1/auth/me", targetToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, before.StatusCode,
+                "the target session works before the reset");
+
+            // 不带口令重置：{} 让服务端生成一次性临时口令。
+            var reset = await host.Client.SendAsync(
+                PostWith($"/api/v1/users/{target}/reset-password", "{}", adminToken), t.Ct);
+            t.Equal(HttpStatusCode.OK, reset.StatusCode,
+                "an admin resets without supplying a password");
+
+            using var document = await ReadJsonAsync(t, reset);
+            // null 时 ApiJson 会直接省略该字段，所以用 TryGetProperty 而不是 GetProperty：
+            // 字段缺失或不是字符串都要给出「没有返回一次性口令」这条明确结论，而不是抛 KeyNotFound。
+            var hasTemporary = document.RootElement.TryGetProperty("temporaryPassword", out var tempElement)
+                               && tempElement.ValueKind == JsonValueKind.String;
+            var temporary = hasTemporary ? tempElement.GetString() : null;
+            t.Ok(hasTemporary && !string.IsNullOrWhiteSpace(temporary),
+                "resetting without a password returns a one-time temporary password");
+
+            // 旧会话必须立即作废：口令可能正是因为泄露才被重置。
+            var after = await host.Client.SendAsync(GetWith("/api/v1/auth/me", targetToken), t.Ct);
+            t.Equal(HttpStatusCode.Unauthorized, after.StatusCode,
+                "resetting a password revokes the user's existing sessions");
+
+            // 临时口令本身可用，且登录后被标记为必须改密。
+            var (_, user) = await LoginAsync(t, host, target, temporary!);
+            t.Equal(true, user.GetProperty("mustChangePassword").GetBoolean(),
+                "the temporary password logs in and still demands a change");
         });
     }
 
