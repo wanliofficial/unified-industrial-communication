@@ -1580,6 +1580,30 @@ func TestReadConfigBodyLimit(t *testing.T) {
 	}
 }
 
+// TestStagedBeginBodyLimit：灰度发布入口（`POST /api/v1/config/staged`）是**第三处**
+// 独立的读 body 路径（`MaxBytesReader` → `json.Decoder`，body.Config 承载整份目标
+// 配置）。静态守护 `TestMaxBytesReaderSites` 只钉住调用存在，挡不住「把上限调成天文
+// 数字」——那样一次超大 body 会被 `Decode` 原样塞进 `json.RawMessage` 再交给后端。
+// 这里用很小的 `MaxBodyBytes` 放大：小 body 放行、超过上限的 body 必须以 400 拒绝。
+func TestStagedBeginBodyLimit(t *testing.T) {
+	s, _ := newServer(t, Options{MaxBodyBytes: 16})
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/config/staged", strings.NewReader(body)))
+		return rec
+	}
+
+	// 小 body（<= 16 字节）且 config 非空：放行。
+	if rec := post(`{"config":1}`); rec.Code != http.StatusOK {
+		t.Fatalf("small staged body: code = %d body = %s", rec.Code, rec.Body.String())
+	}
+	// 超过 MaxBodyBytes：必须 400，而不是把整份超大 config 读完交给后端。
+	big := `{"config":{"site":"` + strings.Repeat("x", 64) + `"}}`
+	if rec := post(big); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized staged body: code = %d body = %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAlarmStream(t *testing.T) {
 	s, be := alarmServer(t)
 	srv := httptest.NewServer(s)

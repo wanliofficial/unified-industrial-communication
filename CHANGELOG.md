@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **灰度发布入口 body 上限的行为回归测试**（资源滥用/输入校验）：`POST /api/v1/config/staged`
+  是**第三处**独立的读 body 路径（`MaxBytesReader` → `json.Decoder`，`body.Config` 承载整份目标
+  配置），此前无行为测试。静态守护 `TestMaxBytesReaderSites` 只钉住调用存在，挡不住「把上限调成
+  天文数字」——那样一次超大 body 会被 `Decode` 原样塞进 `json.RawMessage` 再交给后端。新增
+  `TestStagedBeginBodyLimit`：小 body 放行、超过 `MaxBodyBytes` 的 body 以 400 拒绝。变异体把
+  上限改成 `1<<40`（静态守护仍通过）时该测试变红、还原复绿。至此静态守护列出的三处读 body 路径
+  （`Server.body`、`readConfig`、staged 入口）都有了行为测试。
 - **配置端点 body 上限的行为回归测试**（资源滥用/输入校验）：配置的 validate/apply/staged
   走 `readConfig`（`http.MaxBytesReader` → `io.ReadAll`），与其它端点的 `json.Decoder` 是
   **不同**的读 body 路径，但**此前没有任何行为测试**。静态守护 `TestMaxBytesReaderSites` 只钉
