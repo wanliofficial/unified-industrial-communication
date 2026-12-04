@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **SNMP 单报文 varbind 数量上限的回归测试**（资源滥用）：`MaxVarbinds`（2048）是防御而非协议
+  限制——同一条 UDP 报文（≤64KB）里每个 varbind 只需十几字节，2048 个仅占约 28KB，畸形长度
+  字段可以声明「几万个 varbind」，让解析器把整轮采集的时间/内存耗在一条恶意应答上。`parsePDU`
+  在逐项解析前用 `if len(p.Varbinds) >= MaxVarbinds` 拒绝，但**此前没有任何测试**——去掉上限
+  或把 `>=` 放宽都不会被发现。新增 `TestParseVarbindCountBound`：恰好 2048 放行（锁住「>」与
+  「>=」的边界）、2049 在读满前以「more than」错误拒绝。两个变异体（去掉上限、`>=` 改 `>`）
+  均先编译通过再变红、还原复绿。
 - **灰度发布入口 body 上限的行为回归测试**（资源滥用/输入校验）：`POST /api/v1/config/staged`
   是又一处独立的读 body 路径（`MaxBytesReader` → `json.Decoder`，`body.Config` 承载整份目标
   配置），此前无行为测试。静态守护 `TestMaxBytesReaderSites` 只钉住调用存在，挡不住「把上限调成

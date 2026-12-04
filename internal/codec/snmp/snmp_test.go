@@ -591,3 +591,56 @@ func TestTruncatedErrorsAreIdentifiable(t *testing.T) {
 		t.Fatalf("error = %v, want errShort", err)
 	}
 }
+
+// buildVarbindMessage 组装一条包含 n 个 varbind 的合法 v2c 应答报文。
+// 用于把「一条报文里能塞多少 varbind」这种结构性问题做成真正可解析的报文，
+// 而不是靠构造畸形的长度字段来碰运气。
+func buildVarbindMessage(t *testing.T, n int) []byte {
+	t.Helper()
+	one, err := encodeVarbind(Varbind{OID: MustParseOID("1.3.6.1.2.1.1.1.0"), Value: Null()})
+	if err != nil {
+		t.Fatalf("encodeVarbind: %v", err)
+	}
+	vbs := make([]byte, 0, n*len(one))
+	for i := 0; i < n; i++ {
+		vbs = append(vbs, one...)
+	}
+	vbList := appendTLV(nil, tagSequence, vbs)
+
+	pduBody := appendTLV(nil, tagInteger, encodeInt(1))    // request-id
+	pduBody = appendTLV(pduBody, tagInteger, encodeInt(0)) // error-status
+	pduBody = appendTLV(pduBody, tagInteger, encodeInt(0)) // error-index
+	pduBody = append(pduBody, vbList...)
+	pdu := appendTLV(nil, byte(PDUResponse), pduBody)
+
+	msg := appendTLV(nil, tagInteger, encodeInt(int64(V2c)))
+	msg = appendTLV(msg, tagOctetString, []byte("public"))
+	msg = append(msg, pdu...)
+	return appendTLV(nil, tagSequence, msg)
+}
+
+// TestParseVarbindCountBound 守护单条 SNMP 报文的 varbind 数量上限。
+//
+// MaxVarbinds 不是协议限制，而是防御：一个畸形长度字段可以声明「几万个
+// varbind」，而同一条 UDP 报文（≤64KB）里每个 varbind 只需十几字节——
+// 2048 个仅占约 28KB，远超上限仍能装进一帧。没有上限时，解析器会为一条
+// 报文逐个解析、分配数万个 varbind，把整轮采集的时间/内存耗在一条恶意
+// 应答上。这里钉住：恰好 MaxVarbinds 放行、MaxVarbinds+1 在读满前拒绝，
+// 且错误指明是 varbind 数量超限（而非「格式正常、只是有点大」照单全收）。
+func TestParseVarbindCountBound(t *testing.T) {
+	// 恰好等于上限：整条报文可解析，数量不多不少（锁住「>」而非「>=」）。
+	atLimit := buildVarbindMessage(t, MaxVarbinds)
+	m, err := Parse(atLimit)
+	if err != nil {
+		t.Fatalf("at-limit (%d varbinds): %v", MaxVarbinds, err)
+	}
+	if got := len(m.PDU.Varbinds); got != MaxVarbinds {
+		t.Fatalf("at-limit varbinds = %d, want %d", got, MaxVarbinds)
+	}
+
+	// 超过上限一个：必须在解析过程中拒绝。
+	over := buildVarbindMessage(t, MaxVarbinds+1)
+	if _, err := Parse(over); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("over-limit (%d varbinds): err = %v, want varbind-count error", MaxVarbinds+1, err)
+	}
+}
