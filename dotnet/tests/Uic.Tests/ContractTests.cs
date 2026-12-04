@@ -145,6 +145,8 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/password_change_audit_event_records_who_changed_it", PasswordChangeAuditEventRecordsWhoChangedIt));
         tests.Add(new TestCase("contract/auth_invalid_credentials_does_not_distinguish",
             AuthInvalidCredentialsDoesNotDistinguish));
+        tests.Add(new TestCase("contract/auth_login_missing_credentials_is_a_client_error",
+            AuthLoginMissingCredentialsIsAClientError));
         tests.Add(new TestCase("contract/auth_logout_revokes_session", AuthLogoutRevokesSession));
         tests.Add(new TestCase("contract/rate_limit_returns_429_with_the_shared_code", RateLimitReturns429));
         tests.Add(new TestCase("contract/metrics_report_live_sse_connections", MetricsReportLiveSseConnections));
@@ -5543,6 +5545,54 @@ internal static class ContractTests
                     "an unknown user names the same code — otherwise login enumerates accounts");
                 t.Equal(wrongMessage, body.GetProperty("message").GetString(),
                     "the message is identical too — an enumeration oracle would leak account existence");
+            }
+        });
+    }
+
+    /// <summary>
+    /// 登录缺用户名或缺口令必须报 400 <c>auth.missing_credentials</c>，而不是当成「口令错误」走
+    /// 401 <c>auth.invalid_credentials</c>。northbound-api.md :181 只列了 401 那条（用户名或口令不对），
+    /// 缺字段这条此前既没写进文档、也没有任何用例断言。两者语义与后果都不同：缺字段是「请求本身不成立」，
+    /// 该在 <see cref="Uic.Northbound.Security.AuthService.Login"/> 里 <c>CheckPassword</c> 之前就挡下，
+    /// 不记失败登录、不占失败计数（撞锁那条 429 链路）。一旦护栏被删，空字段会落到 <c>CheckPassword</c>
+    /// → default 分支 → 401，于是一次「忘了填用户名」的手滑被当成一次撞库失败，白占一条失败计数、帮着
+    /// 把账号锁了。
+    ///
+    /// 两个字段各测一条：它们共用同一个 <c>||</c> 分支，但各自能抓到不同的「只校验一个字段」回归——
+    /// 若护栏被缩成只查用户名，空口令会漏过去变 401（空口令那条 FAIL）；缩成只查口令则相反。
+    /// </summary>
+    private static Task AuthLoginMissingCredentialsIsAClientError(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            await using var host = await Host.StartAsync(t);
+
+            // 缺用户名（口令给了）：400 auth.missing_credentials，而不是 401 撞库失败。
+            var noUser = await host.Client.SendAsync(
+                PostWith("/api/v1/auth/login",
+                    JsonSerializer.Serialize(new { username = "", password = "whatever-1" }), null),
+                t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, noUser.StatusCode,
+                "an empty username is a client error, not a failed login");
+            using (var error = await ReadJsonAsync(t, noUser))
+            {
+                t.Equal("auth.missing_credentials",
+                    error.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the missing username is named");
+            }
+
+            // 缺口令（用户名给了）：同样 400。这一条专门抓「护栏只查了用户名」的回归。
+            var noPassword = await host.Client.SendAsync(
+                PostWith("/api/v1/auth/login",
+                    JsonSerializer.Serialize(new { username = "admin", password = "" }), null),
+                t.Ct);
+            t.Equal(HttpStatusCode.BadRequest, noPassword.StatusCode,
+                "an empty password is a client error too");
+            using (var error = await ReadJsonAsync(t, noPassword))
+            {
+                t.Equal("auth.missing_credentials",
+                    error.RootElement.GetProperty("error").GetProperty("code").GetString(),
+                    "the missing password is named too — the guard checks both fields");
             }
         });
     }
