@@ -1,6 +1,6 @@
 # ADR-0008｜R2 驱动：维控 WeCon + 信捷 Xinje（复用 Modbus 主站栈，区映射带基准偏移）
 
-- **状态**：草拟（Proposed）——待用户复核后转 Accepted
+- **状态**：已决定（Accepted）——R2 维控 WeCon + 信捷 Xinje Modbus 驱动已落地并验证
 - **决策日期**：2026-12-05
 - **决策者**：架构组
 - **影响范围**：`internal/driver/wecon/`（新包）、`internal/driver/xinje/`（新包）、`internal/sim/wecon/`（新包）、`internal/sim/xinje/`（新包）、`cmd/uic/weconread.go` + `xinjeread.go`（新自检 CLI）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表 `❌→✅`）、`CHANGELOG.md`
@@ -183,3 +183,15 @@ type areaSpec struct {
 | R6 | 其余（横河/山武/理化/施耐德/通用电气/丰田/现代/UR）按资料可得性 | 文档逆向 |
 
 > 每轮独立走「设计 → 计划 → 实现 → 验收 → 提交」闭环；本 ADR 只锁定 R2。
+
+---
+
+## 8. 落地说明（R2 实现完成后补记）
+
+实现与验证见 `docs/superpowers/plans/2026-12-05-wecon-xinje-modbus-driver.md`。落地时核对一手来源（维控官方 WIKI + Snet `Snet.WeCon` 驱动、信捷官方《以太网通讯用户手册》XD3E/XD/XL/XG 对照表、EMQX Neuron XINJE 驱动）后确认 ADR-0008 §2.2 的区表与基准偏移：
+
+- **区描述子取代 R1 的纯 Area 映射**：两品牌的软元件→Modbus 不是恒等，改为 `{Modbus 区, base, octal}`；`Modbus 索引 = base + 十进制点序`（维控 M/D base 4096、X 八进制 base 57344、Y base 61440；信捷 X/Y/S base 随系列 XC/XD-XL，M/D 恒等）。信捷系列经 `Device.Labels["series"]`（默认 XD）选表。
+- **复用而非复制**：driver 仍委托 `internal/driver/modbus` 的 tcp/rtu/ascii 三驱动做帧编解码与事务；`areaSpec.IsBits()` 供 CLI 选数据类型。`areaSpec` 为包内私有，故暴露 `IsBits()` 而非直接读 `area` 字段（供 `package main` 的 CLI 使用）。
+- **回环按区分 span**：维控/信捷各软元件区落不同 Modbus 区，`internal/planner` 按区拆 span 上游处理；自检 CLI 用内置从站（`internal/sim/{wecon,xinje}`，复用 `internal/sim/modbus`，size 65536 覆盖高位 base）+ 真实 TCP 端到端回环，信捷含 XD/XC 两系列用例。
+- **收尾验证**：`CGO_ENABLED=0 go build ./... && go vet ./...` 通过；`gofmt -l internal cmd tools` 干净；受影响包 `-race` 通过；`windows/amd64`、`linux/arm64` 交叉编译通过；`make check`（build+vet+fmt+race）全绿，全量 `go test ./...` 136 包全 `ok`（`opcuaserver` 的 `TestConnLimitRejectsBeyondMax` 为既有 flaky 日志捕获用例，与 R2 无关，单独重跑 8/8 通过）。
+- README 维控/信捷行 `❌→✅`；CHANGELOG 记录（引用本 ADR）。私有 WECON 协议 / InternalNet 不在 R2，留待 R3+。
