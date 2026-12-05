@@ -1,6 +1,6 @@
 # ADR-0007｜台达 Delta 驱动：Modbus 原生路径复用现有主站栈，不新写 codec
 
-- **状态**：草拟（Proposed）——待用户复核后转 Accepted
+- **状态**：已决定（Accepted）——R1 台达 Delta Modbus 驱动已落地并验证
 - **决策日期**：2026-12-05
 - **决策者**：架构组
 - **影响范围**：`internal/driver/delta/`（新包：驱动 profile）、`internal/sim/delta/`（新包：内置从站）、`cmd/uic/deltaread.go`（新自检 CLI）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表 `❌→✅`）、`CHANGELOG.md`
@@ -170,3 +170,14 @@ internal/codec/modbus/ ─────► 既有编解码（复用，不改）
 | R6 | 其余（横河/山武/理化/施耐德/通用电气/丰田/现代/UR）按资料可得性 | 文档逆向 |
 
 > 每轮独立走「设计 → 计划 → 实现 → 验收 → 提交」闭环；本 ADR 只锁定 R1，后续轮次各自立项。
+
+---
+
+## 8. 落地说明（R1 实现完成后补记）
+
+实现与验证见 `docs/superpowers/plans/2026-12-05-delta-modbus-driver.md`。落地时核对源码后确认：本仓库 Modbus 主站按传输拆成 `modbus-tcp` / `modbus-rtu` / `modbus-ascii` 三个驱动，`modbus.Driver.Open` 拒绝 `serial`；故 `delta.Driver` 依 `Channel.Transport.Kind` 与 `Device.Labels["encoding"]`（`ascii` 默认 / `rtu` 可选）dispatch 到对应内层驱动，再委托其完成帧编解码与事务。
+
+- **区名翻译**只改 `Address.Area`，`Offset`/`Bit`/`Length` 原样透传；X/Y 八进制仅作命名提示（`OctalLabel`），平台统一十进制点序。混合区读取由 `internal/planner` 按区拆 span，不会被塞进同一帧。
+- **内置从站** `internal/sim/delta` 复用 `internal/sim/modbus`（本 ADR 落地时为其补了 `SetDiscrete`/`Discrete`），`uic deltaread` 提供现场自检（Modbus TCP）。
+- **收尾验证**：`CGO_ENABLED=0 go build ./... && go vet ./...` 通过；`gofmt -l internal cmd tools` 干净；受影响包 `-race` 通过；`windows/amd64`、`linux/arm64` 交叉编译通过；`make check`（build+vet+fmt+race）全绿。
+- README 品牌表台达行 `❌→✅`；CHANGELOG 记录（引用本 ADR）。
