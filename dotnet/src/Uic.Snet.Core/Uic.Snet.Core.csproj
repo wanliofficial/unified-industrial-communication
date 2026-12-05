@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Snet.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Core 只依赖 Model：底层数据结构与上层编排分开，避免 Core 反向把实现细节泄漏进 Model。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Snet 的数据模型会用到区域性相关的格式化/解析，不能走 invariant 模式。 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RootNamespace>Snet.Model</RootNamespace>
+  </PropertyGroup>
+</Project>

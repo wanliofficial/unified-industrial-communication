@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Snet</RootNamespace>
+    <AssemblyName>Uic.Snet.Tests</AssemblyName>
+
+    <!--
+      与 Uic.Tests 一样自包含：不引第三方测试框架，离网构建机上也能 dotnet run。
+    -->
+    <IsPackable>false</IsPackable>
+
+    <!-- 沿用 Uic.Tests 的区域性要求（Model 侧已是 false，这里保持行为一致）。 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      直接链接 Uic.Tests 的运行器源码，而不是 ProjectReference 到 Uic.Tests：
+      避免把整个引擎测试工程（Kestrel、OPC UA 等）拖进 Snet 的隔离构建，
+      同时保证两边用的是同一份运行器，不会双份漂移。
+    -->
+    <Compile Include="..\Uic.Tests\Framework\TestRunner.cs" Link="Framework/TestRunner.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Snet.Core\Uic.Snet.Core.csproj" />
+  </ItemGroup>
+
+</Project>
