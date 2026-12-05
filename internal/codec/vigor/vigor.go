@@ -309,11 +309,14 @@ func BuildReadBits(station int, area string, addr, count int) ([]byte, error) {
 	return frame(0x02, cmd), nil
 }
 
-// BuildWriteWords 构造写字请求（命令字 0x28），从 addr 起写 words（每字 2 字节，
-// 低字节在前）。words 非空且为偶数字节。
+// BuildWriteWords 构造写字请求（命令字 0x28），从 addr 起写 words（每字 2 字节）。
 //
-// 数据区每个字占 3 字节：00 <数量> <低字节> <高字节>；多个字依次排布。数量是
-// 本次写的字数（1..64）。
+// 命令区定长头部 10 字节（站号 + 数据字节数 + 命令字 + 元件码(4) + 数量(2)），
+// 数据字节数 = 7 + 2n（命令字+元件码+数量 + 值的 2n 字节）。数据区块每字 2 字节、
+// 高字节在前（与读应答同一口径）。
+//
+// 注：写字请求的数据区块精确排布在厂商手册表格里未逐字节示例，本实现按「7+2n、
+// 每字高前」自洽建模，内置从站镜像一致；标注「codec 自洽、未经真机字节断言」。
 func BuildWriteWords(station int, area string, addr int, words []byte) ([]byte, error) {
 	if len(words) == 0 || len(words)%2 != 0 {
 		return nil, fmt.Errorf("vigor: word write needs a non-empty even byte count, got %d", len(words))
@@ -326,12 +329,55 @@ func BuildWriteWords(station int, area string, addr int, words []byte) ([]byte, 
 	if !ok {
 		return nil, fmt.Errorf("vigor: %q is not a writable word area", area)
 	}
-	cmd := make([]byte, 0, 8+3*n)
-	cmd = append(cmd, byte(station&0xFF), byte(3*n&0xFF), byte(3*n>>8), CmdWriteWord)
+	num := 7 + 2*n
+	cmd := make([]byte, 0, 10+2*n)
+	cmd = append(cmd, byte(station&0xFF), byte(num&0xFF), byte(num>>8), CmdWriteWord)
 	cmd = append(cmd, dev.code[:]...)
-	for i := 0; i < n; i++ {
-		cmd = append(cmd, 0x00, byte(n&0xFF), words[i*2], words[i*2+1])
+	cmd = append(cmd, byte(n&0xFF), byte(n>>8))
+	cmd = append(cmd, words...) // 高字节在前（调用方保证大端规范化）
+	return frame(0x02, cmd), nil
+}
+
+// BuildWriteBits 构造整点写位请求（命令字 0x29），从 addr 起写 count 位。
+//
+// bits 是 8 位/字节打包的原始位数据（每位一个 bit，低字节低位在前）。命令区定长
+// 头部 10 字节 + 数据。数据字节数 = 7 + len(bits)。
+func BuildWriteBits(station int, area string, addr, count int, bits []byte) ([]byte, error) {
+	if count < 1 || count > MaxBits {
+		return nil, fmt.Errorf("vigor: bit write count %d out of range 1..%d", count, MaxBits)
 	}
+	dev, ok := bitDevice(area, addr, 0)
+	if !ok {
+		return nil, fmt.Errorf("vigor: %q is not a writable bit area", area)
+	}
+	num := 7 + len(bits)
+	cmd := make([]byte, 0, 10+len(bits))
+	cmd = append(cmd, byte(station&0xFF), byte(num&0xFF), byte(num>>8), CmdWriteBit)
+	cmd = append(cmd, dev.code[:]...)
+	cmd = append(cmd, byte(count&0xFF), byte(count>>8))
+	cmd = append(cmd, bits...)
+	return frame(0x02, cmd), nil
+}
+
+// BuildWriteBitOnReg 构造「寄存器第 n 位」原子写请求（命令字 0x29 + D.b/R.b 元件码）。
+//
+// D.b/R.b 走独立元件码（0x95/0x97），一次写 1 位。on 非 0 表示置位。这是丰炜协议
+// 里无可替代的原子位写路径，避免主站做「读字-改位-写字」。
+func BuildWriteBitOnReg(station int, area string, addr, bit int, on byte) ([]byte, error) {
+	dev, ok := bitOnRegDevice(area, addr, bit)
+	if !ok {
+		return nil, fmt.Errorf("vigor: %q.%d is not a writable register-bit (area must be d/r)", area, addr)
+	}
+	var payload byte
+	if on != 0 {
+		payload = 0x01
+	}
+	num := 7 + 1 // 命令字+元件码+数量 + 1 字节位值
+	cmd := make([]byte, 0, 11)
+	cmd = append(cmd, byte(station&0xFF), byte(num&0xFF), byte(num>>8), CmdWriteBit)
+	cmd = append(cmd, dev.code[:]...)
+	cmd = append(cmd, 0x01, 0x00) // 数量 1 位
+	cmd = append(cmd, payload)
 	return frame(0x02, cmd), nil
 }
 
@@ -364,6 +410,17 @@ type Word struct {
 	Addr int  // 首地址
 	Hi   byte // 高字节（数据里紧跟 00 00 后的第 1 个数据字节）
 	Lo   byte // 低字节
+}
+
+// BitData 返回读位应答的数据区块原始字节（8 位/字节打包）。
+//
+// 读字应答走 Words；读位应答的 Data 是位打包字节，本方法把它从命令区数据区块
+// （cmdArea[4:]）取出。
+func (r Response) BitData() []byte {
+	if len(r.Data) <= 4 {
+		return nil
+	}
+	return append([]byte(nil), r.Data[4:]...)
 }
 
 // ErrChecksum 表示 SUM(BCC) 不匹配。
@@ -464,10 +521,9 @@ func ParseResponse(raw []byte) (Response, error) {
 		return resp, errFromCode(resp.ErrCode)
 	}
 	// 数据区块 = cmdArea[4:]（Number 含错误码 1 字节）。按每字 2 字节、高字节在前解析。
+	// 读位应答的数据区块是按位打包的字节（长度不一定是 2 的倍数），此时 Word 解析
+	// 不适用，Words 留空、由调用方走 BitData()。故此处不因奇数长度报错。
 	body := cmdArea[4:]
-	if len(body)%2 != 0 {
-		return resp, fmt.Errorf("vigor: data block %d bytes is not a multiple of 2", len(body))
-	}
 	for i := 0; i+1 < len(body); i += 2 {
 		resp.Words = append(resp.Words, Word{Hi: body[i], Lo: body[i+1]})
 	}
