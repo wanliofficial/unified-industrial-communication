@@ -72,6 +72,7 @@ import (
 	vigordrv "uic/internal/driver/vigor"
 	"uic/internal/driver/virtual"
 	wecondrv "uic/internal/driver/wecon"
+	weconprivatedrv "uic/internal/driver/weconprivate"
 	xininternalnetdrv "uic/internal/driver/xininternalnet"
 	xinjedrv "uic/internal/driver/xinje"
 	"uic/internal/driverproc"
@@ -319,6 +320,7 @@ func RegisterBuiltins() error {
 			ineasydrv.New(),
 			xininternalnetdrv.New(),
 			wecondrv.New(),
+			weconprivatedrv.New(),
 			xinjedrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {

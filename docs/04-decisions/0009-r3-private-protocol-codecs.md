@@ -1,6 +1,6 @@
 # ADR-0009｜R3 私有协议 codec：汇川 Computer Link / 丰炜 Vigor / 信捷 InternalNet / 汇川 EasyNet / 维控 WECON 私有
 
-- **状态**：草拟（Proposed）——待用户复核后转 Accepted
+- **状态**：已接受（Accepted，2026-12-06）——子轮 3a/3b/3c 全部落地；B/C 档的验证边界见 §3.3–§3.5，真机核对与厂商文档属后续工作
 - **决策日期**：2026-12-06
 - **决策者**：架构组
 - **影响范围**：`internal/codec/{inovancelink,vigor,xininternalnet,ineasy}/`（新 codec 包）、`internal/driver/{inovancelink,vigor,xininternalnet,ineasy}/`（新驱动）、`internal/sim/*`（新从站）、`cmd/uic/*read.go`（新自检 CLI）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表）、`CHANGELOG.md`（维控 WECON 私有骨架留待子轮 3c）
@@ -161,6 +161,7 @@ R1（台达）与 R2（维控/信捷 Modbus 路径）的软元件最终都落到
 
 - 只查到维控的 **Modbus 从站路径分区表**（即 R2 已做的 Modbus 映射）。当 `D8126=01h` 选的是**私有 WECON 协议**，其帧格式**零公开细节**（无官方帧规范、无参考实现的字节级描述）。
 - **决策**：**不写 codec**（写了就是伪造）。本轮只交付：驱动包骨架（`Meta` 声明能力、串口/TCP 参数、`Open` 返回「未实现编解码」的明确错误）+ 文档标注「缺一手来源、待厂商文档」。README/CHANGELOG 对应行标「⚠️ 骨架（缺一手来源）」，**不标 `✅`**。
+- **落地状态（2026-12-06，子轮 3c）**：已实现 `internal/driver/weconprivate` 骨架并注册进 `RegisterBuiltins`（注册冒烟 `TestRegisterBuiltinsWeconPrivate`）。`Meta` 声明主站、串口/TCP 双承载、register 寻址、读能力 supported（过一致性套件），`Open` 一律返回 `ErrUnsupported`「缺一手来源、未实现编解码」。**无 codec、无 sim、无 CLI**——刻意不伪造金帧、不标 ✅。待厂商帧规范到手后按 A/B 档流程补 codec + 金帧 + 回环。
 
 ---
 

@@ -63,7 +63,7 @@ curl -s localhost:8081/api/v1/points
 | — | 理化 Rika | ❌ | 无专用驱动 |
 | — | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
 | — | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
-| — | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）；私有 WECON 属后续轮次 |
+| — | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
 | — | 麦格米特 | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="26"> | 丰田 Toyota | ❌ | 无专用驱动 |
 
@@ -223,6 +223,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/codec/s7` | S7 纯函数编解码（TPKT / COTP / S7 PDU / 块目录与块上传） |
 | `internal/codec/opcua` | OPC UA 纯函数编解码（UACP、安全报文、NodeId、Variant、九类服务） |
 | `internal/driver/modbus` | Modbus TCP + RTU + ASCII 主站 |
+| `internal/driver/weconprivate` | 维控 WECON 私有协议（D8126=01h）**骨架**：⚠️ 缺一手帧格式来源，未实现编解码，`Open` 明确返回 `ErrUnsupported`；不伪造金帧、不标 ✅ |
 | `internal/driver/s7` | S7（S7comm）主站；块服务走独立一次性 `Session`（目录 / 属性 / 上传） |
 | `internal/driver/opcua` | OPC UA 主站（None/None + 匿名，三层状态机）；可选订阅推送（独立第二条连接，重连先关旧连接） |
 | `internal/driver/mqtt` | MQTT 南向（订阅取数）：推送适配成拉取，三档新鲜度质量码 |

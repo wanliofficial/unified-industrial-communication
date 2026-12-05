@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **维控 WECON 私有协议骨架（R3-3c，C 档缺一手来源）**：维控 LX 的 Modbus 路径已在 R2 接入
+  （internal/driver/wecon，已验证）。当 D8126=01h 选的是私有 WECON 协议时，其帧格式零公开细节、
+  无一手来源——**不写假 codec、不编造金帧**。本轮只交付 `internal/driver/weconprivate` 骨架：
+  `Meta` 声明预期能力与串口/TCP 参数，`Open` 明确返回 `ErrUnsupported`「缺一手来源、未实现编解码」。
+  README/CHANGELOG 标「⚠️ 骨架（缺一手来源）」，**不标 ✅**；待厂商帧规范到手再按 A/B 档流程补。
 - **汇川 EasyNet + 信捷 InternalNet 私有协议驱动（R3-3b 缺口，B 档逆向）**：本仓库首个「纯逆向、
   未经真机验证」的私有 codec 轮次。汇川 EasyNet 帧 = `AA BB` 帧头 + len(小端) + fc/data +
   CRC16-Modbus（fc 0x01 读 / 0x02 写单 / 0x03 批写，3 字节小端地址）；信捷 InternalNet = MBAP

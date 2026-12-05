@@ -34,3 +34,18 @@ func TestRegisterBuiltinsXinInternalNet(t *testing.T) {
 		t.Fatalf("Meta().ID = %q", d.Meta().ID)
 	}
 }
+
+// TestRegisterBuiltinsWeconPrivate 注册后能按 ID 取到 weconprivate（维控私有
+// 协议骨架，缺一手来源）驱动。
+func TestRegisterBuiltinsWeconPrivate(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("weconprivate")
+	if !ok {
+		t.Fatal("driver.Get(\"weconprivate\") 未注册")
+	}
+	if d.Meta().ID != "weconprivate" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+}
