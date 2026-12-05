@@ -50,6 +50,11 @@ func Lookup(area string) (areaSpec, bool) {
 	return s, ok
 }
 
+// IsBits 报告该区是否落在 Modbus 位区（线圈/离散输入）。供 CLI 选择数据类型。
+func (s areaSpec) IsBits() bool {
+	return s.area == model.MappingCoil || s.area == model.MappingDiscrete
+}
+
 // Keys 返回全部维控区名（小写、已排序），供 CLI/配置界面枚举。
 func Keys() []string {
 	out := make([]string, 0, len(areaTable))

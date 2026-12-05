@@ -65,6 +65,11 @@ func Keys() []string {
 	return out
 }
 
+// IsBits 报告该区是否落在 Modbus 位区（线圈/离散输入）。供 CLI 选择数据类型。
+func (s areaSpec) IsBits() bool {
+	return s.area == model.MappingCoil || s.area == model.MappingDiscrete
+}
+
 // OctalLabel 返回 X/Y 的八进制对照标签，其余区返回空串。仅提示，不参与计算。
 func OctalLabel(area string, offset int) string {
 	a := strings.ToLower(strings.TrimSpace(area))
