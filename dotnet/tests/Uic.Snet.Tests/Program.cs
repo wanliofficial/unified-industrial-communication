@@ -11,4 +11,5 @@ using Uic.Tests;
 var tests = new List<TestCase>();
 Snet.PlaceholderTests.Register(tests);
 Snet.EnumsTests.Register(tests);
+Snet.EventTests.Register(tests);
 return await TestRunner.RunAsync(tests, args);
