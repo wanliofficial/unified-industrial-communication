@@ -13,4 +13,6 @@ Snet.PlaceholderTests.Register(tests);
 Snet.EnumsTests.Register(tests);
 Snet.EventTests.Register(tests);
 Snet.ResultTests.Register(tests);
+Snet.AddressTests.Register(tests);
+Snet.ConfigTests.Register(tests);
 return await TestRunner.RunAsync(tests, args);
