@@ -1444,7 +1444,7 @@ compatible」时普遍采用的 **ASCII 逗号三段式**，其规范形态（D3
 | 倍福 Beckhoff | ✅ | ADS / AMS |
 | 松下 Panasonic | ✅ | Mewtocol |
 | 基恩士 Keyence | ❌ | 无专用驱动（规划中） |
-| 台达 Delta | ❌ | 无专用驱动 |
+| 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
 | 汇川 Inovance | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | 富士 Fuji | ❌ | 无专用驱动 |
@@ -1461,6 +1461,8 @@ compatible」时普遍采用的 **ASCII 逗号三段式**，其规范形态（D3
 | 丰田 Toyota | ❌ | 无专用驱动 |
 
 > 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
+>
+> 台达走其原生 Modbus，但仍由专用驱动 profile 接入（软元件区映射、X/Y 八进制、出厂 7E1 默认），并非仅靠通用 Modbus 兜底。
 
 ### 机器人 / 机床 / 运动控制品牌
 

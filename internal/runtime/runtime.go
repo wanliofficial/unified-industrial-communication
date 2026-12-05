@@ -44,6 +44,7 @@ import (
 	cjt188drv "uic/internal/driver/cjt188"
 	coapdrv "uic/internal/driver/coap"
 	"uic/internal/driver/computed"
+	deltadrv "uic/internal/driver/delta"
 	dlmsdrv "uic/internal/driver/dlms"
 	dlt645drv "uic/internal/driver/dlt645"
 	dnp3drv "uic/internal/driver/dnp3"
@@ -306,6 +307,7 @@ func RegisterBuiltins() error {
 			dlmsdrv.New(),
 			sl651drv.New(),
 			toledodrv.New(),
+			deltadrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

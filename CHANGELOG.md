@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **台达 Delta Modbus 驱动（R1 缺口）**：复用现有 internal/codec/modbus 不新写
+  codec；delta.Driver 按传输 dispatch 到 modbus-tcp/rtu/ascii，只做三件 Delta
+  特有而通用栈不默认的事——软元件区名到 Modbus 四区的映射、X/Y 八进制命名提示、
+  出厂 7 数据位/偶校验默认参数；内置 Delta 从站 + uic deltaread 自检 CLI。
+  刻意不做 EtherNet/IP/CANopen/DeviceNet。ADR-0007。
 - **审计外发批次上界的回归测试**（资源滥用）：`ForwardOptions.Batch` 决定一次 `Flush` 从 Store
   取多少条记录、编码成一整块 NDJSON 再 POST，直接决定峰值内存。配置层 `validateAudit` 已拒绝
   大于 `MaxForwardBatch` 的值，但 `NewForwarder` 是公开 API、可被程序化构造（测试/嵌入式集成）
