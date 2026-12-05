@@ -209,6 +209,7 @@ var commands = map[string]func([]string){
 	"iec104read":    iec104readCmd,
 	"iec101read":    iec101readCmd,
 	"mewtocolread":  mewtocolreadCmd,
+	"deltaread":     deltareadCmd,
 	"hostlinkread":  hostlinkreadCmd,
 	"dnp3read":      dnp3readCmd,
 	"coapread":      coapreadCmd,
@@ -268,6 +269,7 @@ const usageText = `uic — 统一工业通信网关
   uic iec101read -transport serial -port /dev/ttyUSB0 -baud 9600 -link-addr 1 -ca 1 -probe
   uic iec101read -addr 127.0.0.1:4001 -area double-command -cmd-ioa 2003 -write on
   uic iec101read -addr 127.0.0.1:4001 -area step-command -cmd-ioa 4004 -write off
+  uic deltaread -addr 127.0.0.1:1502 -area d -offset 0 -qty 2
   uic mewtocolread -addr 127.0.0.1:2000 -station 1 -area dt -offset 0 -qty 3 [-json] [-raw]
   uic mewtocolread -transport serial -port /dev/ttyUSB0 -baud 9600 -parity odd -probe
   uic mewtocolread -addr 127.0.0.1:2000 -area x -offset 1 -bit 15 -write on
