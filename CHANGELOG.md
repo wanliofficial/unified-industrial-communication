@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **汇川 Inovance Computer Link + 丰炜 Facon Vigor 私有协议驱动（R3-3a 缺口）**：本仓库首个「新写
+  codec」轮次的 A 档（有厂商一手来源、可逐字节验证）。汇川 Computer Link 帧 = 三菱 FX-Links 多站帧
+  （ASCII；SUM 从站号起算、不含 ENQ/STX 帧头，与 Mewtocol 相反；站号十六进制）；丰炜 Vigor = DLE 命令区
+  转义 + 倒序 BCD 地址 + 4 字节元件码 + 0x95/0x97 位在寄存器编码 + BCC（命令区转义前字节和）。各含纯函数
+  codec + 主站驱动 + 内置从站 + 回环 + uic 自检 CLI（inovancelinkread/vigorread）。
+  汇川本轮仅字设备 D/R/T/C 的 WR/WW 与字设备布尔量读位；位设备 BR/BW 的数据打包未核实，明确拒绝、不
+  静默读-改-写。丰炜多字应答数据区块内排布在手册表格被换行截断，多字值仅标「codec 自洽」，单字信封
+  + 转义 + BCC 已逐字节核实。均零 CGO、零第三方依赖，ADR-0009。
 - **维控 WeCon + 信捷 Xinje Modbus 驱动（R2 缺口）**：复用现有 internal/driver/modbus
   不新写 codec。维控区→{Modbus区,base}（M/D base 4096、X 八进制 base 57344、Y base 61440）；
   信捷按系列（Device.Labels["series"]，默认 XD）选 base（M/D 恒等，X/Y/S 随 XC/XD-XL）。

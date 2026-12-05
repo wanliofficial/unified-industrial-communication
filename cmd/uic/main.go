@@ -198,44 +198,46 @@ func main() {
 // commands 把子命令名映射到它的入口函数。所有 handler 的签名都是
 // func([]string)，因此可以直接放进同一张表。
 var commands = map[string]func([]string){
-	"run":           runCmd,
-	"sim":           simCmd,
-	"mbread":        mbreadCmd,
-	"mcread":        mcreadCmd,
-	"finsread":      finsreadCmd,
-	"enipread":      enipreadCmd,
-	"bacread":       bacreadCmd,
-	"mstpread":      mstpreadCmd,
-	"iec104read":    iec104readCmd,
-	"iec101read":    iec101readCmd,
-	"mewtocolread":  mewtocolreadCmd,
-	"deltaread":     deltareadCmd,
-	"weconread":     weconreadCmd,
-	"xinjeread":     xinjereadCmd,
-	"hostlinkread":  hostlinkreadCmd,
-	"dnp3read":      dnp3readCmd,
-	"coapread":      coapreadCmd,
-	"knxread":       knxreadCmd,
-	"iec61850read":  iec61850readCmd,
-	"dlt645read":    dlt645readCmd,
-	"cjt188read":    cjt188readCmd,
-	"mbusread":      mbusreadCmd,
-	"dlmsread":      dlmsreadCmd,
-	"sl651read":     sl651readCmd,
-	"toledoread":    toledoreadCmd,
-	"snmpread":      snmpreadCmd,
-	"mtconnectread": runMTConnectRead,
-	"secsread":      secsreadCmd,
-	"adsread":       adsreadCmd,
-	"uaread":        uareadCmd,
-	"s7blocks":      s7blocksCmd,
-	"s7upload":      s7uploadCmd,
-	"instantiate":   instantiateCmd,
-	"import":        importCmd,
-	"token":         tokenCmd,
-	"makepkg":       pkgCmd,
-	"upgrade":       upgradeCmd,
-	"release":       releaseCmd,
+	"run":              runCmd,
+	"sim":              simCmd,
+	"mbread":           mbreadCmd,
+	"mcread":           mcreadCmd,
+	"finsread":         finsreadCmd,
+	"enipread":         enipreadCmd,
+	"bacread":          bacreadCmd,
+	"mstpread":         mstpreadCmd,
+	"iec104read":       iec104readCmd,
+	"iec101read":       iec101readCmd,
+	"mewtocolread":     mewtocolreadCmd,
+	"deltaread":        deltareadCmd,
+	"inovancelinkread": inovancelinkreadCmd,
+	"vigorread":        vigorreadCmd,
+	"weconread":        weconreadCmd,
+	"xinjeread":        xinjereadCmd,
+	"hostlinkread":     hostlinkreadCmd,
+	"dnp3read":         dnp3readCmd,
+	"coapread":         coapreadCmd,
+	"knxread":          knxreadCmd,
+	"iec61850read":     iec61850readCmd,
+	"dlt645read":       dlt645readCmd,
+	"cjt188read":       cjt188readCmd,
+	"mbusread":         mbusreadCmd,
+	"dlmsread":         dlmsreadCmd,
+	"sl651read":        sl651readCmd,
+	"toledoread":       toledoreadCmd,
+	"snmpread":         snmpreadCmd,
+	"mtconnectread":    runMTConnectRead,
+	"secsread":         secsreadCmd,
+	"adsread":          adsreadCmd,
+	"uaread":           uareadCmd,
+	"s7blocks":         s7blocksCmd,
+	"s7upload":         s7uploadCmd,
+	"instantiate":      instantiateCmd,
+	"import":           importCmd,
+	"token":            tokenCmd,
+	"makepkg":          pkgCmd,
+	"upgrade":          upgradeCmd,
+	"release":          releaseCmd,
 }
 
 func usage() {
@@ -272,6 +274,11 @@ const usageText = `uic — 统一工业通信网关
   uic iec101read -addr 127.0.0.1:4001 -area double-command -cmd-ioa 2003 -write on
   uic iec101read -addr 127.0.0.1:4001 -area step-command -cmd-ioa 4004 -write off
   uic deltaread -addr 127.0.0.1:1502 -area d -offset 0 -qty 2
+  uic inovancelinkread -addr 127.0.0.1:4001 -station 0 -area d -offset 0 -qty 3 [-json] [-raw]
+  uic inovancelinkread -transport serial -port /dev/ttyUSB0 -baud 9600 -parity odd -probe
+  uic vigorread -addr 127.0.0.1:4001 -station 0 -area d -offset 100 -qty 2 [-json]
+  uic vigorread -transport serial -port /dev/ttyUSB0 -baud 19200 -area m -offset 0 -qty 8
+  uic vigorread -addr 127.0.0.1:4001 -area d -offset 10 -bit 3 -write on
   uic weconread -addr 127.0.0.1:1502 -area m -offset 100 -qty 2
   uic xinjeread -addr 127.0.0.1:1502 -series xd -area x -offset 0 -qty 8
   uic mewtocolread -addr 127.0.0.1:2000 -station 1 -area dt -offset 0 -qty 3 [-json] [-raw]

@@ -54,6 +54,7 @@ import (
 	iec101drv "uic/internal/driver/iec101"
 	"uic/internal/driver/iec104"
 	iec61850drv "uic/internal/driver/iec61850"
+	inovancelinkdrv "uic/internal/driver/inovancelink"
 	knxdrv "uic/internal/driver/knx"
 	mbusdrv "uic/internal/driver/mbus"
 	mcdrv "uic/internal/driver/mc"
@@ -67,6 +68,7 @@ import (
 	sl651drv "uic/internal/driver/sl651"
 	snmpdrv "uic/internal/driver/snmp"
 	toledodrv "uic/internal/driver/toledo"
+	vigordrv "uic/internal/driver/vigor"
 	"uic/internal/driver/virtual"
 	wecondrv "uic/internal/driver/wecon"
 	xinjedrv "uic/internal/driver/xinje"
@@ -310,6 +312,8 @@ func RegisterBuiltins() error {
 			sl651drv.New(),
 			toledodrv.New(),
 			deltadrv.New(),
+			inovancelinkdrv.New(),
+			vigordrv.New(),
 			wecondrv.New(),
 			xinjedrv.New(),
 		} {
