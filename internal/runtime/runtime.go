@@ -54,6 +54,7 @@ import (
 	iec101drv "uic/internal/driver/iec101"
 	"uic/internal/driver/iec104"
 	iec61850drv "uic/internal/driver/iec61850"
+	ineasydrv "uic/internal/driver/ineasy"
 	inovancelinkdrv "uic/internal/driver/inovancelink"
 	knxdrv "uic/internal/driver/knx"
 	mbusdrv "uic/internal/driver/mbus"
@@ -71,6 +72,7 @@ import (
 	vigordrv "uic/internal/driver/vigor"
 	"uic/internal/driver/virtual"
 	wecondrv "uic/internal/driver/wecon"
+	xininternalnetdrv "uic/internal/driver/xininternalnet"
 	xinjedrv "uic/internal/driver/xinje"
 	"uic/internal/driverproc"
 	"uic/internal/heartbeat"
@@ -314,6 +316,8 @@ func RegisterBuiltins() error {
 			deltadrv.New(),
 			inovancelinkdrv.New(),
 			vigordrv.New(),
+			ineasydrv.New(),
+			xininternalnetdrv.New(),
 			wecondrv.New(),
 			xinjedrv.New(),
 		} {

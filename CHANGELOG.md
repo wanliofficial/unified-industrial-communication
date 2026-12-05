@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **汇川 EasyNet + 信捷 InternalNet 私有协议驱动（R3-3b 缺口，B 档逆向）**：本仓库首个「纯逆向、
+  未经真机验证」的私有 codec 轮次。汇川 EasyNet 帧 = `AA BB` 帧头 + len(小端) + fc/data +
+  CRC16-Modbus（fc 0x01 读 / 0x02 写单 / 0x03 批写，3 字节小端地址）；信捷 InternalNet = MBAP
+  外壳 + 私有功能码 0x1E/0x1F 位读写、0x20/0x21 字读写，3 字节地址、DataCode 一字节。各含纯函数
+  codec + 主站驱动 + 内置从站 + 回环 + uic 自检 CLI（ineasyread/xininternalnetread）。
+  **诚实边界**：两者帧格式均缺一手手册逐字节核实（EasyNet 仅单一逆向博客 + HSL 闭源类名；InternalNet
+  的 DataCode 27 项表未公开），地址/字序/位打包/CRC 覆盖范围均为逆向假设，**均未经真机验证，回环仅证
+  codec 契约自洽**。InternalNet 的 DataCode 不硬编，要求 `labels.dataCodes` 或十六进制 area 显式给出，
+  未知区一律 ErrUnsupported、绝不猜测。EasyNet 无位访问语义，BitAccess 明确 unsupported。文档/品牌表
+  标「⚠️ 逆向、未经真机验证」，不标验证通过。零 CGO、零第三方依赖，ADR-0009。
 - **汇川 Inovance Computer Link + 丰炜 Facon Vigor 私有协议驱动（R3-3a 缺口）**：本仓库首个「新写
   codec」轮次的 A 档（有厂商一手来源、可逐字节验证）。汇川 Computer Link 帧 = 三菱 FX-Links 多站帧
   （ASCII；SUM 从站号起算、不含 ENQ/STX 帧头，与 Mewtocol 相反；站号十六进制）；丰炜 Vigor = DLE 命令区

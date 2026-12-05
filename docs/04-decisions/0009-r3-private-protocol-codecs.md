@@ -3,7 +3,7 @@
 - **状态**：草拟（Proposed）——待用户复核后转 Accepted
 - **决策日期**：2026-12-06
 - **决策者**：架构组
-- **影响范围**：`internal/codec/{inovancelink,vigor,xinjeinternal,inovanceeasynet,weconprivate}/`（新 codec 包）、`internal/driver/{inovancelink,vigor,xinjeinternal,inovanceeasynet,weconprivate}/`（新驱动）、`internal/sim/*`（新从站）、`cmd/uic/*read.go`（新自检 CLI）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表）、`CHANGELOG.md`
+- **影响范围**：`internal/codec/{inovancelink,vigor,xininternalnet,ineasy}/`（新 codec 包）、`internal/driver/{inovancelink,vigor,xininternalnet,ineasy}/`（新驱动）、`internal/sim/*`（新从站）、`cmd/uic/*read.go`（新自检 CLI）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表）、`CHANGELOG.md`（维控 WECON 私有骨架留待子轮 3c）
 - **相关文档**：ADR-0007（R1 Delta，复用 modbus 模板 + 本 ADR 排期来源）、ADR-0008（R2 维控/信捷 Modbus，排期来源）、`docs/03-product/04-driver-sdk-spec.md`（驱动契约）、`docs/01-project-analysis/PA-analysis-competitor-gateways.md`（南向缺口盘点）
 
 ---
@@ -141,6 +141,8 @@ R1（台达）与 R2（维控/信捷 Modbus 路径）的软元件最终都落到
   - **DataCode 完整 27 项表（位 13 + 字 14）为 VIP 未公开**——这是本档唯一拿不到一手的部分。已知名：D/M 等；无 R 区、无 SEM/FSD、X/Y 无小数点文法。
 - **批量**：读自动分包 120 字 / 1920 位；写不自动分包，单帧 ≤255 字节。
 - **逆向假设（须落到代码注释）**：DataCode 具体字节值取自采集框架示例与社区逆向，**未经真机/官方全表核对**；地址 3 字节的字节序（低字节在前与否）按 CDAB 惯例假设。**回环仅证 codec 自洽，不证明与真机一致。**
+- **落地状态（2026-12-06，子轮 3b）**：已实现 `internal/codec/xininternalnet` + `internal/driver/xininternalnet` + `internal/sim/xininternalnet` + `uic xininternalnetread`，均标「逆向、未经真机验证」。
+  **DataCode 27 项表未公开，驱动不硬编任意字节**：要求由 `Device.Labels["dataCodes"]`（如 `d=0x00,m=0x01`）或点位十六进制 `address.area`（如 `0x0A`）显式给出，未知区一律 `ErrUnsupported`、绝不猜测。字节序按「低字在前 + 每字低字节在前」合成 DCBA 假设；位按 8 位/字节 LSB 在前打包。回环仅证 codec 自洽，地址/字序/位打包待真机抓包核对。
 
 ### 3.4 汇川 EasyNet（B 档，逆向，TCP）
 
@@ -153,6 +155,7 @@ R1（台达）与 R2（维控/信捷 Modbus 路径）的软元件最终都落到
   - 例：`AA BB 06 00 01 00 00 0A 00 XX XX`（读请求，功能 01，地址 `00 00 0A`，CRC 低字节在前）。
   - len 域：功能 + 数据域长度（示例 `06 00` = 6 字节）。
 - **逆向假设（须落到代码注释）**：len 是否含功能码字节、CRC 覆盖范围、地址字节序均按该博客示例假设；**该来源自述抓包两日、代码自带 bug、HSL 闭源无字节**，细节薄、未经真机验证。**回环仅证 codec 自洽。**
+- **落地状态（2026-12-06，子轮 3b）**：已实现 `internal/codec/ineasy` + `internal/driver/ineasy` + `internal/sim/ineasy` + `uic ineasyread`，均标「逆向、未经真机验证」。默认字序按「低字在前 + 每字低字节在前」合成 DCBA（uint16/单字写与多字写读环均有测试）；BitAccess 无位语义，明确 `unsupported`。回环仅证 codec 自洽；len 语义、CRC 覆盖、地址/字序待真机抓包核对。
 
 ### 3.5 维控 WECON 私有（C 档，缺一手来源）
 

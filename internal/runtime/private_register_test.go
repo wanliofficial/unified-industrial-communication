@@ -1,0 +1,36 @@
+package runtime
+
+import (
+	"testing"
+
+	"uic/internal/driver"
+)
+
+// TestRegisterBuiltinsIneasy 注册后能按 ID 取到 ineasy（汇川 EasyNet，逆向）驱动。
+func TestRegisterBuiltinsIneasy(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("ineasy")
+	if !ok {
+		t.Fatal("driver.Get(\"ineasy\") 未注册")
+	}
+	if d.Meta().ID != "ineasy" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+}
+
+// TestRegisterBuiltinsXinInternalNet 注册后能按 ID 取到 xininternalnet（信捷
+// InternalNet，逆向）驱动。
+func TestRegisterBuiltinsXinInternalNet(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("xininternalnet")
+	if !ok {
+		t.Fatal("driver.Get(\"xininternalnet\") 未注册")
+	}
+	if d.Meta().ID != "xininternalnet" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+}

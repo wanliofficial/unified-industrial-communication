@@ -52,7 +52,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="26"> | 松下 Panasonic | ✅ | Mewtocol |
 | — | 基恩士 Keyence | ❌ | 无专用驱动（规划中） |
 | <img src="docs/assets/logos/delta.svg" alt="台达" width="26"> | 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
-| <img src="docs/assets/logos/inovance.svg" alt="汇川" width="26"> | 汇川 Inovance | ✅ | 私有协议（Computer Link = 三菱 FX-Links，串口；codec 字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）；EasyNet 属后续轮次 |
+| <img src="docs/assets/logos/inovance.svg" alt="汇川" width="26"> | 汇川 Inovance | ✅ | 私有协议：Computer Link（= 三菱 FX-Links，串口；字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）+ EasyNet（私有以太网，⚠️ **逆向、未经真机验证**，回环仅证 codec 自洽） |
 | — | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | <img src="docs/assets/logos/fuji.svg" alt="富士" width="26"> | 富士 Fuji | ❌ | 无专用驱动 |
 | — | 永宏 FATEK | ❌ | 无专用驱动 |
@@ -62,7 +62,7 @@ curl -s localhost:8081/api/v1/points
 | — | 山武 / Azbil | ❌ | 无专用驱动 |
 | — | 理化 Rika | ❌ | 无专用驱动 |
 | — | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
-| — | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）；私有 InternalNet 属后续轮次 |
+| — | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
 | — | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）；私有 WECON 属后续轮次 |
 | — | 麦格米特 | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="26"> | 丰田 Toyota | ❌ | 无专用驱动 |
@@ -71,7 +71,9 @@ curl -s localhost:8081/api/v1/points
 >
 > 台达走其原生 Modbus，但仍由专用驱动 profile 接入（软元件区映射、X/Y 八进制、出厂 7E1 默认），并非仅靠通用 Modbus 兜底。
 >
-> 维控走其原生 Modbus（软元件散布到高位段，驱动按基准偏移翻译）；信捷 Modbus 映射路径按系列（XC / XD-XL）选表。私有 WECON 协议 / InternalNet / EasyNet 属后续私有 codec 轮次。
+> 维控走其原生 Modbus（软元件散布到高位段，驱动按基准偏移翻译）；信捷 Modbus 映射路径按系列（XC / XD-XL）选表。
+>
+> **⚠️ 逆向档（不可当「已验证」）**：汇川 EasyNet 与信捷 InternalNet 的帧格式缺一手手册逐字节核实，是按二手来源逆向实现；二者**未经真机验证**，回环仅证 codec 契约自洽。信捷 InternalNet 的 DataCode 27 项表未公开，驱动要求经 `labels.dataCodes` 或十六进制 area 显式给出，绝不猜测。维控私有 WECON 协议（D8126=01h）缺一手来源，仅出骨架、待厂商文档。
 >
 > Logo 来自各品牌公开资料，仅用于标识品牌，权利归各自所有者。
 
@@ -127,7 +129,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 
 | 路径 | 内容 |
 |---|---|
-| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `deltaread` / `inovancelinkread` / `vigorread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `makepkg` / `upgrade` / `release` / `-check` / `version` |
+| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `deltaread` / `inovancelinkread` / `vigorread` / `ineasyread` / `xininternalnetread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `makepkg` / `upgrade` / `release` / `-check` / `version` |
 | `internal/model` | 通道 / 设备 / 点位 / 地址 / 采样 / 质量码 |
 | `internal/driver` | 驱动契约（Codec / Transport / Driver）、错误分类、注册表、只读 `Lookup` 注入 |
 | `internal/calc` | 零依赖表达式引擎（编译期类型检查、短路求值、引用 `device:point`） |
@@ -206,6 +208,12 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/codec/vigor` | 丰炜 Vigor 纯函数编解码（DLE 命令区转义 / 倒序 BCD 地址 / 4 字节元件码 / 0x95-0x97 位在寄存器编码 / BCC；读字/写字/读位/写位，金帧经厂商手册逐字节核实） |
 | `internal/driver/vigor` | 丰炜 Vigor 主站（字设备整字读写、位设备整点读写、D.b/R.b 原子位写、错误分类、串口/TCP 双承载） |
 | `internal/sim/vigor` | 丰炜 Vigor 内置从站（字/位双内存、D.b 写落字位、按 RequestLen 聚帧） |
+| `internal/codec/ineasy` | 汇川 EasyNet 纯函数编解码（⚠️ **逆向、未经真机验证**：`AA BB` 帧头 + len 小端 + fc/data + CRC16-Modbus；fc 0x01 读 / 0x02 写单 / 0x03 批写，3 字节小端地址；金帧为本 codec 自洽构造，非厂商手册复算） |
+| `internal/driver/ineasy` | 汇川 EasyNet 主站（⚠️ 逆向：扁平地址空间、DCBA 字序假设、按 len 域读全帧、BitAccess 明确不支持；回环仅证 codec 自洽） |
+| `internal/sim/ineasy` | 汇川 EasyNet 内置从站（镜像 codec、扁平字内存、按 FrameLen 聚帧） |
+| `internal/codec/xininternalnet` | 信捷 InternalNet 纯函数编解码（⚠️ **逆向、未经真机验证**：MBAP 外壳 + 私有 FC 0x1E/0x1F 位读写、0x20/0x21 字读写；3 字节地址低字节在前假设；DataCode 一字节不透明，表未公开） |
+| `internal/driver/xininternalnet` | 信捷 InternalNet 主站（⚠️ 逆向：按 MBAP 长度读全帧、事务 id 自增、按 (位/字, DataCode) 分组、DCBA 字序假设；DataCode 经 `labels.dataCodes` 或 hex area 显式给，未知区 ErrUnsupported 不猜） |
+| `internal/sim/xininternalnet` | 信捷 InternalNet 内置从站（按 DataCode 分区的字/位内存、镜像 codec、按 MBAP 长度聚帧） |
 | `internal/template` | 设备模板：参数校验 / 字符串字面量替换 / 实例化后完整校验 |
 | `internal/pointtable` | 点表 CSV：列别名 / 地址表达式 / 按协议推导宽度 / 合并动作 |
 | `internal/alarm` | 报警引擎：五态机 / 滞回 / 延时 / 表达式规则 / 确认 / 订阅 |
