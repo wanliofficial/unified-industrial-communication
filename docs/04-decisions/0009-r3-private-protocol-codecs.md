@@ -13,7 +13,7 @@
 1. **R3 是本仓库第一个「新写 codec」的轮次。** R1/R2 都是「复用 `internal/codec/modbus` 做地址映射」——不碰帧编解码。R3 触及的私有协议各有自己的帧格式，需从零实现 `Build*/Parse*` 纯函数编解码 + 帧定界 + 金帧测试。
 2. **用户已拍板「排期 4 个全做」**（汇川 Computer Link、丰炜 Vigor、信捷 InternalNet、汇川 EasyNet），加上维控 WECON 私有（D8126=01h）共 **5 个协议 codec**。但有一条不可退让的底线：**没有一手帧格式的协议，绝不假装验证过。** `✅` 的语义被严格拆成「已验证（金帧/回环）」与「逆向实现、未经真机验证」两档。
 3. **按「帧级细节可得性」分三档处理**：
-   - **A 档｜可验证**（有公开帧规范，能金帧 + 回环）：**汇川 Computer Link**（FX Links 帧，多源交叉：官方手册 + CSDN + HSL）、**丰炜 Vigor**（二进制 / DLE 转义 / BCD 倒序 / BCC，含软元件码表，文档最详尽但最复杂）。这两个是 **serial 协议**（RS-232/485），复用 `internal/codec/mewtocol` 的 serial-codec 分层（`link` + `NewReader` 帧定界）。
+   - **A 档｜可验证**（有公开帧规范，能金帧 + 回环）：**汇川 Computer Link**（实现为三菱 FX-Links 多站计算机链接帧：`ENQ 站号 FF 命令 延时 首元件 数量 SUM` / `STX … ETX SUM`，SUM 不含帧头控制码，多源一致且逐字节算术可复算）、**丰炜 Vigor**（二进制 / DLE 转义 / BCD 倒序 / BCC，含软元件码表，文档最详尽但最复杂）。这两个是 **serial 协议**（RS-232/485），复用 `internal/codec/mewtocol` 的 serial-codec 分层（`link` + `NewReader` 帧定界）。
    - **B 档｜逆向**（帧结构部分可得，无真机）：**信捷 InternalNet**（MBAP 外壳 + 功能码 0x1E/1F/20/21 + 3 字节地址 + 1 字节 DataCode；完整 DataCode 字节表 VIP 未公开）、**汇川 EasyNet**（单一逆向博客，自述 Wireshark 抓包两日，代码自带 bug；HSL 闭源无字节）。这两个是 **TCP 502**。尽力实现但全程标注「逆向 / 未经真机验证」，回环仅针对自洽的 codec 契约（sim 镜像 codec 自身），**不能证明与真机一致**。
    - **C 档｜缺一手来源**（零公开帧格式）：**维控 WECON 私有协议**（D8126=01h）。只查到 Modbus 路径分区表，私有帧格式本身零公开细节。**无法诚实做 codec**，本轮只出**文档化驱动骨架 + `Meta` 声明 + 明确标注「缺一手来源、未实现编解码」**，不写假的金帧。
 4. **每个协议一个独立包**（codec + driver + sim + CLI 一组），互不耦合；沿用 R1/R2 的「设计 → 计划 → 实现 → 验收 → 提交」闭环，**分子轮推进，先易后难、先验证后逆向**：子轮 3a（A 档两个可验证 codec）→ 3b（B 档两个逆向 codec）→ 3c（C 档骨架 + 收尾）。每个子轮独立可交付、可回滚。
@@ -33,7 +33,7 @@ R1（台达）与 R2（维控/信捷 Modbus 路径）的软元件最终都落到
 
 | 协议 | 承载 | 帧形态 | 与 Modbus 关系 |
 |---|---|---|---|
-| 汇川 Computer Link | serial 9600-8-N-1（或 7E） | **FX Links ASCII**：`STX CMD ADDR(4hex) LEN(2hex) DATA ETX SUM(2hex)` | 形似三菱 FX 的计算机链接，非 Modbus |
+| 汇川 Computer Link | serial 9600-8-N-1（或 7E） | **FX-Links ASCII**：请求 `ENQ 站号 FF 命令 延时 首元件 数量 SUM`；应答 `STX 站号 FF 数据 ETX SUM` | 三菱 FX 计算机链接（多站）兼容，非 Modbus |
 | 丰炜 Vigor | serial 19200-8-N-1 | **二进制**：`DLE code 命令区(转义) DLE ETX BCC(2hex)` | 私有，非 Modbus |
 | 信捷 InternalNet | TCP 502 | **Modbus 扩展**：MBAP 外壳 + FC 0x1E/1F/20/21 + 3 字节地址 + DataCode | 借 Modbus 传输外壳，功能码与地址域是私有扩展 |
 | 汇川 EasyNet | TCP | **私有**：`0xAA 0xBB len(2) fc data CRC16(low-first)` | 私有，非 Modbus |
@@ -67,18 +67,30 @@ R1（台达）与 R2（维控/信捷 Modbus 路径）的软元件最终都落到
 
 > 本节只记录**已查证到字节级**的部分；查证不到的明确写「未查到」，绝不臆造。B 档另附「逆向假设」清单，实现时逐条落到代码注释。
 
-### 3.1 汇川 Computer Link（A 档，可验证）—— 本质 FX Links
+### 3.1 汇川 Computer Link（A 档，可验证）—— 实现为三菱 FX-Links 帧
 
-- **承载**：RS-232/485；上位机作从站协议（PLC 是 slave）。汇川官方应用笔记明确「计算机链接协议是一个从站协议，帧中含从站地址字段，用途与 Modbus 从站相似」。
-- **帧形**（FX Links 风格 ASCII，多源交叉一致）：
+> 修正记录：初稿 §3.1 把「汇川 Computer Link」写成 `STX CMD ADDR(4) LEN(2) DATA ETX SUM` 的编程口形。深挖后确认：那是三菱 FX **编程口（点对点）专用协议**，与 HSL `InovanceComputerLink → MelsecFxLinks` 所指的 **FX-Links 计算机链接（RS-485 多站）** 是两套帧。汇川 Computer Link 按 FX-Links 实现（HSL 类名是最强信号），下面是与多源一致、且**逐字节算术可复算**的 FX-Links 帧。
+
+- **承载**：RS-232/485；计算机作主站，FX 系（含汇川 FX 兼容机型）作从站，RS-485 最多 16 站。汇川官方应用笔记明确「计算机链接协议是一个从站协议，帧中含从站地址字段，用途与 Modbus 从站相似」。
+- **请求帧**（FX-Links，ASCII）：
   ```
-  STX(0x02) CMD ADDR(4位hex) LEN(2位hex) DATA ETX(0x03) SUM(2位hex)
+  ENQ(0x05) 站号(2) FF(2) 命令(2 字母) 延时(1) 首软元件(字母+数字) 数量(2 hex) SUM(2 hex)
   ```
-  - `CMD` 命令码（如读字/读位/写字）；`ADDR` 4 位十六进制地址；`LEN` 2 位十六进制数据字节数；`DATA` 数据域（可空）。
-  - `SUM` = 从 `CMD` 到 `ETX`（含）累加和 mod 256，转 2 位大写十六进制。**帧头 STX 与帧尾 SUM 不计入累加**——与 mewtocol「含头异或」不同，是本 codec 的独立坑，必须在 codec 注释里点明。
-  - 站号：FX Links 惯例 1 位；默认 1。
-- **参数**：9600-8-N-1（部分机型 7E）。
-- **坑**：① SUM 累加范围不含 STX（与 mewtocol 相反）；② LEN 是字节数不是字数；③ 应答 DATA 低字节在前（FX 惯例）。
+  例（读 D106 一个字，站号 0）：`05 30 30 46 46 57 52 30 44 30 31 30 36 30 31 33 31`
+  = `ENQ "00" "FF" "WR" "0" "D0106" "01" "31"`。
+- **应答帧**（FX-Links，ASCII）：
+  ```
+  STX(0x02) 站号(2) FF(2) 数据(每字 4 hex) ETX(0x03) SUM(2 hex)
+  ```
+  例（回 1 字 0xD431=54321）：`02 30 30 46 46 44 34 33 31 03 43 42`
+  = `STX "00" "FF" "D431" ETX "CB"`。
+- **SUM 规则（已算术复算，本 codec 的独立坑）**：
+  - 请求：从**站号**（ENQ 之后）累加到**数量**（含），mod 256 → 2 位大写 hex。例：`0x30+…+0x31 = 0x331`，`0x331 & 0xFF = 0x31` → `"31"` ✓。
+  - 应答：从**站号**（STX 之后）累加到 **ETX**（含），mod 256 → 2 位大写 hex。例：`0x30+…+0x03 = 0x1CB`，`0x1CB & 0xFF = 0xCB` → `"CB"` ✓。
+  - 即：**帧头控制码（ENQ/STX）不计入，帧尾 SUM 不计入**。与 mewtocol「含头异或」相反——必须点明。
+- **命令字母**：`BR` 成批读位 / `WR` 成批读字 / `BW` 成批写位 / `WW` 成批写字 / `BT` 单位置位复位。本轮实现 BR/WR/BW/WW 四条。
+- **参数**：9600-8-N-1（部分机型 even/7 位可配）。
+- **坑**：① SUM 不含帧头控制码（与 mewtocol 相反）；② 首软元件是「字母+数字」文本（如 `D0106`），不是纯 hex 地址；③ 应答数据每字 4 hex、高位在前；④ X/Y 按 Mitsubishi 惯例是八进制编号——driver 层把用户十进制 offset 原样格式化为数字串，八进制语义由用户负责，须在帮助文本与代码注释点明。
 
 ### 3.2 丰炜 Vigor（A 档，可验证，最复杂）
 

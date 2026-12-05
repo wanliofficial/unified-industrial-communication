@@ -45,26 +45,27 @@
 
 ## Task 1: 汇川 Computer Link codec（inovancelink.go）
 
-纯函数编解码，参照 `codec/mewtocol`。帧形（ADR-0009 §3.1）：
+纯函数编解码，参照 `codec/mewtocol`。帧形（ADR-0009 §3.1，FX-Links，逐字节算术可复算）：
 
 ```
-STX(0x02) CMD ADDR(4位hex) LEN(2位hex) DATA ETX(0x03) SUM(2位大写hex)
+请求: ENQ(0x05) 站号(2) FF(2) 命令(2字母) 延时(1) 首软元件(字母+数字) 数量(2hex) SUM(2hex)
+应答: STX(0x02) 站号(2) FF(2) 数据(每字4hex) ETX(0x03) SUM(2hex)
 ```
 
-- **常量**：`STX=0x02`、`ETX=0x03`；命令码（读字/读位/写字/写位，按 FX Links 惯例定，注释标来源）。
-- **SUM**：`CMD..ETX`（含）累加和 mod 256 → 2 位大写 hex；**不含 STX**——与 mewtocol「含头异或」相反，注释点明。
+- **常量**：`ENQ=0x05`、`STX=0x02`、`ETX=0x03`；命令字母 `BR`/`WR`/`BW`/`WW`（`BT` 单位读写留注释）。
+- **SUM**：请求 = 站号…数量（ENQ 之后、含数量）累加 mod 256 → 2 位大写 hex；应答 = 站号…ETX（STX 之后、含 ETX）累加 mod 256 → 2 位大写 hex。**帧头控制码（ENQ/STX）与 SUM 自身不计入**——与 mewtocol「含头异或」相反，注释点明。金帧：请求 `…33 31`（0x331&0xFF=0x31）、应答 `…43 42`（0x1CB&0xFF=0xCB）。
 - **函数**：
-  - `BuildReadWords(station, addr, count) ([]byte, error)`：组读请求帧。`ADDR` = 4 位 hex 地址；`LEN` = 数据字节数（2 位 hex，读时即应答数据长度，请求里填预期字节数或按 FX 惯例处理——注释说明）。
-  - `BuildWriteWords(station, addr, data) ([]byte, error)`：组写请求帧，`DATA` = 数据域（低字节在前，FX 惯例）。
-  - `ParseResponse(raw []byte) (Response, error)`：校验 STX/ETX/SUM，解析 CMD/ADDR/LEN/DATA。
-  - `FrameLen(buf []byte) (int, bool)`：定界。FX Links 无长度字段时靠 STX…SUM 定界——若帧以 STX 开头、扫到 ETX 后 +2 字节 SUM 即整帧；注释说明定界策略（有 LEN 时可用，无 LEN 时兜底）。
-  - `Response` 类型：`{Station, Cmd, Addr, Data, Raw}`；`DecodeWords(data)` 把 DATA 解成字节（低字节在前）。
-- **坑注释**：① SUM 不含 STX；② LEN 是字节数；③ DATA 低字节在前。
+  - `BuildReadWords(station, device, addr, count) ([]byte, error)`：组 `WR` 请求（device 为区字母，addr 为零填充十进制数字串，count 帧内 2 位 hex）。
+  - `BuildReadBits(...)`（`BR`）/`BuildWriteWords(...)`（`WW`）/`BuildWriteBits(...)`（`BW`）。
+  - `ParseResponse(raw []byte) (Response, error)`：校验 STX/ETX/SUM，解析 站号/数据。
+  - `FrameLen(buf []byte) (int, bool)`：请求以 ENQ…SUM 定界、应答以 STX…ETX+SUM 定界（扫描 SUM 偏移的 2 字节尾部）；注释说明定界策略。
+  - `Response` 类型：`{Station, Data, Raw}`；`DecodeWords(data)` 每字 4 hex 高位在前解成字节。
+- **坑注释**：① SUM 不含帧头控制码；② 首软元件是「字母+数字」文本；③ 应答每字 4 hex 高位在前；④ X/Y 八进制语义由用户负责。
 
 **TDD（inovancelink_test.go）：**
-- 金帧：1 条读请求逐字节断言（手算 SUM）；1 条应答 `ParseResponse` 断言。
-- 变异体：错 SUM → `ParseResponse` 返回校验错；截断（无 ETX/SUM）→ `FrameLen` 返回 false 或 `ParseResponse` 报错。
-- `DecodeWords`：低字节在前验证。
+- 金帧：请求 `WR D0106 01` 逐字节断言（`05 30 30 46 46 57 52 30 44 30 31 30 36 30 31 33 31`，手算 SUM=0x31）；应答 `STX 00 FF D431 ETX` 用 `ParseResponse` 断言（SUM=0xCB，数据=0xD431）。
+- 变异体：错 SUM → `ParseResponse` 返回校验错；截断（无 ETX/SUM）→ `FrameLen` false 或 `ParseResponse` 报错。
+- `DecodeWords`：每字 4 hex 高位在前（`D431` → 字节 0xD4,0x31）。
 
 **收尾：** `gofmt -w` + `go vet ./internal/codec/inovancelink/`；变异自检（改 SUM 范围 → 金帧变红，还原）。
 
