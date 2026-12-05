@@ -293,3 +293,23 @@ func TestMaskWriteOutOfRange(t *testing.T) {
 		t.Fatalf("short mask resp = % x", resp)
 	}
 }
+
+// TestSetDiscrete 验证离散输入 setter/getter 写读同一数组（FC2 的数据源）。
+func TestSetDiscrete(t *testing.T) {
+	s, err := NewServer("127.0.0.1:0", 16)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer s.Close()
+	s.SetDiscrete(8, true)
+	if !s.Discrete(8) {
+		t.Fatal("Discrete(8) = false, want true")
+	}
+	if s.Discrete(7) {
+		t.Fatal("Discrete(7) = true, want false")
+	}
+	s.SetDiscrete(8, false)
+	if s.Discrete(8) {
+		t.Fatal("Discrete(8) = true after clear, want false")
+	}
+}

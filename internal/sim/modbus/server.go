@@ -105,6 +105,25 @@ func (s *Server) SetCoil(offset int, v bool) {
 	}
 }
 
+// SetDiscrete 预置离散输入（FC2 的数据源）。
+func (s *Server) SetDiscrete(offset int, v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if offset >= 0 && offset < len(s.discrete) {
+		s.discrete[offset] = v
+	}
+}
+
+// Discrete 读取离散输入。
+func (s *Server) Discrete(offset int) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if offset < 0 || offset >= len(s.discrete) {
+		return false
+	}
+	return s.discrete[offset]
+}
+
 func (s *Server) acceptLoop() {
 	defer s.wg.Done()
 	for {
