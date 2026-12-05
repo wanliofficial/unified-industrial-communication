@@ -1429,6 +1429,54 @@ compatible」时普遍采用的 **ASCII 逗号三段式**，其规范形态（D3
 `Write` 恒 `ErrUnsupported`）、不做单位换算（单位集合开放 `kg`/`lb`/`g`/`t`/`oz`/
 `kN`/`lb_oz`，`GR` 是 `GS` 毛重别名，`lb oz` 归一为 `lb_oz` 磅盎司双单位）。
 
+## 设备品牌与协议支持现状
+
+本仓库**已实现**的南向驱动覆盖下列品牌的**主流协议**（各含编解码 + 主站/客户端 + 内置仿真从站/服务端 + 自检 CLI）；未列出的品牌**暂无专用驱动**，需借通用协议（如 Modbus/TCP 适配）间接接入。
+
+### PLC / 控制器品牌
+
+| 品牌 | 支持 | 对应驱动 / 协议 |
+|---|---|---|
+| 西门子 Siemens | ✅ | S7comm（S7-200/300/400/1200/1500） |
+| 三菱 Mitsubishi | ✅ | MC 协议（1E/3E/4E 帧，含 FX 系列） |
+| 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧） |
+| 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
+| 倍福 Beckhoff | ✅ | ADS / AMS |
+| 松下 Panasonic | ✅ | Mewtocol |
+| 基恩士 Keyence | ❌ | 无专用驱动（规划中） |
+| 台达 Delta | ❌ | 无专用驱动 |
+| 汇川 Inovance | ❌ | 无专用驱动（可经 Modbus 通用接入） |
+| 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
+| 富士 Fuji | ❌ | 无专用驱动 |
+| 永宏 FATEK | ❌ | 无专用驱动 |
+| 施耐德 Schneider | ❌ | 无专用驱动 |
+| 通用电气 GE | ❌ | 无专用驱动 |
+| 横河 Yokogawa | ❌ | 无专用驱动 |
+| 山武 / Azbil | ❌ | 无专用驱动 |
+| 理化 Rika | ❌ | 无专用驱动 |
+| 丰炜 Facon | ❌ | 无专用驱动 |
+| 信捷 Xinje | ❌ | 无专用驱动 |
+| 维控 | ❌ | 无专用驱动 |
+| 麦格米特 | ❌ | 无专用驱动 |
+| 丰田 Toyota | ❌ | 无专用驱动 |
+
+> 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
+
+### 机器人 / 机床 / 运动控制品牌
+
+| 品牌 / 设备 | 支持 | 说明 |
+|---|---|---|
+| ABB | ❌ | 无 RWS / RobotWare 驱动 |
+| 库卡 KUKA | ❌ | 无 EKRL 驱动 |
+| 发那科 FANUC | ❌ | 无 FOCAS 驱动 |
+| 安川 Yaskawa | ❌ | 无 MEMOBUS 驱动（可经 Modbus 通用接入） |
+| 优傲 Universal Robots | ❌ | 无驱动（原为竞品工具项，本仓库未做） |
+| 现代 Hyundai | ❌ | 无驱动 |
+| 海德汉 Heidenhain | ❌ | 无 LSV2 驱动 |
+| 注塑机 Euromap | ❌ | 无 Euromap 63 驱动 |
+
+> 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**均未实现**；如需接入，走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
+
 ## 文档
 
 - **[docs/00-README.md](docs/00-README.md)** — 总索引：阅读路径、38 个参考方案总览、结论速查、代码地图、接口速查、实现边界
