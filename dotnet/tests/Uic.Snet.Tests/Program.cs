@@ -21,4 +21,5 @@ Snet.InterfaceTests.Register(tests);
 Snet.CoreUnifyTests.Register(tests);
 Snet.DaqAbstractTests.Register(tests);
 Snet.AddressHandlerTests.Register(tests);
+Snet.PackerTests.Register(tests);
 return await TestRunner.RunAsync(tests, args);
