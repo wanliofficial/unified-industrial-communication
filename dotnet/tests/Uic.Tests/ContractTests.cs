@@ -6316,7 +6316,7 @@ internal static class ContractTests
     /// 取一条无标签 gauge 的值。带标签的序列不是这里的目标，遇到就直接报错——
     /// 静默取其第一个标签会掩盖「序列形状变了」。
     /// </summary>
-    private static double MetricValue(string body, string name)
+    internal static double MetricValue(string body, string name)
     {
         foreach (var line in body.Split('\n'))
         {

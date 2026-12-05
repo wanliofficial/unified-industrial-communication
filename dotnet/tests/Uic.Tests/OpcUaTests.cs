@@ -190,6 +190,20 @@ internal static class OpcUaTests
             t.Equal(0L, nodeManager.WriteFailures,
                 $"no write failed (got {nodeManager.WriteFailures})");
 
+            // 这两条 gauge 是 uic_opcua_writes_total / uic_opcua_write_failures_total
+            // 的**唯一**数据源：看板「有人在写」靠的是 /api/v1/metrics 的导出值，不是
+            // node manager 内部的计数器。上面钉住的是内部计数——把 RegisterGauges 里
+            // 那两行 `() => _opcUa?.NodeManager.Writes ?? 0` 的接线写错（绑到别的字段、
+            // 硬编码成常量、或整个 gauge 没注册），抓取端照样拿得到旧名、用例全绿。
+            // FR-OPS-05 明列「OPC UA...有序列」，这里把「内部计数 → Prometheus 导出」这条链
+            // 钉死：渲染真实注册表，两条 gauge 都必须以各自计数器的真值出现在文本里。
+            // 两条断言各绑一条独立的 gauge 注册（Writes / WriteFailures），分别扰动。
+            var metrics = runtime.Metrics.RenderPrometheus();
+            t.Equal(2d, ContractTests.MetricValue(metrics, "uic_opcua_writes_total"),
+                "the accepted-writes gauge mirrors the server's write counter");
+            t.Equal(0d, ContractTests.MetricValue(metrics, "uic_opcua_write_failures_total"),
+                "the failed-writes gauge mirrors the server's write-failure counter");
+
             // ---- 订阅 ----
             var subscription = new Subscription(session.DefaultSubscription)
             {
