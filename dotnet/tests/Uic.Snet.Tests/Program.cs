@@ -15,4 +15,5 @@ Snet.EventTests.Register(tests);
 Snet.ResultTests.Register(tests);
 Snet.AddressTests.Register(tests);
 Snet.ConfigTests.Register(tests);
+Snet.ConverterTests.Register(tests);
 return await TestRunner.RunAsync(tests, args);
