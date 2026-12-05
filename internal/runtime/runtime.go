@@ -68,6 +68,8 @@ import (
 	snmpdrv "uic/internal/driver/snmp"
 	toledodrv "uic/internal/driver/toledo"
 	"uic/internal/driver/virtual"
+	wecondrv "uic/internal/driver/wecon"
+	xinjedrv "uic/internal/driver/xinje"
 	"uic/internal/driverproc"
 	"uic/internal/heartbeat"
 	"uic/internal/history"
@@ -308,6 +310,8 @@ func RegisterBuiltins() error {
 			sl651drv.New(),
 			toledodrv.New(),
 			deltadrv.New(),
+			wecondrv.New(),
+			xinjedrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

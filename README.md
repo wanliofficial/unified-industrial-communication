@@ -1455,14 +1455,16 @@ compatible」时普遍采用的 **ASCII 逗号三段式**，其规范形态（D3
 | 山武 / Azbil | ❌ | 无专用驱动 |
 | 理化 Rika | ❌ | 无专用驱动 |
 | 丰炜 Facon | ❌ | 无专用驱动 |
-| 信捷 Xinje | ❌ | 无专用驱动 |
-| 维控 | ❌ | 无专用驱动 |
+| 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制） |
+| 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制） |
 | 麦格米特 | ❌ | 无专用驱动 |
 | 丰田 Toyota | ❌ | 无专用驱动 |
 
 > 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
 >
 > 台达走其原生 Modbus，但仍由专用驱动 profile 接入（软元件区映射、X/Y 八进制、出厂 7E1 默认），并非仅靠通用 Modbus 兜底。
+>
+> 维控走其原生 Modbus（软元件散布到高位段，驱动按基准偏移翻译）；信捷 Modbus 映射路径按系列（XC / XD-XL）选表。私有 WECON 协议 / InternalNet 不在内建 Modbus 驱动，属后续私有 codec 轮次。
 
 ### 机器人 / 机床 / 运动控制品牌
 

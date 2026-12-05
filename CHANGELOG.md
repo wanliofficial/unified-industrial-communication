@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
-- **台达 Delta Modbus 驱动（R1 缺口）**：复用现有 internal/codec/modbus 不新写
+- **维控 WeCon + 信捷 Xinje Modbus 驱动（R2 缺口）**：复用现有 internal/driver/modbus
+  不新写 codec。维控区→{Modbus区,base}（M/D base 4096、X 八进制 base 57344、Y base 61440）；
+  信捷按系列（Device.Labels["series"]，默认 XD）选 base（M/D 恒等，X/Y/S 随 XC/XD-XL）。
+  各含内置从站 + uic weconread/xinjeread 自检 CLI。私有 WECON 协议 / InternalNet 不在
+  R2。ADR-0008。
   codec；delta.Driver 按传输 dispatch 到 modbus-tcp/rtu/ascii，只做三件 Delta
   特有而通用栈不默认的事——软元件区名到 Modbus 四区的映射、X/Y 八进制命名提示、
   出厂 7 数据位/偶校验默认参数；内置 Delta 从站 + uic deltaread 自检 CLI。
