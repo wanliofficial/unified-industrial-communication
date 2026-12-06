@@ -50,21 +50,21 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="26"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
 | <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="26"> | 倍福 Beckhoff | ✅ | ADS / AMS |
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="26"> | 松下 Panasonic | ✅ | Mewtocol |
-| — | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |
+| <img src="docs/assets/logos/keyence.png" alt="基恩士" width="26"> | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |
 | <img src="docs/assets/logos/delta.svg" alt="台达" width="26"> | 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
 | <img src="docs/assets/logos/inovance.svg" alt="汇川" width="26"> | 汇川 Inovance | ✅ | 私有协议：Computer Link（= 三菱 FX-Links，串口；字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）+ EasyNet（私有以太网，⚠️ **逆向、未经真机验证**，回环仅证 codec 自洽） |
 | <img src="docs/assets/logos/invt.png" alt="英威腾" width="26"> | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | <img src="docs/assets/logos/fuji.svg" alt="富士" width="26"> | 富士 Fuji | ❌ | 无专用驱动 |
-| — | 永宏 FATEK | ✅ | FACON 私有协议（FBs 系列，串口/串口服务器；位区 X/Y/M/S/T/C 按点、字区 D/R/RT/RC/F 按字；连取 44/45/46/47，LRC 含 STX，帧与金帧经厂商手册逐字节核实） |
-| — | 施耐德 Schneider | ❌ | 无专用驱动 |
+| <img src="docs/assets/logos/fatek.svg" alt="永宏" width="26"> | 永宏 FATEK | ✅ | FACON 私有协议（FBs 系列，串口/串口服务器；位区 X/Y/M/S/T/C 按点、字区 D/R/RT/RC/F 按字；连取 44/45/46/47，LRC 含 STX，帧与金帧经厂商手册逐字节核实） |
+| <img src="docs/assets/logos/schneider.svg" alt="施耐德" width="26"> | 施耐德 Schneider | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/ge.svg" alt="通用电气" width="26"> | 通用电气 GE | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/yokogawa.svg" alt="横河" width="26"> | 横河 Yokogawa | ❌ | 无专用驱动 |
-| — | 山武 / Azbil | ❌ | 无专用驱动 |
-| — | 理化 Rika | ❌ | 无专用驱动 |
-| — | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
-| — | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
-| — | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
-| — | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅） |
+| <img src="docs/assets/logos/azbil.svg" alt="山武" width="26"> | 山武 / Azbil | ❌ | 无专用驱动 |
+| <img src="docs/assets/logos/rika.svg" alt="理化" width="26"> | 理化 Rika | ❌ | 无专用驱动 |
+| <img src="docs/assets/logos/vigor.jpg" alt="丰炜" width="26"> | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
+| <img src="docs/assets/logos/xinje.png" alt="信捷" width="26"> | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
+| <img src="docs/assets/logos/wecon.svg" alt="维控" width="26"> | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
+| <img src="docs/assets/logos/megmeet.png" alt="麦格米特" width="26"> | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅） |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="26"> | 丰田 Toyota | ❌ | 无专用驱动 |
 
 > 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
