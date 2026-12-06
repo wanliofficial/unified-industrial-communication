@@ -251,14 +251,19 @@ MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南�
 | 身份 | 匿名（`UserIdentity` 空实例）。用户名/口令链路没有接进驱动，配置了也不会试图登录——由 `opcua/client_ignores_configured_credentials_and_stays_anonymous` 钉住：设备标签配上故意写错的 `username`/`password`，仍能连上只提供 Anonymous 令牌的内置服务端并读到 Good 值；若真去登录，客户端栈会因服务端没有 UserName 档位直接报 `BadIdentityTokenInvalid` |
 | 读 | 一轮的点位合并成一次 Read 服务调用，按服务端 `MaxNodesPerRead` 分片；地址写错的点位单独落 `address_error`，不拖累同批其他点 |
 | 写 | Write 服务，逐点裁决；越界/类型不符（如数组值写进标量点位、标量写进数组点位、元素个数不符）在**发到线上之前**就被拒绝（`OpcUaValues.Encode` 抛 `DriverException`，报 `address_error`；由 `opcua/encode_writes_values` 断言数组→标量点与标量→数组点两侧都抛，且越界/类型不符各归 `ErrorKind.Address`） |
-| 订阅 | MonitoredItem + Subscription，通过 `Uic.Driver` 的可选接口 `ISubscriptionConn` 暴露 |
+| 订阅 | MonitoredItem + Subscription；`OpcUaDaq` 在通知回调里把样本经 `OnDataEventAsync` 抛出（`ResultData` 是 `dict<AddressName, AddressValue>`），`DaqSession`（可选接口 `ISubscriptionSession`）把载荷转成引擎样本并回调——由 `daq/session_subscription_pushes_samples`（假 `IDaq` 触发事件）与 `opcua/client_read_write_subscribe`（真实回环）两侧钉住 |
 | 证书 | PKI 默认落在 `<dataDir>/opcua-client-pki`（`labels.pkiDir` 可覆盖，相对路径按数据目录解析）；首次连接自动生成客户端自签证书 |
+
+**1b 迁移后的失败语义**：引擎经 `DaqSession` 只按 `OperateResult.Status` 判成败，驱动侧的
+`ErrorKind` 不再透传。选端点失败、证书不可用这类「配置/环境不匹配」在上层表现为
+`ErrorKind.Connection`，原因完整保留在消息里（`opcua/client_secure_policy_fails_without_match`
+断言消息含 `does not offer` 与双方策略档位）。这是过渡期已知的语义损失，1c 收口时再评估。
 
 **两处必须说清的边界**：
 
-1. **订阅没有接入采集主路径。** `ISubscriptionConn` 已实现并通过回环用例，
-   但 `DeviceActor` 仍然按周期轮询——与 Modbus/S7 完全一致。把订阅接进去要另做
-   「推送驱动的重试/熔断/代次隔离」，以及没有周期可依据时的看门狗语义，
+1. **订阅已经到适配器，但没有接入采集主路径。** `OpcUaDaq` + `DaqSession` 的推送链路
+   已实现并通过回环与假驱动用例，但 `DeviceActor` 仍然按周期轮询——与 Modbus/S7 完全一致。
+   把订阅接进采集要另做「推送驱动的重试/熔断/代次隔离」，以及没有周期可依据时的看门狗语义，
    属于独立的调度改造。所以现在的 `Capabilities.Subscribe = supported` 说的是
    「这个驱动能提供订阅」，不是「采集走订阅」。
 2. **Basic256Sha256 没有仓内端到端。** 内置服务端（`Uic.OpcUa`）只提供

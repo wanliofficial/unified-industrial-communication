@@ -4,6 +4,7 @@ using SnetEnum = Snet.Model.@enum;
 using SnetData = Snet.Model.data;
 using Uic.Domain;
 using Uic.Driver;
+using Uic.Engine;
 
 namespace Uic.Tests;
 
@@ -31,6 +32,7 @@ internal static class DaqSessionTests
         tests.Add(new TestCase("daq/session_write_missing_key_marks_bad", WriteMissingKeyMarksBad));
         tests.Add(new TestCase("daq/session_probe_requires_on_and_status", ProbeRequiresOnAndStatus));
         tests.Add(new TestCase("daq/session_dispose_calls_off", DisposeCallsOff));
+        tests.Add(new TestCase("daq/session_subscription_pushes_samples", SubscriptionPushesSamples));
     }
 
     // ── 用例 ────────────────────────────────────────────────────────────
@@ -283,6 +285,82 @@ internal static class DaqSessionTests
         t.Ok(daq.OffCalled, "释放会话要关链路（Off）");
     }
 
+    /// <summary>
+    /// 订阅链路：<c>SubscribeAsync</c> 建档 → 驱动抛 <c>OnDataEventAsync</c> →
+    /// 适配器把 <c>dict&lt;AddressValue&gt;</c> 翻成 <see cref="RawSample"/> → 回调 → <see cref="PointCache"/>。
+    ///
+    /// 这是 OPC UA/MQTT 迁移（1b）里唯一能脱离真实协议栈验证的环节：用假 <c>IDaq</c>
+    /// 直接触发事件，就能把「事件没挂上」「载荷没翻译」「退订没摘事件」三类错各自钉住。
+    /// </summary>
+    private static async Task SubscriptionPushesSamples(TestContext t)
+    {
+        var daq = new FakeDaq();
+        var session = new DaqSession(daq, "virtual");
+
+        var cache = new PointCache();
+        var published = new List<Sample>();
+        using var cacheSubscription = cache.Subscribe(s => published.Add(s));
+
+        var received = new TaskCompletionSource<RawSample>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbacks = 0;
+
+        var subscription = await ((ISubscriptionSession)session).SubscribeAsync(
+            new[] { Pr("p1", Uic.Domain.DataType.UInt16) },
+            sample =>
+            {
+                Interlocked.Increment(ref callbacks);
+                received.TrySetResult(sample);
+
+                // 引擎消费订阅的方式：把样本写进缓存，由缓存统一通知北向。
+                cache.Publish(new Sample("d1", sample.PointId, sample.Value!, sample.Quality,
+                    null, sample.DeviceTime, DateTimeOffset.UtcNow, 1), null);
+
+                return ValueTask.CompletedTask;
+            },
+            t.Ct);
+
+        t.Ok(daq.SubscribedAddress is not null, "订阅真的下发到了驱动");
+        t.Equal("p1", daq.SubscribedAddress!.AddressArray[0].AddressName, "订阅地址名取点位 Id");
+        t.Equal(TimeSpan.FromMilliseconds(250), subscription.PublishingInterval,
+            "驱动回报的发布周期经 ResultData 带到订阅句柄");
+
+        await daq.PushAsync(("p1", 42.0));
+
+        var sample = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), t.Ct);
+        t.Equal("p1", sample.PointId, "推送样本带点位 Id");
+        t.Equal(Quality.Good, sample.Quality, "QualityType.Normal → Good");
+        t.Equal(42.0, sample.Value!.AsNumber(), "推送值按点位声明类型归一");
+
+        var cached = cache.Get("d1", "p1");
+        t.Ok(cached is not null && cached.Value!.AsNumber() == 42.0, "回调把样本写进了 PointCache");
+        t.Equal(1, published.Count, "缓存订阅者收到了一次变化");
+
+        await subscription.DisposeAsync();
+        t.Ok(daq.UnsubscribedAddress is not null, "释放订阅会调 UnSubscribeAsync");
+
+        // 退订后再推一条：事件处理程序必须已摘掉，否则回调会继续冲进已释放的消费方。
+        await daq.PushAsync(("p1", 99.0));
+        await Task.Delay(200, t.Ct);
+        t.Equal(1, Volatile.Read(ref callbacks), "退订后事件处理程序已摘掉，不再回调");
+
+        // 订阅本身失败：必须抛，且不能留下一个永不退订的事件处理程序。
+        daq.SubscribeResult = SnetData.OperateResult.CreateFailureResult("no subscription");
+        var failedCallbacks = 0;
+
+        var failure = await t.ThrowsAsync<DriverException>(
+            () => ((ISubscriptionSession)session).SubscribeAsync(
+                new[] { Pr("p1", Uic.Domain.DataType.UInt16) },
+                _ => { Interlocked.Increment(ref failedCallbacks); return ValueTask.CompletedTask; },
+                t.Ct),
+            "订阅失败要抛");
+
+        t.Contains(failure.Message, "no subscription", "抛出的消息保留驱动的原因");
+
+        await daq.PushAsync(("p1", 100.0));
+        await Task.Delay(200, t.Ct);
+        t.Equal(0, Volatile.Read(ref failedCallbacks), "失败的订阅不留悬空事件处理程序");
+    }
+
     // ── 辅助 ────────────────────────────────────────────────────────────
 
     private static async Task AssertValue(
@@ -375,10 +453,36 @@ internal static class DaqSessionTests
             => Task.FromResult(OnWrite(values));
 
         public override Task<SnetData.OperateResult> SubscribeAsync(SnetData.Address address, CancellationToken token = default)
-            => Task.FromResult(SnetData.OperateResult.CreateSuccessResult("sub"));
+        {
+            SubscribedAddress = address;
+            return Task.FromResult(SubscribeResult);
+        }
+
+        public SnetData.OperateResult SubscribeResult { get; set; } =
+            SnetData.OperateResult.CreateSuccessResult("sub", TimeSpan.FromMilliseconds(250));
 
         public override Task<SnetData.OperateResult> UnSubscribeAsync(SnetData.Address address, CancellationToken token = default)
-            => Task.FromResult(SnetData.OperateResult.CreateSuccessResult("unsub"));
+        {
+            UnsubscribedAddress = address;
+            return Task.FromResult(SnetData.OperateResult.CreateSuccessResult("unsub"));
+        }
+
+        public SnetData.Address? SubscribedAddress { get; private set; }
+
+        public SnetData.Address? UnsubscribedAddress { get; private set; }
+
+        /// <summary>模拟协议栈的推送线程：把一次变化抛给 OnDataEventAsync 订阅者。</summary>
+        public Task PushAsync(params (string Name, object Value)[] entries)
+        {
+            var dict = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
+            foreach (var (name, value) in entries)
+                dict[name] = new SnetData.AddressValue(SnetEnum.QualityType.Normal, value, null, null)
+                {
+                    AddressName = name,
+                };
+
+            return RaiseDataAsync(SnetData.EventDataResult.CreateSuccessResult("data", dict));
+        }
 
         public override Task<SnetData.OperateResult> GetStatusAsync(CancellationToken token = default)
         {

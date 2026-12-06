@@ -80,21 +80,13 @@ public sealed class OpcUaClientDriver : IDriver
     };
 
     /// <summary>一次 Read/Write 里最多带多少个节点；服务端未声明上限、或声明的上限更大时用它。</summary>
-    internal const int DefaultBatchNodes = 500;
+    internal const int DefaultBatchNodes = OpcUaDaq.DefaultBatchNodes;
 
     /// <summary>
-    /// 单次 Read / Write 服务的节点上限：服务端声明的 <c>MaxNodesPerRead</c> 若比默认批量小就用它，
-    /// 否则用默认批量。**返回值始终 ≥1**——调用方按这个步长递增偏移，返回 0 会让分片循环原地打转
-    /// （不是慢，是永久卡住本轮采集）。服务端根本不声明上限时也必须回落到正的默认值。
-    ///
-    /// 放在驱动类上而不是会话类上：它是一条与"怎么连"无关的批处理规则，
-    /// 抽成纯函数才能被用例直接钉住（缺失 / 0 / 超大三种输入）。
+    /// 单次 Read / Write 服务的节点上限。规则与分片记账都在新驱动
+    /// <see cref="OpcUaDaq.MaxNodes"/> 上，这里转发，1c 删旧驱动时一并消失。
     /// </summary>
-    internal static int MaxNodes(uint? operationLimit)
-    {
-        var limit = operationLimit ?? 0;
-        return limit is > 0 and < DefaultBatchNodes ? (int)limit : DefaultBatchNodes;
-    }
+    internal static int MaxNodes(uint? operationLimit) => OpcUaDaq.MaxNodes(operationLimit);
 
     public IConn Open(OpenContext context) => new OpcUaConn(context);
 }

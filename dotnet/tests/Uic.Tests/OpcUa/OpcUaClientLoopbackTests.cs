@@ -5,7 +5,6 @@ using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.OpcUa;
 using Uic.Engine;
-using Uic.Obs;
 using Uic.OpcUa;
 
 namespace Uic.Tests;
@@ -108,7 +107,7 @@ internal static class OpcUaClientLoopbackTests
 
         var received = new TaskCompletionSource<RawSample>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using var subscription = await conn.SubscribeAsync(
+        await using var subscription = await ((ISubscriptionSession)conn).SubscribeAsync(
             new[] { wave },
             sample =>
             {
@@ -147,7 +146,9 @@ internal static class OpcUaClientLoopbackTests
         var failure = await t.ThrowsAsync<DriverException>(
             () => conn.ProbeAsync(t.Ct), "a missing security endpoint fails the connection").ConfigureAwait(false);
 
-        t.Equal(ErrorKind.Unsupported, failure.Kind, "the mismatch is not retried blindly");
+        // 1a 起适配器只按 OperateResult.Status 判成败，驱动侧的错误分类不再透传；
+        // 选端点失败落到 Connection，原因仍由消息完整带出（下面三条钉住「不静默降级」）。
+        t.Equal(ErrorKind.Connection, failure.Kind, "the mismatch is not retried blindly");
         t.Contains(failure.Message, "does not offer", "the error says the endpoint is missing");
         t.Contains(failure.Message, "Basic256Sha256/SignAndEncrypt",
             "the error names what was asked for");
@@ -224,7 +225,10 @@ internal static class OpcUaClientLoopbackTests
         await using var server = await UicOpcUaServer.StartAsync(
             options, cache, scheduler, config, NullLoggerFactory.Instance, t.Ct).ConfigureAwait(false);
 
-        await using var conn = Connect(t, port, "None");
+        var channel = ChannelFor(port);
+        var device = DeviceFor(port, "None");
+        var daq = (OpcUaDaq)new OpcUaFactory(t.TempDir).Create(device, channel);
+        await using var conn = new DaqSession(daq, channel.Protocol);
 
         var points = Enumerable.Range(0, 5)
             .Select(i => Point($"p{i}", $"ns=2;s={site}.d1.p{i}", DataType.UInt16))
@@ -242,7 +246,7 @@ internal static class OpcUaClientLoopbackTests
         for (var i = 0; i < samples.Count; i++)
             t.Equal(Quality.Good, samples[i].Quality, $"point p{i} keeps its quality across slices");
 
-        var batches = ((OpcUaConn)conn).ReadBatchSizes;
+        var batches = daq.ReadBatchSizes;
         t.Equal("2,2,1", string.Join(",", batches),
             "5 points with a declared MaxNodesPerRead of 2 become three Read calls, not one oversized call");
     }
@@ -293,7 +297,7 @@ internal static class OpcUaClientLoopbackTests
 
     /// <summary>轮询读到期望值；超时后返回最后一次结果，让断言报出真实的偏差。</summary>
     private static async Task<RawSample> ReadEventuallyAsync(
-        IConn conn, PointRef point, double expected, TestContext t)
+        IDeviceSession conn, PointRef point, double expected, TestContext t)
     {
         var span = new[] { new ReadSpan("poll", new[] { point }) };
         var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
@@ -314,11 +318,32 @@ internal static class OpcUaClientLoopbackTests
         return sample;
     }
 
-    private static ISubscriptionConn Connect(
+    /// <summary>
+    /// 建一条到回环服务端的会话。走的是与生产同一条链路：<c>OpcUaFactory</c> → 单例池里的
+    /// <see cref="OpcUaDaq"/> → <see cref="DaqSession"/> 适配器；不再是旧 <c>IConn</c>。
+    /// </summary>
+    private static DaqSession Connect(
         TestContext t,
         int port,
         string policy,
         Dictionary<string, string>? labels = null)
+    {
+        var channel = ChannelFor(port);
+        var device = DeviceFor(port, policy, labels);
+        return new DaqSession(new OpcUaFactory(t.TempDir).Create(device, channel), channel.Protocol);
+    }
+
+    private static Channel ChannelFor(int port) => new()
+    {
+        Id = "ua-server",
+        Protocol = OpcUaValues.Protocol,
+        Transport = "tcp",
+        Host = "127.0.0.1",
+        Port = port,
+    };
+
+    private static Device DeviceFor(
+        int port, string policy, Dictionary<string, string>? labels = null)
     {
         var dictionary = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -334,28 +359,13 @@ internal static class OpcUaClientLoopbackTests
             foreach (var (key, value) in labels) dictionary[key] = value;
         }
 
-        var channel = new Channel
-        {
-            Id = "ua-server",
-            Protocol = OpcUaClientDriver.Protocol,
-            Transport = "tcp",
-            Host = "127.0.0.1",
-            Port = port,
-        };
-
-        var device = new Device
+        return new Device
         {
             Id = "plc",
             Name = "回环 UA 服务端",
-            ChannelId = channel.Id,
+            ChannelId = "ua-server",
             Labels = dictionary,
         };
-
-        var driver = new OpcUaClientDriver();
-
-        // 订阅是客户端驱动的可选能力：用接口拿回来，才能同时验证两条契约。
-        return (ISubscriptionConn)driver.Open(new OpenContext(
-            channel, device, NullLogger.Instance, new MetricsRegistry(), t.TempDir));
     }
 
     private static PointRef Point(string id, string nodeIdText, DataType type) => new(

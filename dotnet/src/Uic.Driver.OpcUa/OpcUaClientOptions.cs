@@ -41,11 +41,20 @@ public sealed record OpcUaClientOptions
     /// <summary>订阅的发布周期。轮询周期由调度器决定，这里只管推送。</summary>
     public TimeSpan PublishingInterval { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// 从旧契约 <see cref="OpenContext"/> 解析。1c 删旧契约后只剩 <see cref="From"/>。
+    /// </summary>
     public static OpcUaClientOptions FromContext(OpenContext ctx)
-    {
-        var channel = ctx.Channel;
-        var device = ctx.Device;
+        => From(ctx.Device, ctx.Channel, ctx.DataDir);
 
+    /// <summary>
+    /// 从「设备 + 通道 + 数据目录」解析连接参数。
+    ///
+    /// 数据目录不进 <see cref="Channel"/>/<see cref="Device"/>，但它决定证书放哪；
+    /// 显式传参而不是读进程全局值，测试与 <c>uic check</c> 才能各自指定目录。
+    /// </summary>
+    public static OpcUaClientOptions From(Device device, Channel channel, string? dataDir)
+    {
         var host = channel.Host?.Trim();
         if (string.IsNullOrEmpty(host))
         {
@@ -98,7 +107,7 @@ public sealed record OpcUaClientOptions
         return new OpcUaClientOptions
         {
             EndpointUrl = endpoint,
-            PkiDir = ResolvePkiDir(ctx, device),
+            PkiDir = ResolvePkiDir(device, dataDir),
             SecurityPolicy = policyName,
             SecurityMode = mode,
             AcceptUntrustedCertificates = ParseBool(device, "acceptUntrustedCertificates", true),
@@ -113,21 +122,21 @@ public sealed record OpcUaClientOptions
     /// 客户端 PKI 目录。证书是"这一台网关"的身份，不是某台设备的，
     /// 所以默认共用数据目录下的一个目录；需要隔离时用 labels.pkiDir 指定。
     /// </summary>
-    private static string ResolvePkiDir(OpenContext ctx, Device device)
+    private static string ResolvePkiDir(Device device, string? dataDir)
     {
         var configured = device.Label("pkiDir")?.Trim();
 
         if (!string.IsNullOrEmpty(configured))
         {
             if (Path.IsPathRooted(configured)) return configured;
-            if (ctx.DataDir is { Length: > 0 } dir) return Path.Combine(dir, configured);
+            if (dataDir is { Length: > 0 } dir) return Path.Combine(dir, configured);
 
             throw DriverException.Unsupported(Protocol, "open",
                 $"labels.pkiDir '{configured}' is relative but no data directory is available");
         }
 
-        if (ctx.DataDir is { Length: > 0 } dataDir)
-            return Path.Combine(dataDir, "opcua-client-pki");
+        if (dataDir is { Length: > 0 } root)
+            return Path.Combine(root, "opcua-client-pki");
 
         throw DriverException.Unsupported(Protocol, "open",
             "OPC UA needs a certificate store; set labels.pkiDir to an absolute path " +

@@ -394,14 +394,18 @@ internal static class Program
     /// <summary>
     /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 注册 virtual，1b 起逐协议搬入；
     /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1c 旧表删空。
+    ///
+    /// <paramref name="dataDir"/> 与 <paramref name="logs"/> 只给 OPC UA 用：客户端证书
+    /// 默认放在数据目录下，日志只能在池化实例取回后注入。其余工厂不需要，传 null 也安全。
     /// </summary>
-    private static DaqRegistry CreateDaqs()
+    private static DaqRegistry CreateDaqs(string? dataDir = null, ILoggerFactory? logs = null)
     {
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
         daqs.Register(new S7Factory());
         daqs.Register(new BacnetFactory());
+        daqs.Register(new OpcUaFactory(dataDir, logs));
         return daqs;
     }
 
@@ -521,7 +525,7 @@ internal static class Program
                     Level = level,
                     Fallback = Fallback,
                     FileLog = fileLog,
-                    Daqs = CreateDaqs(),
+                    Daqs = CreateDaqs(dataDir, loggerFactory),
                 },
                 drivers,
                 loggerFactory,

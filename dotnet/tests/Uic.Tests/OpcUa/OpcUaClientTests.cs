@@ -577,23 +577,23 @@ internal static class OpcUaClientTests
     /// </summary>
     private static Task BatchSizeNeverZeroAndFollowsOperationLimit(TestContext t)
     {
-        var fallback = OpcUaClientDriver.DefaultBatchNodes;
+        var fallback = OpcUaDaq.DefaultBatchNodes;
 
-        t.Equal(fallback, OpcUaClientDriver.MaxNodes(null),
+        t.Equal(fallback, OpcUaDaq.MaxNodes(null),
             "a server that does not advertise a limit falls back to the default batch");
-        t.Equal(fallback, OpcUaClientDriver.MaxNodes(0u),
+        t.Equal(fallback, OpcUaDaq.MaxNodes(0u),
             "zero is not a usable batch; it must not be returned as-is");
 
-        t.Equal(5, OpcUaClientDriver.MaxNodes(5u), "a smaller advertised limit is honoured");
-        t.Equal(1, OpcUaClientDriver.MaxNodes(1u), "the smallest usable batch is still 1");
+        t.Equal(5, OpcUaDaq.MaxNodes(5u), "a smaller advertised limit is honoured");
+        t.Equal(1, OpcUaDaq.MaxNodes(1u), "the smallest usable batch is still 1");
 
-        t.Equal(fallback, OpcUaClientDriver.MaxNodes((uint)fallback),
+        t.Equal(fallback, OpcUaDaq.MaxNodes((uint)fallback),
             "a limit exactly equal to the default keeps the default");
-        t.Equal(fallback, OpcUaClientDriver.MaxNodes(100_000u),
+        t.Equal(fallback, OpcUaDaq.MaxNodes(100_000u),
             "a limit larger than the default does not inflate the batch");
 
         foreach (var limit in new uint?[] { null, 0, 1, 5, 499, 500, 501, uint.MaxValue })
-            t.Ok(OpcUaClientDriver.MaxNodes(limit) >= 1,
+            t.Ok(OpcUaDaq.MaxNodes(limit) >= 1,
                 $"batch is never zero (limit {limit?.ToString() ?? "null"})");
 
         return Task.CompletedTask;

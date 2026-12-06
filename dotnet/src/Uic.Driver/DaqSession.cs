@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using SnetEnum = Snet.Model.@enum;
 using SnetData = Snet.Model.data;
+using SnetEvent = Snet.Model.@event;
 using SnetInterface = Snet.Model.@interface;
 using Uic.Domain;
 
@@ -29,6 +30,27 @@ public interface IDeviceSession : IAsyncDisposable
 }
 
 /// <summary>
+/// 可选能力：推送式采集。协议会话主动把数据变化推上来，而不是等调度器轮询。
+///
+/// 单独一个接口而不是并进 <see cref="IDeviceSession"/>：轮询是默认且必须有的路径，
+/// 推送只有 OPC UA/MQTT 这类协议才有；合成一个接口会让每个驱动（含旧的
+/// <see cref="DriverSession"/>）都写一份「不支持」的空实现。
+///
+/// 对应旧契约里的 <c>ISubscriptionConn</c>：1c 删旧抽象后，这层就是订阅在引擎侧的入口。
+/// </summary>
+public interface ISubscriptionSession
+{
+    /// <summary>
+    /// 为这些点位建立订阅。回调可能来自协议栈自己的线程，实现方不得在回调里阻塞；
+    /// 返回的句柄释放即退订。发布周期由驱动回报（Snet 没有专门的字段，见实现说明）。
+    /// </summary>
+    Task<ISubscription> SubscribeAsync(
+        IReadOnlyList<PointRef> points,
+        Func<RawSample, ValueTask> onSample,
+        CancellationToken ct);
+}
+
+/// <summary>
 /// 过渡期写入载荷：Snet 的 <c>IWrite</c> 只给「地址名 → object」，而 Modbus 这类驱动
 /// 还要 area/offset/bit/fileId/ByteOrder/寄存器数才能组帧。把完整 <see cref="PointRef"/>
 /// 随值一起放进 tuple 的值位，驱动解包后直接拿到点位声明。
@@ -42,13 +64,17 @@ public sealed record PointWrite(PointRef Point, object? Value);
 /// <summary>
 /// <see cref="IDeviceSession"/> 的默认实现：一个 <see cref="SnetInterface.IDaq"/> + 三段映射。
 ///
-/// 三段：
+/// 三段（外加一条可选订阅路径）：
 /// 1. <c>Point → Address</c>：把一批 <see cref="PointRef"/> 合成一个 Snet <c>Address</c>，
 ///    每点的 <c>AddressName</c> 取其 <see cref="PointRef.Id"/>（1a 阶段还没有用户配置的协议地址名）。
 /// 2. <c>AddressValue → RawSample</c>：逐点取 <c>ResultValue</c>/<c>Quality</c>/<c>Time</c>/<c>Message</c>。
 /// 3. <c>WriteCommand → dict</c>：按地址名写入，回包逐键合成 <see cref="WriteResult"/>。
+///
+/// 另有一条可选路径（<see cref="ISubscriptionSession"/>）：<c>SubscribeAsync(Address)</c> 建档、
+/// <c>OnDataEventAsync</c> 推来的 <c>dict&lt;AddressValue&gt;</c> 转样本回调。只有支持推送的协议
+/// （OPC UA/MQTT）才走它；轮询仍是采集主路径。
 /// </summary>
-public sealed class DaqSession : IDeviceSession
+public sealed class DaqSession : IDeviceSession, ISubscriptionSession
 {
     private readonly SnetInterface.IDaq _daq;
     private readonly string _protocol;
@@ -147,6 +173,123 @@ public sealed class DaqSession : IDeviceSession
         }
 
         return output;
+    }
+
+    // ── 订阅 ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 把 Snet 的订阅桥到引擎回调：<c>SubscribeAsync(Address)</c> 建档，
+    /// <c>OnDataEventAsync</c> 的 <c>ResultData</c>（dict&lt;AddressValue&gt;）逐项转
+    /// <see cref="RawSample"/> 投递给 <paramref name="onSample"/>。
+    ///
+    /// 先挂事件再下发订阅：反过来的话，第一条推送可能在挂上之前就到达并丢掉。
+    /// 订阅失败时把事件摘掉，不留一个永远不会被触发的处理程序。
+    /// </summary>
+    public async Task<ISubscription> SubscribeAsync(
+        IReadOnlyList<PointRef> points,
+        Func<RawSample, ValueTask> onSample,
+        CancellationToken ct)
+    {
+        if (points.Count == 0)
+            throw DriverException.Address(_protocol, "subscribe", "no points to subscribe");
+
+        var address = BuildAddress(points);
+        var byId = new Dictionary<string, PointRef>(points.Count, StringComparer.Ordinal);
+        foreach (var p in points) byId[p.Id] = p;
+
+        SnetEvent.EventHandlerAsync<SnetData.EventDataResult> handler =
+            (_, e) => Deliver(onSample, e, byId);
+
+        _daq.OnDataEventAsync += handler;
+
+        try
+        {
+            var result = await _daq.SubscribeAsync(address, ct).ConfigureAwait(false);
+            if (!result.Status)
+                throw DriverException.Connection(_protocol, "subscribe", result.Message ?? "subscribe failed");
+
+            // 驱动若把协商出的发布周期放进 ResultData（OPC UA 会），就回报给调用方；
+            // Snet 的 OperateResult 没有专门字段，这是唯一不新增契约的承载点。
+            var interval = result.ResultData is TimeSpan negotiated ? negotiated : TimeSpan.Zero;
+            return new DaqSubscription(this, handler, address, interval);
+        }
+        catch
+        {
+            _daq.OnDataEventAsync -= handler;
+            throw;
+        }
+    }
+
+    private static async Task Deliver(
+        Func<RawSample, ValueTask> onSample,
+        SnetData.EventDataResult e,
+        IReadOnlyDictionary<string, PointRef> points)
+    {
+        if (!e.Status || e.ResultData is null) return;
+        if (!TryIndex(e.ResultData, out var byName)) return;
+
+        foreach (var (name, av) in byName)
+        {
+            // 推送的值也按点位声明类型归一：驱动的 ResultValue 通常是装箱的 double，
+            // 直接透传会让缩放/死区与北向类型名都错。
+            var type = points.TryGetValue(name, out var p) ? p.DataType : Uic.Domain.DataType.String;
+
+            var sample = new RawSample(
+                name,
+                ToDataValue(av.ResultValue, type),
+                ToQuality(av.Quality),
+                ToTime(av.Time),
+                av.Message);
+
+            try
+            {
+                await onSample(sample).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 消费方异常不得回到协议栈的发布线程。
+            }
+        }
+    }
+
+    /// <summary>释放订阅：先摘事件再退订，避免退订过程中还有回调冲进已释放的消费方。</summary>
+    private async ValueTask UnsubscribeAsync(
+        SnetEvent.EventHandlerAsync<SnetData.EventDataResult> handler, SnetData.Address address)
+    {
+        try { _daq.OnDataEventAsync -= handler; }
+        catch { /* 关闭期异常忽略 */ }
+
+        try { await _daq.UnSubscribeAsync(address).ConfigureAwait(false); }
+        catch { /* 关闭期异常忽略 */ }
+    }
+
+    /// <summary>一条活的订阅。释放即摘事件并退订；重复释放无操作。</summary>
+    private sealed class DaqSubscription : ISubscription
+    {
+        private readonly DaqSession _session;
+        private readonly SnetEvent.EventHandlerAsync<SnetData.EventDataResult> _handler;
+        private readonly SnetData.Address _address;
+        private int _disposed;
+
+        public DaqSubscription(
+            DaqSession session,
+            SnetEvent.EventHandlerAsync<SnetData.EventDataResult> handler,
+            SnetData.Address address,
+            TimeSpan publishingInterval)
+        {
+            _session = session;
+            _handler = handler;
+            _address = address;
+            PublishingInterval = publishingInterval;
+        }
+
+        public TimeSpan PublishingInterval { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            await _session.UnsubscribeAsync(_handler, _address).ConfigureAwait(false);
+        }
     }
 
     // ── 映射 ────────────────────────────────────────────────────────────

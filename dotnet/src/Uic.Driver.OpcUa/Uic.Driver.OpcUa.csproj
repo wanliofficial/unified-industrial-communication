@@ -8,5 +8,8 @@
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Configuration" Version="1.5.378.182" />
     <ProjectReference Include="..\Uic.Domain\Uic.Domain.csproj" />
     <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
+    <!-- 新形态 OpcUaDaq : DaqAbstract<O,D> 需要 Snet 的模型与抽象基类。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+    <ProjectReference Include="..\Uic.Snet.Core\Uic.Snet.Core.csproj" />
   </ItemGroup>
 </Project>
