@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "site": "abb-rws-lab",
+  "server": {
+    "listen": "127.0.0.1:8098",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-abb-rws",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-abb",
+      "protocol": "abb-rws",
+      "transport": {
+        "kind": "tcp",
+        "address": "192.168.1.10:80"
+      },
+      "concurrency": 1,
+      "timeout": "3s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "robot01",
+      "name": "ABB 机器人（RWS 只读状态核心；依据官方文档，未经真机验证）",
+      "channel": "ch-abb",
+      "interval": "1s",
+      "timeout": "3s",
+      "enabled": true,
+      "labels": {
+        "username": "Default User",
+        "password": "robotics",
+        "timeout": "3s"
+      },
+      "points": [
+        {
+          "id": "ctrlstate",
+          "name": "控制器面板状态（init/motoron/motoroff/guardstop/emergencystop/…）",
+          "address": { "kind": "symbol", "path": "rw/panel/ctrlstate", "index": -1 },
+          "dataType": "string",
+          "enabled": true
+        },
+        {
+          "id": "speedratio",
+          "name": "速度倍率（0..100）",
+          "address": { "kind": "symbol", "path": "rw/panel/speedratio", "index": -1 },
+          "dataType": "uint16",
+          "unit": "%",
+          "enabled": true
+        },
+        {
+          "id": "opmode",
+          "name": "操作模式（如 MANR/AUTO，具体取值随控制器配置）",
+          "address": { "kind": "symbol", "path": "rw/panel/opmode", "index": -1 },
+          "dataType": "string",
+          "enabled": true
+        },
+        {
+          "id": "ctrlexecstate",
+          "name": "RAPID 执行状态（running/stopped）",
+          "address": { "kind": "symbol", "path": "rw/rapid/execution", "index": -1 },
+          "dataType": "string",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

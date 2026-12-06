@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **ABB RWS 只读状态驱动（R5-5a，文档核实、HTTP 回环自洽、未经真机验证）**：ABB Robot Web Services
+  （HTTP + Digest + HAL JSON）的机器人状态只读核心。**接口事实来自 ABB 官方 RWS 文档，但没有真机可验证**，
+  因此本驱动标「文档核实、HTTP 回环自洽、未经真机验证」，**不标 ✅**——回环用 `httptest` 假控制器
+  （对 Digest 做真实校验）只证「驱动与内置假控制器自洽」，不代表已在某台控制器上跑过。
+  只覆盖四个封闭资源：`rw/panel/ctrlstate`（面板状态）、`rw/panel/speedratio`（速度倍率）、
+  `rw/panel/opmode`（操作模式）、`rw/rapid/execution`（RAPID 执行状态）；`?json=1` 取 HAL JSON，
+  状态在 `_embedded._state[0]`（对数组/对象/单键/扁平形态容错）。地址用 `symbol`，`Path` 就是资源路径，
+  驱动维护封闭资源表，表外路径在 `Open` 期即报 `ErrAddress`（不开放任意 `rw/...` 透传）。
+  Digest 只实现 RWS 默认的 MD5 + `qop=auth`（SHA-256/auth-int 显式 `ErrUnsupported`，不静默降级），
+  `ABBCX` cookie 用 `net/http/cookiejar` 回放，`stale` 重试一次。同一 Read 内按资源路径去重；单点问题
+  （404/字段缺失/类型不符）只降该点质量，有成功点则 `Read` 返回 `nil`，链路级失败（超时/断连）整轮判失败；
+  文本枚举只接受 `string`（bool 派生交给 computed），`speedratio` 接受数值类型；不使用控制器时钟。
+  写能力诚实标 `unsupported`（`action=set` 的互锁/权限/回读语义无真机无法确证），IO 信号、jointtarget、
+  RAPID 符号写留到 5b+。含 `internal/driver/abb`（`driver.go`/`digest.go`/`resources.go`）、
+  `internal/pointtable` 的 `abb-rws` 地址策略（`WidthNone + AllowSymbol`）、`runtime.RegisterBuiltins` 注册、
+  `examples/abb-rws.json`、`RFC 2617` 摘要金向量测试与 `httptest` 回环。零 CGO、零第三方依赖，ADR-0011。
 - **麦格米特（Megmeet）Modbus 配置式 profile（R4-4c，无厂商地址表，需现场配置）**：不新写 codec，复用
   `internal/driver/modbus` 的 TCP/RTU/ASCII 三驱动，只做「厂商区名 → Modbus 四区 + 地址基准」的翻译。
   **诚实边界**：仓库与公开资料里**没有一份经确认的麦格米特软元件地址表**（区 → Modbus 区、base、X/Y 进制），

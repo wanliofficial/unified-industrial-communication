@@ -38,6 +38,7 @@ import (
 	"uic/internal/config"
 	"uic/internal/consensus"
 	"uic/internal/driver"
+	abbdrv "uic/internal/driver/abb"
 	adsdrv "uic/internal/driver/ads"
 	bacnetdrv "uic/internal/driver/bacnet"
 	bacnetmstpdrv "uic/internal/driver/bacnetmstp"
@@ -328,6 +329,7 @@ func RegisterBuiltins() error {
 			facondrv.New(),
 			keyencedrv.New(),
 			megmeetdrv.New(),
+			abbdrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

@@ -428,6 +428,19 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 写 length 没有意义。selector / index / length 也一律无意义：一条
 		// `/current` 已经覆盖全设备，不需要按字段下钻，也不需要下标。
 		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
+	case "abb-rws":
+		// RWS 资源路径寻址：`Address.Path` 就是控制器的资源路径（如
+		// `rw/panel/ctrlstate`、`rw/rapid/execution`），驱动据此 GET
+		// `<base>/<path>?json=1` 并从 HAL JSON 里取字段。
+		//
+		// 为什么是纯符号地址：RWS 的资源是**命名的**，彼此没有「基址 + 偏移」
+		// 的线性关系；`rw/panel/ctrlstate` 与 `rw/panel/speedratio` 是两个独立
+		// 资源。用区域:偏移表达会诱导人去猜不存在的地址算术。
+		//
+		// Width 用 WidthNone：宽度由资源字段与点表 dataType 决定，写 length 只会
+		// 让驱动在 Open 期拒绝整条点位。驱动另有一张封闭资源表，表外路径在
+		// Open 期即报错（见 ADR-0011）。
+		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
 	case "bacnet", "bacnet-mstp":
 		// 对象属性寻址：`analog-input:1.present-value`、`analog-value:2.priority-array[3]`。
 		//

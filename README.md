@@ -83,7 +83,7 @@ curl -s localhost:8081/api/v1/points
 
 | Logo | 品牌 / 设备 | 支持 | 说明 |
 |---|---|---|---|
-| <img src="docs/assets/logos/abb.svg" alt="ABB" width="26"> | ABB | ❌ | 无 RWS / RobotWare 驱动 |
+| <img src="docs/assets/logos/abb.svg" alt="ABB" width="26"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写 |
 | <img src="docs/assets/logos/kuka.svg" alt="KUKA" width="26"> | 库卡 KUKA | ❌ | 无 EKRL 驱动 |
 | <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="26"> | 发那科 FANUC | ❌ | 无 FOCAS 驱动 |
 | <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="26"> | 安川 Yaskawa | ❌ | 无 MEMOBUS 驱动（可经 Modbus 通用接入） |
@@ -92,7 +92,7 @@ curl -s localhost:8081/api/v1/points
 | — | 海德汉 Heidenhain | ❌ | 无 LSV2 驱动 |
 | — | 注塑机 Euromap | ❌ | 无 Euromap 63 驱动 |
 
-> 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**均未实现**；如需接入，走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
+> 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**尚未完整实现**；ABB RWS 已接入只读状态核心（未经真机验证、暂不支持写），其余可走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
 
 ## 文档
 
@@ -201,6 +201,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/codec/mtconnect` | MTConnect 纯函数编解码（按本地名匹配、忽略命名空间 / Header 序号与 nextSequence 补齐 / Samples、Events、Conditions 三类观测 / 两层与平铺条件写法与按严重度合并 / `/probe` 设备模型 / MTConnectError 文档 / ISO-8859-1、latin-1、windows-1252 与 UTF-8 BOM 字符集） |
 | `internal/driver/mtconnect` | MTConnect 主站（一条 `/current` 覆盖全设备、单点问题只降该点质量、`/probe` 失败退回 `/current`、多设备按 uuid/name 选择、基址子路径与 gzip、只读边界；自检 `ProbeDevices`、`Current`、`Sample`） |
 | `internal/sim/mtconnect` | MTConnect 内置 Agent（三轴加工中心 / `/probe`、`/current`、`/sample` 序号窗口 / 两层条件渲染 / `toolOffset` 初始 UNAVAILABLE / gzip 与子路径 / 七类故障注入） |
+| `internal/driver/abb` | ABB RWS 只读状态驱动（⚠️ **依据官方文档、未经真机验证**：HTTP Digest（MD5/qop=auth，`ABBCX` cookie 回放）、`?json=1` 的 HAL JSON 取 `_embedded._state[0]`、封闭资源表仅覆盖 `rw/panel/ctrlstate`/`speedratio`/`opmode`/`rw/rapid/execution`、按资源去重、单点问题不升级链路错误、写显式 unsupported） |
 | `internal/codec/mewtocol` | Mewtocol 纯函数编解码（ASCII 帧 / BCC 含 `%` / 站号十进制 / 接点编号「十进制字 + 十六进制位」/ RD/WD/RCC/WCC/RCS/RCP/WCS/WCP/RS/WS/RK/WK 组帧 / 字内低字节在前 / 错误码四类 / 流式收帧） |
 | `internal/driver/mewtocol` | Mewtocol 主站（区拆分与 24 字切分、T/C 按点读 RCS/RCP、布尔量 WCS 单点写、字区布尔量拒绝、站号与回显校验、串口/TCP 双承载） |
 | `internal/sim/mewtocol` | Mewtocol 内置从站（站位图 / 两套接点编号 / RCC 按字与 RCS/RCP 按点 / WCS/WCP / 错误码 / 站号过滤） |

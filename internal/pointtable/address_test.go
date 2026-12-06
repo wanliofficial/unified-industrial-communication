@@ -1311,6 +1311,92 @@ func TestParseAddressMTConnectLeavesIDSyntaxToDriver(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// ABB RWS：资源路径型符号寻址
+// ---------------------------------------------------------------------------
+
+func TestPolicyForAbbRWS(t *testing.T) {
+	p := PolicyFor("abb-rws")
+	if p.Width != WidthNone {
+		t.Fatalf("width = %v, want WidthNone (the resource field + dataType decide)", p.Width)
+	}
+	if !p.AllowSymbol {
+		t.Fatalf("abb-rws must accept symbol addresses: %+v", p)
+	}
+	if p.AllowRegister || p.AllowObject || p.AllowFile || p.AllowComputed ||
+		p.AllowSelector || p.AllowDPT {
+		t.Fatalf("abb-rws accepts other address kinds: %+v", p)
+	}
+	if p.DIBits != 0 || p.DIField || p.AllowSymbolLength || p.SymbolIndexInPath {
+		t.Fatalf("abb-rws policy leaked DI/symbol-length flags: %+v", p)
+	}
+}
+
+func TestParseAddressAbbRWS(t *testing.T) {
+	cases := []struct {
+		name string
+		expr string
+		dt   model.DataType
+		path string
+	}{
+		{"panel state", "rw/panel/ctrlstate", model.TypeString, "rw/panel/ctrlstate"},
+		{"speed ratio", "rw/panel/speedratio", model.TypeUint16, "rw/panel/speedratio"},
+		{"rapid execution", "rw/rapid/execution", model.TypeString, "rw/rapid/execution"},
+		// 前导斜杠属于用户写法，点表层原样保留；驱动在查资源表时归一化。
+		{"leading slash", "/rw/panel/opmode", model.TypeString, "/rw/panel/opmode"},
+		{"padded", "  rw/panel/ctrlstate  ", model.TypeString, "rw/panel/ctrlstate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := ParseAddress(tc.expr, tc.dt, "abb-rws")
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if a.Kind != model.AddressSymbol || a.Path != tc.path {
+				t.Fatalf("address = %+v, want symbol %q", a, tc.path)
+			}
+			if a.Length != 0 {
+				t.Fatalf("length = %d, want 0", a.Length)
+			}
+			// 资源路径里的 `/` 必须能原样往返，否则导入一次就丢层级。
+			b, err := ParseAddress(a.Canonical(), tc.dt, "abb-rws")
+			if err != nil {
+				t.Fatalf("reparse %q: %v", a.Canonical(), err)
+			}
+			if b != a {
+				t.Fatalf("round trip: %+v != %+v", b, a)
+			}
+		})
+	}
+}
+
+func TestParseAddressAbbRWSRejects(t *testing.T) {
+	cases := []struct {
+		name string
+		expr string
+		dt   model.DataType
+		hint int
+		want string
+	}{
+		{"length column", "rw/panel/ctrlstate", model.TypeString, 2, "length is only valid for register addresses"},
+		{"register", "holding:0", model.TypeUint16, 0, "does not accept register"},
+		{"object", "analogInput:1.presentValue", model.TypeFloat32, 0, "does not accept object"},
+		{"computed", "expr:rw/panel/ctrlstate", model.TypeString, 0, "does not accept computed"},
+		{"empty", "   ", model.TypeString, 0, "address is required"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseAddressWithLength(tc.expr, tc.dt, "abb-rws", tc.hint)
+			if err == nil {
+				t.Fatalf("expected an error for %q", tc.expr)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
 // BACnet：对象属性寻址（BACnet/IP 与 MS/TP 共用）
 // ---------------------------------------------------------------------------
 
