@@ -48,7 +48,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="26"> | 三菱 Mitsubishi | ✅ | MC 协议（1E/3E/4E 帧，含 FX 系列） |
 | <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="26"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧） |
 | <img src="docs/assets/logos/rockwell.svg" alt="罗克韦尔" width="26"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
-| <img src="docs/assets/logos/beckhoff.svg" alt="倍福" width="26"> | 倍福 Beckhoff | ✅ | ADS / AMS |
+| <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="26"> | 倍福 Beckhoff | ✅ | ADS / AMS |
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="26"> | 松下 Panasonic | ✅ | Mewtocol |
 | — | 基恩士 Keyence | ❌ | 无专用驱动（规划中） |
 | <img src="docs/assets/logos/delta.svg" alt="台达" width="26"> | 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
