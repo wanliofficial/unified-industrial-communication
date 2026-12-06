@@ -8,7 +8,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 南向采集 | Modbus TCP/RTU/ASCII、S7、MC、FINS/Host Link、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、CJ/T 188、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
+| 南向采集 | Modbus TCP/RTU/ASCII、S7、MC、FINS/Host Link、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、CJ/T 188、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
 | 从站与仿真 | 上述协议大多内置仿真从站/服务端，配套自检 CLI，可脱离硬件验证链路 |
 | 北向出口 | REST + SSE、MQTT（Sparkplug B）、OPC UA Server；统一写穿透与质量码 |
 | 治理能力 | 断网续传（Outbox/WAL）、配置版本与回滚、审计哈希链、RBAC/Token 鉴权、报警引擎、历史采样、看门狗与熔断、集群 leader 角色闸 |
@@ -55,7 +55,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/inovance.svg" alt="汇川" width="26"> | 汇川 Inovance | ✅ | 私有协议：Computer Link（= 三菱 FX-Links，串口；字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）+ EasyNet（私有以太网，⚠️ **逆向、未经真机验证**，回环仅证 codec 自洽） |
 | — | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | <img src="docs/assets/logos/fuji.svg" alt="富士" width="26"> | 富士 Fuji | ❌ | 无专用驱动 |
-| — | 永宏 FATEK | ❌ | 无专用驱动 |
+| — | 永宏 FATEK | ✅ | FACON 私有协议（FBs 系列，串口/串口服务器；位区 X/Y/M/S/T/C 按点、字区 D/R/RT/RC/F 按字；连取 44/45/46/47，LRC 含 STX，帧与金帧经厂商手册逐字节核实） |
 | — | 施耐德 Schneider | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/ge.svg" alt="通用电气" width="26"> | 通用电气 GE | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/yokogawa.svg" alt="横河" width="26"> | 横河 Yokogawa | ❌ | 无专用驱动 |
@@ -129,7 +129,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 
 | 路径 | 内容 |
 |---|---|
-| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `deltaread` / `inovancelinkread` / `vigorread` / `ineasyread` / `xininternalnetread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `makepkg` / `upgrade` / `release` / `-check` / `version` |
+| `cmd/uic/` | 单入口：`run` / `sim`（Modbus / S7 / OPC UA / MQTT / MC / FINS / Host Link / KNX / IEC 61850 / EtherNet-IP / BACnet-IP / BACnet MS/TP / IEC 104 / IEC 101 / Mewtocol / FACON / DNP3 / CoAP / 645 / 188 / M-Bus / SNMP / ADS / SECS / MTConnect / DLMS / SL 651 / Toledo）/ `mbread` / `mcread` / `finsread` / `hostlinkread` / `enipread` / `bacread` / `mstpread` / `iec104read` / `iec101read` / `mewtocolread` / `faconread` / `deltaread` / `inovancelinkread` / `vigorread` / `ineasyread` / `xininternalnetread` / `dnp3read` / `coapread` / `knxread` / `iec61850read` / `dlt645read` / `cjt188read` / `mbusread` / `snmpread` / `adsread` / `secsread` / `mtconnectread` / `dlmsread` / `sl651read` / `toledoread` / `uaread` / `s7blocks` / `s7upload` / `instantiate` / `import` / `token` / `makepkg` / `upgrade` / `release` / `-check` / `version` |
 | `internal/model` | 通道 / 设备 / 点位 / 地址 / 采样 / 质量码 |
 | `internal/driver` | 驱动契约（Codec / Transport / Driver）、错误分类、注册表、只读 `Lookup` 注入 |
 | `internal/calc` | 零依赖表达式引擎（编译期类型检查、短路求值、引用 `device:point`） |
@@ -202,6 +202,9 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/codec/mewtocol` | Mewtocol 纯函数编解码（ASCII 帧 / BCC 含 `%` / 站号十进制 / 接点编号「十进制字 + 十六进制位」/ RD/WD/RCC/WCC/RCS/RCP/WCS/WCP/RS/WS/RK/WK 组帧 / 字内低字节在前 / 错误码四类 / 流式收帧） |
 | `internal/driver/mewtocol` | Mewtocol 主站（区拆分与 24 字切分、T/C 按点读 RCS/RCP、布尔量 WCS 单点写、字区布尔量拒绝、站号与回显校验、串口/TCP 双承载） |
 | `internal/sim/mewtocol` | Mewtocol 内置从站（站位图 / 两套接点编号 / RCC 按字与 RCS/RCP 按点 / WCS/WCP / 错误码 / 站号过滤） |
+| `internal/codec/facon` | 永宏 FATEK FACON 纯函数编解码（STX/ETX 定界 / LRC 从 STX 起逐字节累加 mod 256 / 站号两位十六进制 / 计数在地址之前 / 位区 5 字符点地址、字区 6 字符字地址 / 44·45 位读写、46·47 字读写、40 状态、41 RUN/STOP / 字高字节在前 / 错误码 / 流式收帧） |
+| `internal/driver/facon` | FACON 主站（位区按点 44/45、字区按字 46/47、跨区拆分与 64 字切分、字区 bool 读整字取位并拒绝写、站号与命令回显校验、串口/TCP 双承载） |
+| `internal/sim/facon` | FACON 内置从站（位区点表 + 字区字号表、W 前缀把 16 接点打包成字、44/45/46/47/40/41、站号过滤、LRC 校验） |
 | `internal/codec/inovancelink` | 汇川 Computer Link（FX-Links）纯函数编解码（ASCII 帧 / SUM 不含帧头 / 站号十六进制 / 字设备 WR/WW / 金帧算术复算；位设备 BR/BW 未实现） |
 | `internal/driver/inovancelink` | 汇川 Computer Link 主站（字设备 WR/WW、字设备布尔量读取位、位设备 BR/BW 明确拒绝、错误分类、串口/TCP 双承载） |
 | `internal/sim/inovancelink` | 汇川 Computer Link 内置从站（字设备 D/R/T/C 读写内存、按 RequestLen 聚帧） |

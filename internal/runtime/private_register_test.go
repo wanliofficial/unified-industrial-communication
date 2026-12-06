@@ -49,3 +49,18 @@ func TestRegisterBuiltinsWeconPrivate(t *testing.T) {
 		t.Fatalf("Meta().ID = %q", d.Meta().ID)
 	}
 }
+
+// TestRegisterBuiltinsFacon 注册后能按 ID 取到 facon（永宏 FBs，厂商手册
+// 核实）驱动。
+func TestRegisterBuiltinsFacon(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("facon")
+	if !ok {
+		t.Fatal("driver.Get(\"facon\") 未注册")
+	}
+	if d.Meta().ID != "facon" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+}

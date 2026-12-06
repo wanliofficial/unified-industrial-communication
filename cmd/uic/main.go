@@ -90,6 +90,7 @@ import (
 	dlt645sim "uic/internal/sim/dlt645"
 	dnp3sim "uic/internal/sim/dnp3"
 	enipsim "uic/internal/sim/enip"
+	faconsim "uic/internal/sim/facon"
 	finsim "uic/internal/sim/fins"
 	hlsim "uic/internal/sim/hostlink"
 	iec101sim "uic/internal/sim/iec101"
@@ -209,6 +210,7 @@ var commands = map[string]func([]string){
 	"iec104read":         iec104readCmd,
 	"iec101read":         iec101readCmd,
 	"mewtocolread":       mewtocolreadCmd,
+	"faconread":          faconreadCmd,
 	"deltaread":          deltareadCmd,
 	"inovancelinkread":   inovancelinkreadCmd,
 	"vigorread":          vigorreadCmd,
@@ -254,7 +256,7 @@ const usageText = `uic — 统一工业通信网关
 用法:
   uic [run] -config config.json [-listen :8080] [-token TOKEN] [-stall-after 15s] [-heartbeat-interval 5s]
   uic -check -config config.json
-  uic sim [-listen 127.0.0.1:15020] [-protocol modbus|s7|opcua|mqtt|mc|fins|hostlink|enip|bacnet|bacnet-mstp|iec104|iec101|mewtocol|dnp3|coap|knx|iec61850|mtconnect|dlt645|cjt188|mbus|dlms|sl651|snmp|ads|secs|toledo]
+  uic sim [-listen 127.0.0.1:15020] [-protocol modbus|s7|opcua|mqtt|mc|fins|hostlink|enip|bacnet|bacnet-mstp|iec104|iec101|mewtocol|facon|dnp3|coap|knx|iec61850|mtconnect|dlt645|cjt188|mbus|dlms|sl651|snmp|ads|secs|toledo]
   uic mbread -addr 127.0.0.1:1502 -unit 1 -area holding -offset 0 -qty 2
   uic mbread -addr 127.0.0.1:1502 -area holding -offset 5 -write 777
   uic mcread -addr 127.0.0.1:5000 -area d -offset 100 -qty 2
@@ -290,6 +292,10 @@ const usageText = `uic — 统一工业通信网关
   uic mewtocolread -addr 127.0.0.1:2000 -station 1 -area dt -offset 0 -qty 3 [-json] [-raw]
   uic mewtocolread -transport serial -port /dev/ttyUSB0 -baud 9600 -parity odd -probe
   uic mewtocolread -addr 127.0.0.1:2000 -area x -offset 1 -bit 15 -write on
+  uic faconread -addr 127.0.0.1:5000 -station 1 -area d -offset 12 -qty 3 [-json] [-raw]
+  uic faconread -transport serial -port /dev/ttyUSB0 -baud 9600 -dataBits 7 -parity even -stopBits 2 -probe
+  uic faconread -addr 127.0.0.1:5000 -area m -offset 100 -qty 8 -type bool
+  uic faconread -addr 127.0.0.1:5000 -area m -offset 100 -write on
   uic hostlinkread -addr 127.0.0.1:2000 -unit 0 -area dm -offset 0 -qty 2 [-json]
   uic hostlinkread -transport serial -port /dev/ttyUSB0 -baud 9600 -dataBits 7 -parity even -stopBits 2 -probe
   uic hostlinkread -addr 127.0.0.1:2000 -area cio -offset 0 -bit 3 -write on
@@ -834,7 +840,7 @@ func simCmd(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:15020", "监听地址")
 	size := fs.Int("size", 1024, "寄存器数量")
-	proto := fs.String("protocol", "modbus", "从站协议：modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
+	proto := fs.String("protocol", "modbus", "从站协议：modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
 	pdu := fs.Int("pdu", 480, "S7 协商 PDU 长度（240/480/960）")
 	busAddr := fs.Int("busAddr", 1, "M-Bus：虚拟表计的主地址 0..250")
 	// SECS 专用（只在 -protocol secs 时生效）
@@ -883,6 +889,9 @@ func simCmd(args []string) {
 		return
 	case "mewtocol":
 		simMewtocol(*addr)
+		return
+	case "facon":
+		simFacon(*addr)
 		return
 	case "hostlink":
 		simHostLink(*addr)
@@ -933,7 +942,7 @@ func simCmd(args []string) {
 		return
 	case "modbus":
 	default:
-		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
+		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
 		os.Exit(2)
 	}
 
@@ -1407,6 +1416,40 @@ func simHostLink(addr string) {
 	fmt.Println("  位    ：CIO0.1=on  CIO0.5=on  CIO0.0=off（可写）")
 	fmt.Printf("  自检：   uic hostlinkread -addr %s -unit 0 -area dm -offset 0 -qty 2\n", srv.Addr())
 	fmt.Println("  注意：单元号不匹配时从站完全不回应（与真机一致），所以 -unit 必须是 0")
+	fmt.Println("  Ctrl+C 停止")
+
+	<-ctx.Done()
+	slog.Info("sim_stopped")
+}
+
+// simFacon 启动内置永宏 FACON 从站（经 TCP 透传承载）。
+//
+// 与 Mewtocol 从站同理由：现场把一条 RS-232/RS-485 线原样透传到以太网，因此
+// 用 TCP 承载不是「另造一个协议」——分帧、LRC、站号过滤与真实串口完全一致。
+// 默认值对应 examples/facon.json：D0=0063H、D1=3344H、D2=000AH，M100/M102
+// 为 on（位区按点号，命令 44/45 直接读写）。
+func simFacon(addr string) {
+	srv, err := faconsim.NewServer(addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动 FACON 从站失败: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = srv.Close() }()
+
+	srv.SetWord("d", 0, 0x0063)
+	srv.SetWord("d", 1, 0x3344)
+	srv.SetWord("d", 2, 0x000A)
+	srv.SetBit("m", 100, true)
+	srv.SetBit("m", 102, true)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("facon slave listening on %s (station 1)\n", srv.Addr())
+	fmt.Println("  字区：D0=0x0063  D1=0x3344  D2=0x000A")
+	fmt.Println("  位区：M100=on  M102=on（按点号寻址）")
+	fmt.Printf("  自检：   uic faconread -addr %s -area d -offset 0 -qty 3\n", srv.Addr())
+	fmt.Printf("           uic faconread -addr %s -area m -offset 100 -qty 8 -type bool\n", srv.Addr())
 	fmt.Println("  Ctrl+C 停止")
 
 	<-ctx.Done()

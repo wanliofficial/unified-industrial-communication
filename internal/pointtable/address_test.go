@@ -568,6 +568,65 @@ func TestPolicyForMewtocol(t *testing.T) {
 	}
 }
 
+// FACON 的点表形态：位区按点号（不带位号），字区按字地址。
+func TestPolicyForFacon(t *testing.T) {
+	p := PolicyFor("facon")
+	if p.Width != WidthRegisters {
+		t.Fatalf("width = %v, want WidthRegisters", p.Width)
+	}
+	if !p.AllowRegister || p.AllowSymbol || p.AllowObject || p.AllowFile || p.AllowComputed || p.AllowSelector {
+		t.Fatalf("policy accepts non-register kinds: %+v", p)
+	}
+	for _, area := range []string{"x", "y", "m", "s", "t", "c", "d", "r", "rt", "rc", "f"} {
+		if !p.RegisterAreas[area] {
+			t.Fatalf("area %q is missing from the whitelist", area)
+		}
+	}
+	for _, area := range []string{"holding", "coil", "db", "ioa", "dt", "dm"} {
+		if p.RegisterAreas[area] {
+			t.Fatalf("foreign area %q leaked into the whitelist", area)
+		}
+	}
+	// 位区是「一个点号一个接点」，布尔量不带位号；字区要求位号。
+	for _, area := range []string{"x", "y", "m", "s", "t", "c"} {
+		if !p.BitlessAreas[area] {
+			t.Fatalf("%q must be a bit-less bool area: %v", area, p.BitlessAreas)
+		}
+	}
+	if p.BitlessAreas["d"] || p.BitlessAreas["r"] {
+		t.Fatalf("word areas must require a bit for bool: %v", p.BitlessAreas)
+	}
+
+	// 关键回归：FACON 的 `d:12` 不能被 FINS 的 d→dm 别名吃掉。
+	a, err := ParseAddress("d:12", model.TypeUint16, "facon")
+	if err != nil {
+		t.Fatalf("ParseAddress(d:12) failed: %v", err)
+	}
+	if a.Area != "d" || a.Offset != 12 || a.Bit != -1 {
+		t.Fatalf("d:12 = %+v, want area d offset 12 bit -1", a)
+	}
+	// 位区按点号：m:100 是 M100，不带位号。
+	a, err = ParseAddress("m:100", model.TypeBool, "facon")
+	if err != nil {
+		t.Fatalf("ParseAddress(m:100) failed: %v", err)
+	}
+	if a.Area != "m" || a.Offset != 100 || a.Bit != -1 {
+		t.Fatalf("m:100 = %+v, want area m offset 100 bit -1", a)
+	}
+	// 字区上的布尔量：d:100.3。
+	a, err = ParseAddress("d:100.3", model.TypeBool, "facon")
+	if err != nil {
+		t.Fatalf("ParseAddress(d:100.3) failed: %v", err)
+	}
+	if a.Area != "d" || a.Offset != 100 || a.Bit != 3 {
+		t.Fatalf("d:100.3 = %+v, want area d offset 100 bit 3", a)
+	}
+	// 字区布尔量不带位号应在导入期被拒。
+	if _, err := ParseAddress("d:100", model.TypeBool, "facon"); err == nil {
+		t.Fatal("d:100 as bool should be rejected (needs a bit)")
+	}
+}
+
 func TestParseAddressMewtocol(t *testing.T) {
 	cases := []struct {
 		name string

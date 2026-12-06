@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **永宏 FATEK FBs（FACON）私有协议驱动（R4-4a，A 档，厂商手册核实）**：本仓库又一轮
+  「新写 codec」的 A 档——帧事实取自厂商一手手册《Appendix 1 FATEK Communication Protocol》
+  （resource.fatek.com）并逐字节复算。帧 = `STX(02) + 站号(2 hex) + 命令(2) + 本文 + LRC(2 hex) + ETX(03)`，
+  **LRC 从 STX 起逐字节累加 mod 256**（手册命令 40 示例 `C7` 已复算）。站号是**两位十六进制**（16 号在线上是 `10`）。
+  **计数在地址之前**（读 R12 起 3 字 → 本文 `03`+`R00012`）。字区地址定长 6 字符（`D/R/F`=1 字母+5 位，`RT/RC`=2 字母+4 位），
+  位区单点定长 5 字符（`M0100`），位区按字加 `W` 前缀（`WX0000`/`WY0008`）；**字数据高字节在前**（R12=10A5H 收 `10A5`，
+  已由手册示例确认）。命令 44/45 位读写（1~256 点，N=00H→256）、46/47 字读写（1~64 字）、40 状态、41 RUN/STOP；
+  错误码 0/2/4/5/6/7/9/A。含纯函数 codec + 主站驱动 + 内置从站 + 回环 + `uic faconread` 自检 CLI + `uic sim -protocol facon`。
+  位区布尔量按点号 44/45，字区按字 46/47；字区上的布尔点可读不可写（协议无原子位写，明确拒绝而非静默读-改-写）。
+  地址层修复：FINS 的 `d`→`dm` 单字母别名按协议收窄，避免 FACON 的 `d:12` 被误归一化。零 CGO、零第三方依赖，ADR-0010。
 - **维控 WECON 私有协议骨架（R3-3c，C 档缺一手来源）**：维控 LX 的 Modbus 路径已在 R2 接入
   （internal/driver/wecon，已验证）。当 D8126=01h 选的是私有 WECON 协议时，其帧格式零公开细节、
   无一手来源——**不写假 codec、不编造金帧**。本轮只交付 `internal/driver/weconprivate` 骨架：

@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "site": "facon-lab",
+  "server": {
+    "listen": "127.0.0.1:8091",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-facon",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-facon",
+      "protocol": "facon",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:5000"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "plc01",
+      "name": "永宏 FBs 系列（FACON，站号 1）",
+      "channel": "ch-facon",
+      "unitId": 1,
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "d0",
+          "name": "D0 字（uint16）",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "unit": "",
+          "enabled": true
+        },
+        {
+          "id": "d1",
+          "name": "D1 字（uint16）",
+          "address": { "kind": "register", "area": "d", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "d2",
+          "name": "D2 字（uint16，可写）",
+          "address": { "kind": "register", "area": "d", "offset": 2, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "m100",
+          "name": "内部继电器 M100（按点号寻址）",
+          "address": { "kind": "register", "area": "m", "offset": 100, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "m101",
+          "name": "内部继电器 M101（按点号寻址）",
+          "address": { "kind": "register", "area": "m", "offset": 101, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "m102",
+          "name": "内部继电器 M102（按点号寻址）",
+          "address": { "kind": "register", "area": "m", "offset": 102, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "m103",
+          "name": "内部继电器 M103（按点号寻址）",
+          "address": { "kind": "register", "area": "m", "offset": 103, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "m110",
+          "name": "内部继电器 M110（可写，命令 45）",
+          "address": { "kind": "register", "area": "m", "offset": 110, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "writable": true,
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

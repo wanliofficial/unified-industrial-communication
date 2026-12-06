@@ -146,6 +146,20 @@ var (
 	// mewBitless 是 mewtocol 里「布尔量不带位号」的区：T/C 接点按定时器/
 	// 计数器编号，一个号就是一个接点。
 	mewBitless = map[string]bool{"t": true, "c": true}
+	// faconAreas 是永宏 FACON 的区名：位区（x/y/m/s/t/c）+ 字区（d/r/rt/rc/f）。
+	//
+	// 与 mewtocol 一样是可穷举白名单，写错的区名（例如把 d 写成 dd）应当在
+	// 导入期就报出来。注意 `d` 在本表里是数据寄存器 D，不会走 FINS 的
+	// d→dm 别名——别名归一化只对 fins/hostlink 生效。
+	faconAreas = map[string]bool{
+		"x": true, "y": true, "m": true, "s": true, "t": true, "c": true,
+		"d": true, "r": true, "rt": true, "rc": true, "f": true,
+	}
+	// faconBitless 是 FACON 里「布尔量按点号寻址、不带位号」的区：X/Y/M/S/T/C
+	// 的一个号就是一个接点（命令 44/45 直接按点读写），不是「字第几位」。
+	faconBitless = map[string]bool{
+		"x": true, "y": true, "m": true, "s": true, "t": true, "c": true,
+	}
 	// finsAreas 是 FINS 内存区的区名集合：CIO/WR/HR/AR 四个继电器区，
 	// 数据存储器 DM，加上「当前 EM 区」（em）与 13 个 bank（em0..em12）。
 	//
@@ -242,6 +256,21 @@ func PolicyFor(protocol string) AddressPolicy {
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: mewAreas,
 			BitlessAreas: mewBitless, AllowRegister: true,
+		}
+	case "facon":
+		// 永宏 FACON 的寄存器型寻址：`区名:偏移[.位号][:长度]`。
+		//
+		// 位区（x/y/m/s/t/c）是「按点号寻址」：`m:100` 就是 M100，布尔量
+		// 不带位号（命令 44/45 直接按点读写），因此放进 BitlessAreas。
+		// 字区（d/r/rt/rc/f）按字地址寻址，16 位类型长度 1、32 位长度 2；
+		// 字区上的布尔量写 `d:100.3`（读可，写字会被驱动拒绝，因为协议没有
+		// 数据寄存器某一位的原子写命令）。
+		//
+		// 位区也能按字读写（WX0000 这类），此时 offset 视为「字号」；这属于
+		// 少数用法，由驱动在读到非 bool 点位时按字号解释。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: faconAreas,
+			BitlessAreas: faconBitless, AllowRegister: true,
 		}
 	case "fins", "hostlink":
 		// 寄存器型寻址，与 Mewtocol 同形：`区名:字地址[.位号][:长度]`。
@@ -470,7 +499,7 @@ func ParseAddressWithLength(expr string, dt model.DataType, protocol string, len
 	// 记录」，在 Mewtocol 里是「接点区 R 的第 0 字」。不先挡这一下，前者
 	// 会被全局区名并集判成寄存器地址而在导入期被拒。
 	if !hasSymbolPrefix(expr, pol.SymbolPrefixes) {
-		if area, db, rest, ok := splitRegisterPrefix(expr); ok {
+		if area, db, rest, ok := splitRegisterPrefix(expr, protocol); ok {
 			if !pol.AllowRegister {
 				return model.Address{}, fmt.Errorf("protocol %q does not accept register addresses", protocol)
 			}
@@ -572,13 +601,18 @@ func hasSymbolPrefix(expr string, prefixes map[string]bool) bool {
 // splitRegisterPrefix 识别 `holding:...`、`db12:...` 这类前缀。
 // db 号可以写成 `db12` 或 `db:12`：前者是 Canonical 的形式，后者是现场
 // 更习惯的写法；两种都接受，但输出永远只有一种。
-func splitRegisterPrefix(expr string) (area string, db int, rest string, ok bool) {
+func splitRegisterPrefix(expr, protocol string) (area string, db int, rest string, ok bool) {
 	colon := strings.IndexByte(expr, ':')
 	if colon <= 0 {
 		return "", 0, "", false
 	}
 	head := expr[:colon]
 	lower := strings.ToLower(head)
+	// FINS 的单字母别名只在 FINS/Host Link 下成立。若不按协议收窄，
+	// FACON 的 `d:12`（数据寄存器 D）会被误归一化成 FINS 的 `dm:12`，
+	// 于是同一份点表换个 protocol 就报「area dm 无效」——正是别名该被
+	// 限定在拥有它的协议里的原因。
+	applyFinsAlias := protocol == "fins" || protocol == "hostlink"
 
 	if strings.HasPrefix(lower, "db") {
 		numPart := head[2:]
@@ -607,13 +641,17 @@ func splitRegisterPrefix(expr string) (area string, db int, rest string, ok bool
 		"setpoint-float", "setpoint-scaled", "setpoint-normalized",
 		"x", "y", "r", "l", "t", "c", "dt", "ld", "fl",
 		"ix", "iy", "id", "sv", "ev",
+		// FACON 区名（m/s/t/c 与上面部分重叠，语义由协议策略裁决）。
+		"m", "s", "rt", "rc", "f",
 		// FINS 内存区（FINS/TCP 与 Host Link 共用）。别名 D/W/H/A 在这里
 		// 归一化成规范名，这样点表里写 `d:0` 与 `dm:0` 产出同一个地址，
 		// 与协议 codec 的 Lookup 行为一致。
 		"cio", "wr", "hr", "ar", "dm", "em",
 		"d", "w", "h", "a":
-		if alias, ok := finsAliases[lower]; ok {
-			lower = alias
+		if applyFinsAlias {
+			if alias, ok := finsAliases[lower]; ok {
+				lower = alias
+			}
 		}
 		return lower, 0, expr[colon+1:], true
 	}

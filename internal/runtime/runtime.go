@@ -49,6 +49,7 @@ import (
 	dlt645drv "uic/internal/driver/dlt645"
 	dnp3drv "uic/internal/driver/dnp3"
 	enipdrv "uic/internal/driver/enip"
+	facondrv "uic/internal/driver/facon"
 	finsdrv "uic/internal/driver/fins"
 	hostlinkdrv "uic/internal/driver/hostlink"
 	iec101drv "uic/internal/driver/iec101"
@@ -322,6 +323,7 @@ func RegisterBuiltins() error {
 			wecondrv.New(),
 			weconprivatedrv.New(),
 			xinjedrv.New(),
+			facondrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err
