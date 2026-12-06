@@ -24,9 +24,9 @@ internal static class EngineTests
         tests.Add(new TestCase("engine/transient_failure_is_retried", TransientFailureIsRetried));
         tests.Add(new TestCase("engine/bad_quality_batch_is_retried", BadQualityBatchIsRetried));
         tests.Add(new TestCase("engine/deadline_is_retried_as_timeout", DeadlineIsRetriedAsTimeout));
-        tests.Add(new TestCase("engine/permanent_failure_is_not_retried", PermanentFailureIsNotRetried));
+        tests.Add(new TestCase("engine/address_failure_is_retried", AddressFailureIsRetried));
         tests.Add(new TestCase("engine/comm_error_batch_is_retried", CommErrorBatchIsRetried));
-        tests.Add(new TestCase("engine/address_error_batch_does_not_retire_the_device", AddressErrorBatchDoesNotRetireTheDevice));
+        tests.Add(new TestCase("engine/address_error_batch_counts_toward_breaker", AddressErrorBatchCountsTowardBreaker));
         tests.Add(new TestCase("engine/retries_are_finite", RetriesAreFinite));
         tests.Add(new TestCase("engine/failure_threshold_trips_the_breaker", FailureThresholdTripsTheBreaker));
         tests.Add(new TestCase("engine/write_confirmation_reads_back", WriteConfirmationReadsBack));
@@ -777,6 +777,16 @@ internal static class EngineTests
         public ScriptedDriver AlwaysThrow(Exception error)
         {
             Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> always = _ => throw error;
+            _steps.Add(always);
+            _fallback = always;
+            return this;
+        }
+
+        /// <summary>每次「成功返回」但整批质量都是坏的（脚本之后也一直坏）。</summary>
+        public ScriptedDriver AlwaysBadBatch(Quality quality)
+        {
+            Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> always =
+                spans => Samples(spans, quality, "injected failure");
             _steps.Add(always);
             _fallback = always;
             return this;
@@ -1541,41 +1551,53 @@ internal static class EngineTests
     }
 
     /// <summary>
-    /// 与 <c>comm_error_batch_is_retried</c> 对称的另一半：驱动「调用成功但整批返回
-    /// <c>address_error</c>」时，绝不能重试、也绝不能把设备拖进降级/熔断。
+    /// 与「地址错不再豁免」配套：连续拿到地址错批也计入熔断，达到阈值就熔断。
     ///
-    /// 为什么单独立一条：地址错是点表写错，不是链路故障——重试一万次还是同一个错地址，
-    /// 只会延长故障时间；把它算进熔断计数更糟，那会把一台「链路完好、只是某个点配错」的
-    /// 设备判成离线（FR-RUN-05 明确 <c>address</c> 类错误不参与熔断）。<c>permanent_failure_is_not_retried</c>
-    /// 钉的是「抛异常」那条 catch 分支；这条钉的是「返回坏质量批」那条主循环分支（actor 在
-    /// 读到样本后直接读质量字段判，不走 catch），两条是不同的代码路径，互不覆盖。
+    /// 旧实现把地址错排除在熔断计数之外，理由是「一个点位配错不该拖垮整台设备」。但既然
+    /// 重试与熔断都只看 Status（子项目1 的决策），再单独豁免一类质量码就自相矛盾；
+    /// 熔断阈值本就是运维可调的配置，真要容忍单点错误应当调高阈值，而不是在代码里埋特例。
     ///
-    /// 还有一条只有返回批路径才有的语义：返回批里带的坏值会被原样发布到缓存（现场看得到
-    /// 「这个点读到的是 1，但质量是 address_error」），而抛异常路径没有值可发、只能落占位 0。
-    /// 这条用「缓存里的值 == 驱动返回的 1」钉住——它是返回批路径独有的。
+    /// 这里用「每次都返回地址错批」的驱动，阈值设 1、retries=0，让「第一轮失败即熔断」成为
+    /// 确定事实，避免依赖退避时序。
     /// </summary>
-    private static Task AddressErrorBatchDoesNotRetireTheDevice(TestContext t)
+    private static Task AddressErrorBatchCountsTowardBreaker(TestContext t)
     {
         return RunAsync(async () =>
         {
-            var driver = new ScriptedDriver()
-                .BadBatch(Quality.AddressError)
-                .ThenSucceed();
+            var driver = new ScriptedDriver().AlwaysBadBatch(Quality.AddressError);
+
+            var device = new Device
+            {
+                Id = "dev-1",
+                ChannelId = "ch-1",
+                Interval = TimeSpan.FromSeconds(10),
+                Retries = 0,
+                FailureThreshold = 1,
+                Points = new List<Point>
+                {
+                    new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                },
+            };
 
             var cache = new PointCache();
-            var actor = BuildActor(driver, retries: 3, cache);
+            var actor = new DeviceActor(
+                device,
+                BuildChannel(),
+                driver,
+                cache,
+                new ChannelGate(1),
+                NullLogger.Instance,
+                new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
             await StartAndSettleAsync(actor, t);
 
-            t.Equal(1, driver.Reads, "a deterministic address error is not retried (retries=3, yet one read)");
+            t.Equal(1, driver.Reads, "retries=0 so the bad batch is not retried");
             t.Equal(Quality.AddressError, cache.Get("dev-1", "a")!.Quality, "the point carries the address error");
-            // 返回批路径：驱动返回的坏值（1）被原样发布，而不是占位 0——这条是返回批独有。
+            t.Equal(RuntimeState.Faulted, actor.State,
+                "an address-error batch counts toward the breaker; threshold=1 trips it");
+            t.Equal(1L, actor.Stats.ReadsFailed, "the failed cycle is counted as a failed read");
             t.Equal(1, cache.Get("dev-1", "a")!.Value.AsNumber(),
                 "the returned bad value is published as-is, not zeroed to a placeholder");
-            t.Equal(RuntimeState.Collecting, actor.State,
-                "an address error keeps the device Collecting: it is a point-table problem, not a link failure");
-            t.Equal(1L, actor.Stats.ReadsFailed,
-                "the failed cycle is counted as a failed read, even though it does not advance the breaker");
 
             await actor.StopAsync();
         });
@@ -1606,10 +1628,14 @@ internal static class EngineTests
     }
 
     /// <summary>
-    /// 地址越界、协议错这类失败是确定性的：重试只会延长故障时间。
-    /// 所以「不重试」和重试本身一样是需求的一部分。
+    /// 重试只看「本轮是否全坏 + 还有没有次数」，不再按错误类型区分。
+    ///
+    /// 决策变更（子项目1）：旧实现把地址错当「永久错」直接不重试。但 Snet 的
+    /// OperateResult 只给 Status，驱动不再提供可靠的重试分类；网关再按质量码去猜
+    /// 「这个错要不要试」，猜错的代价是把「其实抖动一下就好」的连接问题永久化。
+    /// 现在一律按 Retries 重试，试完仍失败才进入降级/熔断——上限由配置兜底。
     /// </summary>
-    private static Task PermanentFailureIsNotRetried(TestContext t)
+    private static Task AddressFailureIsRetried(TestContext t)
     {
         return RunAsync(async () =>
         {
@@ -1622,12 +1648,9 @@ internal static class EngineTests
 
             await StartAndSettleAsync(actor, t);
 
-            t.Equal(1, driver.Reads, "a deterministic address error is not retried");
-            t.Equal(Quality.AddressError, cache.Get("dev-1", "a")!.Quality, "the point carries the address error");
-            t.Equal(RuntimeState.Collecting, actor.State,
-                "an address error is a point-table problem: it does not degrade or trip the device");
-            t.Equal("scripted/read Address: register 99999 out of range", actor.Stats.LastError,
-                "the error text is kept for the operator");
+            t.Equal(2, driver.Reads, "an address error is retried like any other failure (Retries decides, not the kind)");
+            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the successful retry wins");
+            t.Equal(RuntimeState.Collecting, actor.State, "the recovered retry leaves the device collecting");
 
             await actor.StopAsync();
         });

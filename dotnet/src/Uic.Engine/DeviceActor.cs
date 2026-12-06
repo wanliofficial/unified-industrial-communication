@@ -109,7 +109,7 @@ public sealed class DeviceActor : IAsyncDisposable
 {
     private readonly Device _device;
     private readonly Channel _channel;
-    private readonly IDriver _driver;
+    private readonly Func<IDeviceSession> _sessionFactory;
     private readonly PointCache _cache;
     private readonly ChannelGate _gate;
     private readonly ILogger _log;
@@ -124,9 +124,9 @@ public sealed class DeviceActor : IAsyncDisposable
 
     private readonly object _stateLock = new();
     private readonly Queue<double> _durations = new();
-    private readonly SemaphoreSlim _connLock = new(1, 1);
+    private readonly SemaphoreSlim _sessionLock = new(1, 1);
 
-    private IConn? _conn;
+    private IDeviceSession? _session;
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private DateTimeOffset _since = DateTimeOffset.UtcNow;
@@ -142,7 +142,7 @@ public sealed class DeviceActor : IAsyncDisposable
     public DeviceActor(
         Device device,
         Channel channel,
-        IDriver driver,
+        Func<IDeviceSession> sessionFactory,
         PointCache cache,
         ChannelGate gate,
         ILogger log,
@@ -151,7 +151,7 @@ public sealed class DeviceActor : IAsyncDisposable
     {
         _device = device;
         _channel = channel;
-        _driver = driver;
+        _sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
         _cache = cache;
         _gate = gate;
         _log = log;
@@ -179,6 +179,35 @@ public sealed class DeviceActor : IAsyncDisposable
         _buckets = buckets;
         _baseInterval = _buckets.Count == 0 ? device.Interval : _buckets[0].Interval;
         _slowestInterval = _buckets.Count == 0 ? device.Interval : _buckets[^1].Interval;
+    }
+
+    /// <summary>
+    /// 1a 过渡用：接受旧 <see cref="IDriver"/>，把它包成 <see cref="IDeviceSession"/> 源。
+    ///
+    /// 每次「建立连接」调一次 <c>Open</c> 拿到新的 <see cref="IConn"/>，再套一层
+    /// <see cref="DriverSession"/>——与旧实现「断开即丢弃连接、重连即重开」的生命周期完全一致。
+    /// 等 1b 把所有驱动迁到 <c>IDaq</c>、1c 删掉旧契约，这个重载随之消失。
+    /// </summary>
+    public DeviceActor(
+        Device device,
+        Channel channel,
+        IDriver driver,
+        PointCache cache,
+        ChannelGate gate,
+        ILogger log,
+        SchedulerOptions options,
+        TimeSpan? startPhase = null)
+        : this(
+            device,
+            channel,
+            () => new DriverSession(driver.Open(
+                new OpenContext(channel, device, log, NullMetrics.Instance, options.DataDir, options.Time))),
+            cache,
+            gate,
+            log,
+            options,
+            startPhase)
+    {
     }
 
     public string DeviceId => _device.Id;
@@ -267,7 +296,7 @@ public sealed class DeviceActor : IAsyncDisposable
             // 无限等下去会让热更新和关机一起挂住：配置应用的上限是 2 秒，
             // 而这里等的是一条不知道什么时候才会回来的读。
             //
-            // 放弃等待是安全的：代次在 CloseConnAsync 里已经递增，飞行中的读结果
+            // 放弃等待是安全的：代次在 CloseSessionAsync 里已经递增，飞行中的读结果
             // 会被丢弃；循环回来后会看到 ct 已取消而退出。极端情况下泄漏一个
             // 卡死的状态机，比让整个进程关不掉要好。
             try
@@ -284,7 +313,7 @@ public sealed class DeviceActor : IAsyncDisposable
         }
 
         cts?.Dispose();
-        await CloseConnAsync().ConfigureAwait(false);
+        await CloseSessionAsync().ConfigureAwait(false);
         SetState(RuntimeState.Disabled);
     }
 
@@ -396,27 +425,29 @@ public sealed class DeviceActor : IAsyncDisposable
     {
         var started = Stopwatch.GetTimestamp();
 
-        // 重试只针对「临时性」失败：超时、连接断开。地址越界、协议错、权限不足
-        // 重试一百次也是同样的结果，只会把故障拖得更久。
+        // 重试判据只看「本轮是否全坏 + 是否还有重试次数」，不再区分临时/永久错误。
+        // 为什么放弃区分：Snet 的 OperateResult 只给 Status，驱动不再提供「这个错能不能重试」
+        // 的分类；在网关这层猜「地址错就别试了」会把驱动语义猜错——重试有限（Retries），
+        // 试完照样进入降级/熔断，代价可控，而少一个分类就少一处会撒谎的开关。
         var attempts = Math.Clamp(_device.Retries, 0, 10) + 1;
 
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var conn = await EnsureConnAsync(ct).ConfigureAwait(false);
+                var session = await EnsureSessionAsync(ct).ConfigureAwait(false);
 
                 using var lease = await _gate.EnterReadAsync(ct).ConfigureAwait(false);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(_device.Timeout ?? _channel.Timeout);
 
-                var raw = await conn.ReadAsync(spans, timeout.Token).ConfigureAwait(false);
+                var raw = await session.ReadAsync(spans, timeout.Token).ConfigureAwait(false);
 
                 // 全部点位都坏 = 这一轮失败；只按「请求是否成功」统计会掩盖协议层问题。
                 // 先判断再发布：需要重试时就把这批坏值丢掉，否则界面会闪一下 Bad 再变回 Good。
                 var allBad = raw.Count > 0 && raw.All(r => r.Quality != Quality.Good);
 
-                if (allBad && IsTemporary(raw[0].Quality) && attempt < attempts)
+                if (allBad && attempt < attempts)
                 {
                     await RetryAsync(attempt, attempts, raw[0].Error, ct).ConfigureAwait(false);
                     continue;
@@ -488,9 +519,8 @@ public sealed class DeviceActor : IAsyncDisposable
             {
                 var driverError = ex as DriverException;
                 var quality = driverError is null ? Quality.Bad : QualityMap.From(driverError.Kind);
-                var temporary = driverError?.Temporary == true;
 
-                if (temporary && attempt < attempts)
+                if (attempt < attempts)
                 {
                     await RetryAsync(attempt, attempts, ex.Message, ct).ConfigureAwait(false);
                     continue;
@@ -515,12 +545,9 @@ public sealed class DeviceActor : IAsyncDisposable
         _log.LogDebug("device {Device} retrying ({Attempt}/{Total}) after: {Error}",
             _device.Id, attempt, attempts - 1, error);
 
-        await CloseConnAsync().ConfigureAwait(false);
+        await CloseSessionAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
     }
-
-    private static bool IsTemporary(Quality quality)
-        => quality is Quality.Timeout or Quality.CommError;
 
     /// <summary>
     /// 当前单调时刻，归一化到 <see cref="TimeSpan.Ticks"/>。
@@ -542,10 +569,10 @@ public sealed class DeviceActor : IAsyncDisposable
     /// </summary>
     private void Fail(string message, Quality quality, IReadOnlyList<ReadSpan> spans)
     {
-        // 地址错是点表配置问题，不是链路问题：把它算进熔断计数会让「一个点位写错」
-        // 拖垮整台设备，现场看到的是设备离线而不是「这条地址不存在」。
-        var countsTowardBreaker = quality != Quality.AddressError;
-        if (countsTowardBreaker) _consecutiveFailures++;
+        // 所有失败一律计入熔断：不再区分地址错/协议错。判据只有「这一轮是否全坏」——
+        // 再按质量码豁免某一类，就等于在网关层二次猜测驱动语义，而 Snet 的 OperateResult
+        // 只给 Status，根本没有可靠的分类依据。
+        _consecutiveFailures++;
 
         _lastError = message;
 
@@ -575,20 +602,12 @@ public sealed class DeviceActor : IAsyncDisposable
             _cache.PublishConfigured(sample, point);
         }
 
-        if (!countsTowardBreaker)
-        {
-            // 链路本身是通的，状态回到采集：错误只体现在点位质量上。
-            // 这里不能直接 return，否则首轮就遇到地址错的设备会永远停在 connecting。
-            SetState(RuntimeState.Collecting);
-            return;
-        }
-
         if (_consecutiveFailures >= _device.FailureThreshold)
         {
             SetState(RuntimeState.Faulted);
             _log.LogWarning("device {Device} faulted after {Failures} failures: {Error}",
                 _device.Id, _consecutiveFailures, message);
-            _ = CloseConnAsync();
+            _ = CloseSessionAsync();
         }
         else
         {
@@ -598,63 +617,62 @@ public sealed class DeviceActor : IAsyncDisposable
         }
     }
 
-    private async Task<IConn> EnsureConnAsync(CancellationToken ct)
+    private async Task<IDeviceSession> EnsureSessionAsync(CancellationToken ct)
     {
-        await _connLock.WaitAsync(ct).ConfigureAwait(false);
+        await _sessionLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_conn is not null) return _conn;
+            if (_session is not null) return _session;
 
             SetState(RuntimeState.Connecting);
             var generation = Interlocked.Increment(ref _generation);
 
-            var ctx = new OpenContext(_channel, _device, _log, NullMetrics.Instance, _options.DataDir, _options.Time);
-            var conn = _driver.Open(ctx);
+            var session = _sessionFactory();
 
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(_channel.ConnectTimeout);
-                await conn.ProbeAsync(timeout.Token).ConfigureAwait(false);
+                await session.ProbeAsync(timeout.Token).ConfigureAwait(false);
             }
             catch
             {
-                await conn.DisposeAsync().ConfigureAwait(false);
+                await session.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
 
             // 连接建立期间若又被要求重启，本次连接直接作废。
             if (generation != Volatile.Read(ref _generation))
             {
-                await conn.DisposeAsync().ConfigureAwait(false);
+                await session.DisposeAsync().ConfigureAwait(false);
                 throw DriverException.Connection(_channel.Protocol, "connect", "connection superseded by restart");
             }
 
-            _conn = conn;
-            return conn;
+            _session = session;
+            return session;
         }
         finally
         {
-            _connLock.Release();
+            _sessionLock.Release();
         }
     }
 
-    private async Task CloseConnAsync()
+    private async Task CloseSessionAsync()
     {
-        await _connLock.WaitAsync().ConfigureAwait(false);
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var conn = _conn;
-            _conn = null;
-            if (conn is null) return;
+            var session = _session;
+            _session = null;
+            if (session is null) return;
 
             // 递增代次：正在飞行中的读取结果全部作废。
             Interlocked.Increment(ref _generation);
-            try { await conn.DisposeAsync().ConfigureAwait(false); } catch { /* 关闭期异常忽略 */ }
+            try { await session.DisposeAsync().ConfigureAwait(false); } catch { /* 关闭期异常忽略 */ }
         }
         finally
         {
-            _connLock.Release();
+            _sessionLock.Release();
         }
     }
 
@@ -717,13 +735,13 @@ public sealed class DeviceActor : IAsyncDisposable
         if (accepted.Count == 0)
             return results.Select(r => r!).ToArray();
 
-        var conn = await EnsureConnAsync(ct).ConfigureAwait(false);
+        var session = await EnsureSessionAsync(ct).ConfigureAwait(false);
 
         using var lease = await _gate.EnterWriteAsync(ct).ConfigureAwait(false);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(_device.Timeout ?? _channel.Timeout);
 
-        var written = await conn.WriteAsync(accepted, timeout.Token).ConfigureAwait(false);
+        var written = await session.WriteAsync(accepted, timeout.Token).ConfigureAwait(false);
 
         // confirm=true 才回读：写命令本身已经成功，回读是额外的读预算；
         // 对「闪一下就复位」的命令寄存器强行回读只会制造假故障，
@@ -731,7 +749,7 @@ public sealed class DeviceActor : IAsyncDisposable
         var confirmed = accepted.Where(c => c.Confirm).ToArray();
 
         if (confirmed.Length > 0)
-            written = await VerifyWriteAsync(conn, confirmed, written, ct, timeout.Token).ConfigureAwait(false);
+            written = await VerifyWriteAsync(session, confirmed, written, ct, timeout.Token).ConfigureAwait(false);
 
         // 按请求顺序把驱动结果填回被拒项留下的空位：调用方按下标对齐，不能因为
         // 「中间有一条形状错误」就把后面的结果整体前移。
@@ -772,7 +790,7 @@ public sealed class DeviceActor : IAsyncDisposable
     /// 否则读到的是采集循环覆盖后的值，校验就失去了意义。
     /// </summary>
     private async Task<IReadOnlyList<WriteResult>> VerifyWriteAsync(
-        IConn conn,
+        IDeviceSession session,
         IReadOnlyList<WriteCommand> confirmed,
         IReadOnlyList<WriteResult> results,
         CancellationToken ct,
@@ -792,7 +810,7 @@ public sealed class DeviceActor : IAsyncDisposable
 
         try
         {
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(refs), token).ConfigureAwait(false);
+            var samples = await session.ReadAsync(ReadPlanner.Plan(refs), token).ConfigureAwait(false);
             var byId = samples
                 .Where(s => s.Value is not null)
                 .GroupBy(s => s.PointId, StringComparer.Ordinal)
@@ -867,8 +885,8 @@ public sealed class DeviceActor : IAsyncDisposable
     {
         try
         {
-            var conn = await EnsureConnAsync(ct).ConfigureAwait(false);
-            await conn.ProbeAsync(ct).ConfigureAwait(false);
+            var session = await EnsureSessionAsync(ct).ConfigureAwait(false);
+            await session.ProbeAsync(ct).ConfigureAwait(false);
             return true;
         }
         catch
@@ -930,7 +948,7 @@ public sealed class DeviceActor : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync().ConfigureAwait(false);
-        _connLock.Dispose();
+        _sessionLock.Dispose();
     }
 
     /// <summary>
