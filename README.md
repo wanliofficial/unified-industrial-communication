@@ -47,7 +47,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/siemens.svg" alt="西门子" width="26"> | 西门子 Siemens | ✅ | S7comm（S7-200/300/400/1200/1500） |
 | <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="26"> | 三菱 Mitsubishi | ✅ | MC 协议（1E/3E/4E 帧，含 FX 系列） |
 | <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="26"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧） |
-| <img src="docs/assets/logos/rockwell.svg" alt="罗克韦尔" width="26"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
+| <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="26"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
 | <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="26"> | 倍福 Beckhoff | ✅ | ADS / AMS |
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="26"> | 松下 Panasonic | ✅ | Mewtocol |
 | — | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |
