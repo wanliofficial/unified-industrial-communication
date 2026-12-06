@@ -13,6 +13,7 @@ namespace Uic.Engine;
 public sealed class Scheduler : IAsyncDisposable
 {
     private readonly DriverRegistry _drivers;
+    private readonly DaqRegistry? _daqs;
     private readonly PointCache _cache;
     private readonly ILoggerFactory _logs;
     private readonly ILogger _log;
@@ -28,9 +29,11 @@ public sealed class Scheduler : IAsyncDisposable
         DriverRegistry drivers,
         PointCache cache,
         ILoggerFactory logs,
-        SchedulerOptions? options = null)
+        SchedulerOptions? options = null,
+        DaqRegistry? daqs = null)
     {
         _drivers = drivers;
+        _daqs = daqs;
         _cache = cache;
         _logs = logs;
         _log = logs.CreateLogger("uic.scheduler");
@@ -219,6 +222,15 @@ public sealed class Scheduler : IAsyncDisposable
     /// </summary>
     public static IReadOnlyList<ValidationProblem> CheckReferences(
         ConfigDocument config, DriverRegistry drivers)
+        => CheckReferences(config, drivers, null);
+
+    /// <summary>
+    /// 带 <see cref="DaqRegistry"/> 的重载：1a 起 virtual 走新工厂表，其余协议仍在旧表。
+    /// 两个注册表任一能解析该协议即视为已注册，避免「新表有、旧表没有」被误报。
+    /// 1b 逐协议搬迁期间两者会长期并存，直到 1c 旧表删空。
+    /// </summary>
+    public static IReadOnlyList<ValidationProblem> CheckReferences(
+        ConfigDocument config, DriverRegistry drivers, DaqRegistry? daqs)
     {
         var problems = new List<ValidationProblem>();
         var channels = config.Channels.ToDictionary(c => c.Id, StringComparer.Ordinal);
@@ -234,6 +246,7 @@ public sealed class Scheduler : IAsyncDisposable
             }
 
             if (drivers.TryGet(channel.Protocol, out _)) continue;
+            if (daqs is not null && daqs.TryGet(channel.Protocol, out _)) continue;
 
             // 同一条通道上的多台设备只报一次：问题在通道上，不在设备上。
             if (reportedChannels.Add(channel.Id))
@@ -249,7 +262,7 @@ public sealed class Scheduler : IAsyncDisposable
     /// <summary>一次报出全部问题而不是抛第一个：现场常是一整段配置拷过来，逐个试错太慢。</summary>
     private void Preflight(ConfigDocument next)
     {
-        var problems = CheckReferences(next, _drivers);
+        var problems = CheckReferences(next, _drivers, _daqs);
 
         if (problems.Count > 0)
         {
@@ -277,12 +290,34 @@ public sealed class Scheduler : IAsyncDisposable
                       ?? throw new InvalidOperationException(
                           $"device '{device.Id}' references unknown channel '{device.ChannelId}'");
 
+        var gate = _gates.GetOrAdd(channel.Id, _ => new ChannelGate(channel.MaxConcurrency));
+        var log = _logs.CreateLogger($"uic.device.{device.Id}");
+
+        // 新路径优先：通道协议若已迁到 DaqRegistry，就走 Snet 的 IDaq（经 DaqSession 适配）。
+        // 1a 只有 virtual 在新表；其余协议仍在旧表，1b 逐个搬过来，1c 旧表删空。
+        if (_daqs is not null && _daqs.TryGet(channel.Protocol, out var factory))
+        {
+            var protocol = channel.Protocol;
+
+            // 相位在 actor 启动时生效：新加/重启的设备也不会和老设备挤在同一个 tick。
+            var daqPhase = ScheduleMath.PhaseOffset(index, total, FastestInterval(device));
+
+            // 每次建连新建一个 DaqSession：它包住池化的 IDaq（InstanceAsync 按配置复用），
+            // Probe=OnAsync+GetStatus，Dispose 只 Off 不销毁单例，重连靠再次 On。
+            return new DeviceActor(
+                device,
+                channel,
+                () => new DaqSession(factory.Create(device, channel), protocol),
+                _cache,
+                gate,
+                log,
+                _options,
+                daqPhase);
+        }
+
         if (!_drivers.TryGet(channel.Protocol, out var driver))
             throw new InvalidOperationException(
                 $"protocol '{channel.Protocol}' is not registered for device '{device.Id}'");
-
-        var gate = _gates.GetOrAdd(channel.Id, _ => new ChannelGate(channel.MaxConcurrency));
-        var log = _logs.CreateLogger($"uic.device.{device.Id}");
 
         // 相位在 actor 启动时生效：新加/重启的设备也不会和老设备挤在同一个 tick。
         // 按设备内最快的周期铺开：若有 100ms 的点位，按 10s 的设备周期铺相会让它

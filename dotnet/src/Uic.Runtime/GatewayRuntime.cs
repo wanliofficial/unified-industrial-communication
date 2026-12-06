@@ -27,6 +27,12 @@ public sealed record RuntimeOptions
     public SchedulerOptions? SchedulerOptions { get; init; }
 
     /// <summary>
+    /// 协议工厂表（Snet <c>IDaq</c>）。1a 起 virtual 走这里，其余协议仍在
+    /// <see cref="DriverRegistry"/>；1b 逐个搬迁、1c 旧表删空。为空时退回旧路径。
+    /// </summary>
+    public DaqRegistry? Daqs { get; init; }
+
+    /// <summary>
     /// 上报队列的时间来源。只影响「时长类」判定（TTL、最近一小时丢弃窗口），
     /// 用例注入可拨时钟来验证校时跳变不会让整段积压同时过期。
     /// </summary>
@@ -103,6 +109,7 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
         JsonLineFileLogProvider? fileLog,
         ConfigStore store,
         DriverRegistry drivers,
+        DaqRegistry? daqs,
         ConfigDocument config,
         SchedulerOptions? schedulerOptions,
         TimeProvider? clock)
@@ -123,7 +130,7 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
         _metrics = new MetricsRegistry();
 
         _engine = new Scheduler(drivers, new PointCache(), logs,
-            (schedulerOptions ?? new SchedulerOptions()) with { DataDir = dataDir });
+            (schedulerOptions ?? new SchedulerOptions()) with { DataDir = dataDir }, daqs);
         _engine.Start(config);
 
         // 审计随数据目录走，默认开启：它是「谁改了什么」的唯一落盘记录。
@@ -219,6 +226,7 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
             options.FileLog,
             store,
             drivers,
+            options.Daqs,
             config,
             options.SchedulerOptions,
             options.Clock)

@@ -322,7 +322,7 @@ internal static class Program
 
             // 驱动引用同样要查：check 放过、启动却以「配置非法」退出，是最难查的一种不一致。
             // 用与调度器同一份判定（不含任何副作用），注册表则与真实启动同一组驱动。
-            var referenceProblems = Scheduler.CheckReferences(doc, CreateDrivers());
+            var referenceProblems = Scheduler.CheckReferences(doc, CreateDrivers(), CreateDaqs());
             if (referenceProblems.Count > 0)
             {
                 Console.Error.WriteLine($"invalid: {path}");
@@ -389,6 +389,17 @@ internal static class Program
         drivers.Register(new MqttClientDriver());
         drivers.Register(new VirtualDriver());
         return drivers;
+    }
+
+    /// <summary>
+    /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 只注册 virtual；
+    /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1b 逐个搬过来。
+    /// </summary>
+    private static DaqRegistry CreateDaqs()
+    {
+        var daqs = new DaqRegistry();
+        daqs.Register(new VirtualFactory());
+        return daqs;
     }
 
     private static async Task<int> RunAsync(CliOptions cli, bool simulate)
@@ -507,6 +518,7 @@ internal static class Program
                     Level = level,
                     Fallback = Fallback,
                     FileLog = fileLog,
+                    Daqs = CreateDaqs(),
                 },
                 drivers,
                 loggerFactory,
