@@ -53,7 +53,7 @@ curl -s localhost:8081/api/v1/points
 | — | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |
 | <img src="docs/assets/logos/delta.svg" alt="台达" width="26"> | 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
 | <img src="docs/assets/logos/inovance.svg" alt="汇川" width="26"> | 汇川 Inovance | ✅ | 私有协议：Computer Link（= 三菱 FX-Links，串口；字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）+ EasyNet（私有以太网，⚠️ **逆向、未经真机验证**，回环仅证 codec 自洽） |
-| — | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
+| <img src="docs/assets/logos/invt.png" alt="英威腾" width="26"> | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
 | <img src="docs/assets/logos/fuji.svg" alt="富士" width="26"> | 富士 Fuji | ❌ | 无专用驱动 |
 | — | 永宏 FATEK | ✅ | FACON 私有协议（FBs 系列，串口/串口服务器；位区 X/Y/M/S/T/C 按点、字区 D/R/RT/RC/F 按字；连取 44/45/46/47，LRC 含 STX，帧与金帧经厂商手册逐字节核实） |
 | — | 施耐德 Schneider | ❌ | 无专用驱动 |
