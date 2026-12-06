@@ -32,6 +32,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Uic.Domain\Uic.Domain.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver\Uic.Driver.csproj" />
+    <!-- DaqSession 适配器测试用 DaqAbstract<O,D> 造 IDaq 桩。 -->
+    <ProjectReference Include="..\..\src\Uic.Snet.Core\Uic.Snet.Core.csproj" />
     <ProjectReference Include="..\..\src\Uic.Transport\Uic.Transport.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Modbus\Uic.Codec.Modbus.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Mqtt\Uic.Codec.Mqtt.csproj" />
