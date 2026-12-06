@@ -6,5 +6,8 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
     <ProjectReference Include="..\Uic.Domain\Uic.Domain.csproj" />
     <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
+    <!-- 新形态 VirtualDaq : DaqAbstract<O,D> 需要 Snet 的模型与抽象基类。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+    <ProjectReference Include="..\Uic.Snet.Core\Uic.Snet.Core.csproj" />
   </ItemGroup>
 </Project>

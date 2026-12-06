@@ -27,6 +27,7 @@ CodecTests.Register(tests);
 PipelineTests.Register(tests);
 EngineTests.Register(tests);
 VirtualDriverTests.Register(tests);
+VirtualDaqTests.Register(tests);
 ScheduleTests.Register(tests);
 SdkTests.Register(tests);
 DaqRegistryTests.Register(tests);
