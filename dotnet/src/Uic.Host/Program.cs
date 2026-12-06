@@ -400,6 +400,7 @@ internal static class Program
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
+        daqs.Register(new S7Factory());
         return daqs;
     }
 

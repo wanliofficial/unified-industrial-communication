@@ -61,8 +61,12 @@ internal static class S7LoopbackTests
             Points = new List<Point>(),
         });
 
-    private static IConn Open(Channel channel, Device device) => new S7MasterDriver().Open(
-        new OpenContext(channel, device, NullLogger.Instance, new MetricsRegistry()));
+    private static DaqSession Open(Channel channel, Device device)
+    {
+        // 走真实的 S7Factory → S7Daq（单例池）→ DaqSession：
+        // 与调度器在 1b 的路径一致，避免「测试绿、生产走的是另一条缝」。
+        return new DaqSession(new S7Factory().Create(device, channel), channel.Protocol);
+    }
 
     private static async Task<S7TcpSlaveServer> StartSlaveAsync(S7SlaveModel model)
     {
@@ -431,7 +435,9 @@ internal static class S7LoopbackTests
                 clock.Stop();
 
                 t.Equal(1, samples.Count, "one sample");
-                t.Equal(Quality.Timeout, samples[0].Quality, "a silent PLC is a timeout");
+                // 会话建不起来（握手超时）是链路级失败：DaqSession 把 Status=false
+                // 统一折成 Bad，而不是保留 9 态的 Timeout。
+                t.Equal(Quality.Bad, samples[0].Quality, "a silent PLC yields no value");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returned in {clock.ElapsedMilliseconds}ms instead of hanging");
             }
