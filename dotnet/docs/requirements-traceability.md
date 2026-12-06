@@ -1290,8 +1290,8 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 `pipeline/error_kind_maps_to_quality`（`QualityMap.From` 全 8 档映射逐档点名 + 反向守卫）、
 `bacnet/write_array_point_is_rejected`（数组点位写逐点失败映射 Disabled）、
 `bacnet/device_instance_out_of_range_is_rejected`（deviceInstance 22 位实例号越界）、
-`mqtt/options_reject_out_of_range_labels`（南向<MASKED_PERSON_001>数值范围与非布尔拒绝）、
-`s7/label_out_of_range_is_rejected`（S7 <MASKED_PERSON_001> rack/slot/pduSize 越界）、
+`mqtt/options_reject_out_of_range_labels`（南向标签数值范围与非布尔拒绝）、
+`s7/label_out_of_range_is_rejected`（S7 标签 rack/slot/pduSize 越界）、
 `s7/metadata_declares_capabilities`、`opcua/metadata_declares_capabilities`
 （S7 与 OPC UA 客户端两个驱动此前无用例断言的 `DriverMeta` 能力声明钉住）。
 本轮改动纯增量（新增两条契约用例），不改动既有用例判定，故直接复跑受影响用例确认：两条各 1 条全绿、

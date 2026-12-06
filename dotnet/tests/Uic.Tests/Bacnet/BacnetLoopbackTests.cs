@@ -492,7 +492,7 @@ internal static class BacnetLoopbackTests
     /// 设备，现象是「Who-Is 发了但永远等不到我要的那台 I-Am」，比当场报错难查得多。
     ///
     /// 为什么此前没有对应用例：模型校验器不认驱动私有标签（见 configuration.md「驱动引用」一节），
-    /// 范围检查只在驱动 Open 时由 ParseInt 做，<MASKED_PERSON_002>。deviceInstance=-1 是「没配、不核对实例号」
+    /// 范围检查只在驱动 Open 时由 ParseInt 做，此前没有对应用例。deviceInstance=-1 是「没配、不核对实例号」
     /// 的哨兵值，必须被接受。纯构造、不启 UDP 服务器，便宜。
     /// </summary>
     private static Task DeviceInstanceOutOfRangeIsRejected(TestContext t)
