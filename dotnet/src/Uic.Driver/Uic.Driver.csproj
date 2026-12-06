@@ -5,5 +5,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
     <ProjectReference Include="..\Uic.Domain\Uic.Domain.csproj" />
+    <!-- 引擎/驱动桥接（DaqRegistry/DaqSession）要引用 Snet 的 IDaq 抽象。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
   </ItemGroup>
 </Project>

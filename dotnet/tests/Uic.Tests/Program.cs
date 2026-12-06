@@ -29,6 +29,7 @@ EngineTests.Register(tests);
 VirtualDriverTests.Register(tests);
 ScheduleTests.Register(tests);
 SdkTests.Register(tests);
+DaqRegistryTests.Register(tests);
 HostTests.Register(tests);
 PlannerTests.Register(tests);
 OutboxTests.Register(tests);
