@@ -61,6 +61,7 @@ import (
 	knxdrv "uic/internal/driver/knx"
 	mbusdrv "uic/internal/driver/mbus"
 	mcdrv "uic/internal/driver/mc"
+	megmeetdrv "uic/internal/driver/megmeet"
 	mewtocoldrv "uic/internal/driver/mewtocol"
 	"uic/internal/driver/modbus"
 	mqttdriver "uic/internal/driver/mqtt"
@@ -326,6 +327,7 @@ func RegisterBuiltins() error {
 			xinjedrv.New(),
 			facondrv.New(),
 			keyencedrv.New(),
+			megmeetdrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

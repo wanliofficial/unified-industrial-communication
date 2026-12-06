@@ -8,7 +8,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 南向采集 | Modbus TCP/RTU/ASCII、S7、MC、FINS/Host Link、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、CJ/T 188、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
+| 南向采集 | Modbus TCP/RTU/ASCII、S7、MC、FINS/Host Link、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Megmeet（麦格米特，配置式 Modbus profile）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、CJ/T 188、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
 | 从站与仿真 | 上述协议大多内置仿真从站/服务端，配套自检 CLI，可脱离硬件验证链路 |
 | 北向出口 | REST + SSE、MQTT（Sparkplug B）、OPC UA Server；统一写穿透与质量码 |
 | 治理能力 | 断网续传（Outbox/WAL）、配置版本与回滚、审计哈希链、RBAC/Token 鉴权、报警引擎、历史采样、看门狗与熔断、集群 leader 角色闸 |
@@ -64,7 +64,7 @@ curl -s localhost:8081/api/v1/points
 | — | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
 | — | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
 | — | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
-| — | 麦格米特 | ❌ | 无专用驱动 |
+| — | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅） |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="26"> | 丰田 Toyota | ❌ | 无专用驱动 |
 
 > 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
@@ -72,6 +72,8 @@ curl -s localhost:8081/api/v1/points
 > 台达走其原生 Modbus，但仍由专用驱动 profile 接入（软元件区映射、X/Y 八进制、出厂 7E1 默认），并非仅靠通用 Modbus 兜底。
 >
 > 维控走其原生 Modbus（软元件散布到高位段，驱动按基准偏移翻译）；信捷 Modbus 映射路径按系列（XC / XD-XL）选表。
+>
+> 麦格米特走其原生 Modbus，但本仓库没有经确认的软元件地址表，因此只提供**配置式 profile**：厂商区名 → Modbus 四区 + base 由设备 `labels.areas` 显式给出，缺省仅保留四个标准 Modbus 区（holding/input/coil/discrete）的恒等映射。未配置的厂商区名会在 `Open` 期明确报错，不猜测、不标 ✅。
 >
 > **⚠️ 逆向档（不可当「已验证」）**：汇川 EasyNet 与信捷 InternalNet 的帧格式缺一手手册逐字节核实，是按二手来源逆向实现；二者**未经真机验证**，回环仅证 codec 契约自洽。信捷 InternalNet 的 DataCode 27 项表未公开，驱动要求经 `labels.dataCodes` 或十六进制 area 显式给出，绝不猜测。维控私有 WECON 协议（D8126=01h）缺一手来源，仅出骨架、待厂商文档。
 >
@@ -229,6 +231,7 @@ uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
 | `internal/codec/s7` | S7 纯函数编解码（TPKT / COTP / S7 PDU / 块目录与块上传） |
 | `internal/codec/opcua` | OPC UA 纯函数编解码（UACP、安全报文、NodeId、Variant、九类服务） |
 | `internal/driver/modbus` | Modbus TCP + RTU + ASCII 主站 |
+| `internal/driver/megmeet` | 麦格米特 Modbus **配置式 profile**：⚠️ 无经确认的厂商地址表，区名 → Modbus 四区 + base 由设备 `labels.areas` 显式给出；缺省仅标准四区恒等，未配置的厂商区名在 `Open` 期报错，不猜测、不标 ✅ |
 | `internal/driver/weconprivate` | 维控 WECON 私有协议（D8126=01h）**骨架**：⚠️ 缺一手帧格式来源，未实现编解码，`Open` 明确返回 `ErrUnsupported`；不伪造金帧、不标 ✅ |
 | `internal/driver/s7` | S7（S7comm）主站；块服务走独立一次性 `Session`（目录 / 属性 / 上传） |
 | `internal/driver/opcua` | OPC UA 主站（None/None + 匿名，三层状态机）；可选订阅推送（独立第二条连接，重连先关旧连接） |

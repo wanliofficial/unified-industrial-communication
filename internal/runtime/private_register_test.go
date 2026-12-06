@@ -82,3 +82,21 @@ func TestRegisterBuiltinsKeyence(t *testing.T) {
 		t.Fatalf("capabilities = %+v", d.Meta().Capabilities)
 	}
 }
+
+// TestRegisterBuiltinsMegmeet 注册后能按 ID 取到 megmeet（麦格米特 Modbus
+// 配置式 profile）驱动。
+func TestRegisterBuiltinsMegmeet(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("megmeet")
+	if !ok {
+		t.Fatal("driver.Get(\"megmeet\") 未注册")
+	}
+	if d.Meta().ID != "megmeet" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+	if d.Meta().Capabilities.Read != driver.CapSupported || d.Meta().Capabilities.Write != driver.CapSupported {
+		t.Fatalf("capabilities = %+v", d.Meta().Capabilities)
+	}
+}

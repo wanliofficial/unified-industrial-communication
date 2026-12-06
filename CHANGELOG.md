@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **麦格米特（Megmeet）Modbus 配置式 profile（R4-4c，无厂商地址表，需现场配置）**：不新写 codec，复用
+  `internal/driver/modbus` 的 TCP/RTU/ASCII 三驱动，只做「厂商区名 → Modbus 四区 + 地址基准」的翻译。
+  **诚实边界**：仓库与公开资料里**没有一份经确认的麦格米特软元件地址表**（区 → Modbus 区、base、X/Y 进制），
+  因此本 profile **不内置任何厂商区默认映射、不标 ✅**。四个标准 Modbus 区（holding/input/coil/discrete）
+  恒定恒等映射（这是 Modbus 定义，不是猜测）；厂商区名 `d/r/m/s/x/y/t/c` 必须由设备 `labels.areas` 显式给出
+  （语法 `name=holding|input|coil|discrete:base[:octal]`，逗号/分号/换行分隔），未声明即在 `Open` 期明确报错。
+  `Open` 在拨号前校验「区已定义 / 位区只收 bool / 字区 bool 必须给位号 / base+offset ≤ 65535」，配置错误
+  在启动时暴露；运行期翻译再查一次。含 `internal/driver/megmeet`（`ParseAreaTable`/`Lookup`/`OctalLabel`）、
+  地址策略 `PolicyFor("megmeet")`（标准四区 + 厂商区名前缀白名单，厂商区名放行 bool 无位号、实际目标区由
+  驱动裁决）、`runtime.RegisterBuiltins` 注册、`examples/megmeet.json`，以及真实 TCP 回环（字区读、线圈/
+  离散输入读、字区/线圈写回读）。回环只证「profile 翻译 + 既有 modbus 栈」自洽，**不代表已在真机验证**。
+  零 CGO、零第三方依赖，ADR-0010 §8.3。
 - **基恩士 KEYENCE KV 上位链路驱动（R4-4b，核心 A 档手册金帧、扩展命令 codec 自洽）**：KV 系列 Host Link
   （上位リンク）ASCII 一问一答驱动。帧 = `命令 + 空格分隔字段 + CR`，应答尾 `CR LF`（**不回显命令**，靠
   顺序对帧）；握手 `CR`→`CC`、`CQ`→`CF`，未握手先发业务命令会回 `E1`。数据格式**定宽**：`.U`5 位无符号、

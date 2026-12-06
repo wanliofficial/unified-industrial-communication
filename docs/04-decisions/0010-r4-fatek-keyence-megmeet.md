@@ -1,6 +1,6 @@
 # ADR-0010｜R4 私有协议②：永宏 FATEK FACON / 基恩士 KV 上位链路 / 麦格米特 Modbus profile
 
-- **状态**：已接受（Accepted，2026-12-06）——子轮 4a（永宏 FACON）已落地并经厂商手册逐字节核实；4b（基恩士 KV 上位链路）已落地（核心命令 A 档手册金帧、扩展命令 codec 自洽）；4c（麦格米特 Modbus profile）排期中
+- **状态**：已接受（Accepted，2026-12-06）——子轮 4a（永宏 FACON）已落地并经厂商手册逐字节核实；4b（基恩士 KV 上位链路）已落地（核心命令 A 档手册金帧、扩展命令 codec 自洽）；4c（麦格米特 Modbus profile）已落地为**配置式 profile**（无厂商地址表，需现场配置 `labels.areas`，不标 ✅）
 - **决策日期**：2026-12-06
 - **决策者**：架构组
 - **影响范围**：`internal/codec/facon/`（新 codec）、`internal/driver/facon/`（新驱动）、`internal/sim/facon/`（新从站）、`cmd/uic/faconread.go`（新自检 CLI）、`cmd/uic/main.go`（命令表 / usage / `sim -protocol facon`）、`internal/pointtable/address.go`（facon 地址策略 + FINS 单字母别名按协议收窄）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表 / 目录表）、`CHANGELOG.md`
@@ -85,10 +85,11 @@
 - **错误码**：`E0`~`E6`（命令/地址/数据长度/执行故障等），`OK` 表成功。
 - **证据强度**：厂商上位链路手册 + 社区逐字符测试/服务类名。子轮 4b 落地时须按手册把**每条命令的正文布局、地址宽度、批量上限、数据打包**逐条核实后再写金帧；核实不到的按「未查到」标注，不硬编。
 
-### 3.3 麦格米特 Modbus profile（4c 待落地）
+### 3.3 麦格米特 Modbus profile（4c 已落地，配置式）
 
 - **形态**：**不写新 codec**，复用 `internal/driver/modbus`。只新增一个 profile：把麦格米特的软元件区（如 `D`/`M`/`X`/`Y` 等）映射到 Modbus 四区并给出地址基准，与 R1 Delta、R2 维控/信捷同一做法。
 - **前提**：需要现场的软元件地址表（区 → Modbus 区 + base，X/Y 是否八进制）。**没有地址表就不猜**：profile 以 `labels` 显式配置为主，缺省只覆盖能确证的区。
+- **落地结论**：仓库没有经确认的麦格米特地址表，因此 4c 交付的是**完全配置式 profile**——厂商区名一律由 `labels.areas` 给出目标区与 base；缺省只保留四个标准 Modbus 区的恒等映射（这是 Modbus 定义，不是猜测）。详见 §8.3。
 
 ---
 
@@ -208,6 +209,14 @@ internal/sim/<name>/ ────────► 从站：镜像 codec 的收帧
 - **注册与 CLI**：`runtime.RegisterBuiltins` 注册 `keyencedrv.New()`（`TestRegisterBuiltinsKeyence`）；`uic keyenceread`（serial/TCP、`-area/-offset/-bit/-qty/-type`、`-write`、`-probe`、`-handshake`、`-json/-raw`）+ `uic sim -protocol keyence`；`examples/keyence.json` 与 sim 预置值对应（DM0..1=0x12345678、DM2..3=25.5、R100/R102 on），经 `TestExamplesAreValid` 校验。
 - **诚实边界**：A 档命令事实来自厂商手册并逐字节核实；扩展命令与 64 位/多字拼装仅证「codec 自洽」。回环只证明「主站 codec 与内置从站自洽」，**不代表已在某台真机上验证**；单落点（不做 RS-485 多站站号寻址）是明确限制。
 
-### 8.3 子轮 4c：麦格米特 Modbus profile（排期中）
+### 8.3 子轮 4c：麦格米特 Modbus profile（2026-12-06，已完成，配置式）
 
-> 待实现后按子轮补记：软元件区 → Modbus 区映射、地址基准来源、X/Y 进制、labels 配置项与回环证据。
+- **证据分档（本子轮最关键的诚实边界）**：仓库与公开资料里**没有一份经确认的麦格米特软元件地址表**（区 → Modbus 四区、base、X/Y 进制）。因此本子轮不写死任何厂商区默认映射，也不标 ✅：
+  - **可确证（复用既有实现）**：Modbus 四区 `holding/input/coil/discrete` 的恒等映射；标准 Modbus TCP/RTU/ASCII 帧与功能码（FC1/2/3/4/5/6/15/16）——直接复用 `internal/driver/modbus` 的 tcp/rtu/ascii 三个驱动。
+  - **配置式（需现场地址表，不标 ✅）**：厂商区名 `d/r/m/s/x/y/t/c` 的目标区、base、octal 全部由设备 `labels.areas` 显式给出；未声明即不可用，Open 期明确报错。
+- **profile** `internal/driver/megmeet`：不新写 codec，只做「区名 → {Modbus 区, base, octal}」翻译后委托 modbus 三驱动。`areaSpec{Area model.MappingArea; Base int; Octal bool}`；`ParseAreaTable` 解析 `name=area:base[:octal]`（逗号/分号/换行分隔；重复、未知区名、目标区非法、base 越界、重定义标准区均报错）；四个标准区恒定恒等映射，无需配置。`OctalLabel` 只作显示提示，不改 offset。
+- **装配期校验**：`Open` 先解析 `labels.areas`，再逐点检查「区已定义 / 位区只收 bool / 字区 bool 必须给位号 / base+offset ≤ 65535」，全部在拨号前完成——配置错误在启动时暴露，而不是每个周期返回 address_error。运行期 `translateRef` 再查一次，避免 Conn 被直接调用时绕过。
+- **地址策略**：`pointtable.PolicyFor("megmeet")` 用 `WidthRegisters` + 区名前缀白名单（标准四区 + d/r/m/s/x/y/t/c）；厂商区名放行「bool 不带位号」（目标区是设备级配置，点表层静态判断不了），实际目标区由驱动裁决。`TestPolicyForMegmeet` 钉死标准区、厂商区、`sd` 外来区与位号规则。
+- **注册与示例**：`runtime.RegisterBuiltins` 注册 `megmeetdrv.New()`（`TestRegisterBuiltinsMegmeet`）；`examples/megmeet.json`（显式 `labels.areas` + 一个标准 holding 点，经 `TestExamplesAreValid` 校验）。无 `labels.areas` 时仍可用标准 Modbus 区直连。
+- **回环证据**：用 `internal/sim/modbus` 做真实 TCP 回环，覆盖字区读（1234）、线圈/离散输入读、字区写回读、线圈写回读；只证明「profile 翻译 + 既有 modbus 栈」自洽，**不代表已在任何一台麦格米特真机上验证**。
+- **诚实边界**：厂商区名与地址基准**没有任何一手来源**，本子轮不提供默认表、不标 ✅；用户须提供现场软元件地址表（区 → Modbus 区 + base，X/Y 是否八进制）后，通过 `labels.areas` 落地。

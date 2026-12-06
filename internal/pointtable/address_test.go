@@ -694,6 +694,70 @@ func TestPolicyForKeyence(t *testing.T) {
 	}
 }
 
+func TestPolicyForMegmeet(t *testing.T) {
+	p := PolicyFor("megmeet")
+	if p.Width != WidthRegisters {
+		t.Fatalf("width = %v, want WidthRegisters", p.Width)
+	}
+	if !p.AllowRegister || p.AllowSymbol || p.AllowObject || p.AllowFile || p.AllowComputed || p.AllowSelector {
+		t.Fatalf("policy accepts non-register kinds: %+v", p)
+	}
+	for _, area := range []string{"holding", "input", "coil", "discrete", "d", "r", "m", "s", "x", "y", "t", "c"} {
+		if !p.RegisterAreas[area] {
+			t.Fatalf("area %q is missing from the whitelist", area)
+		}
+	}
+	for _, area := range []string{"dm", "db", "rt", "ioa", "sd"} {
+		if p.RegisterAreas[area] {
+			t.Fatalf("foreign area %q leaked into the whitelist", area)
+		}
+	}
+	// 四个标准 Modbus 区可直接寻址：字区数值、位区布尔。
+	a, err := ParseAddress("holding:5", model.TypeUint16, "megmeet")
+	if err != nil {
+		t.Fatalf("ParseAddress(holding:5): %v", err)
+	}
+	if a.Area != "holding" || a.Offset != 5 || a.Length != 1 {
+		t.Fatalf("holding:5 = %+v", a)
+	}
+	if a, err = ParseAddress("coil:5", model.TypeBool, "megmeet"); err != nil {
+		t.Fatalf("ParseAddress(coil:5): %v", err)
+	} else if a.Area != "coil" || a.Offset != 5 || a.Bit != -1 {
+		t.Fatalf("coil:5 = %+v", a)
+	}
+	// 字区上的 bool 必须带位号：holding:5.3。
+	a, err = ParseAddress("holding:5.3", model.TypeBool, "megmeet")
+	if err != nil {
+		t.Fatalf("ParseAddress(holding:5.3): %v", err)
+	}
+	if a.Area != "holding" || a.Offset != 5 || a.Bit != 3 {
+		t.Fatalf("holding:5.3 = %+v", a)
+	}
+	if _, err := ParseAddress("holding:5", model.TypeBool, "megmeet"); err == nil {
+		t.Fatal("holding:5 as bool should require a bit")
+	}
+	// 厂商区名放行「bool 不带位号」：目标区（线圈/字区）由 labels.areas 决定，
+	// 点表层静态判断不了，交给驱动校验。
+	a, err = ParseAddress("m:100", model.TypeBool, "megmeet")
+	if err != nil {
+		t.Fatalf("ParseAddress(m:100): %v", err)
+	}
+	if a.Area != "m" || a.Offset != 100 || a.Bit != -1 {
+		t.Fatalf("m:100 = %+v", a)
+	}
+	a, err = ParseAddress("d:100", model.TypeUint32, "megmeet")
+	if err != nil {
+		t.Fatalf("ParseAddress(d:100 uint32): %v", err)
+	}
+	if a.Length != 2 {
+		t.Fatalf("d:100 uint32 length = %d, want 2", a.Length)
+	}
+	// 写错的区名在导入期被拒。
+	if _, err := ParseAddress("sd:0", model.TypeUint16, "megmeet"); err == nil {
+		t.Fatal("sd:0 should be rejected as an unknown area")
+	}
+}
+
 func TestParseAddressMewtocol(t *testing.T) {
 	cases := []struct {
 		name string

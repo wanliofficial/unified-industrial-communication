@@ -173,6 +173,26 @@ var (
 		"t": true, "tc": true, "ts": true, "c": true, "cc": true, "cs": true,
 		"cth": true, "ctc": true,
 	}
+	// megmeetAreas 是麦格米特配置式 profile 能识别的区名前缀：四个标准
+	// Modbus 区（恒等映射）加常见 PLC 单字母区名（d/r/m/s/x/y/t/c）。
+	//
+	// 厂商区名到 Modbus 四区的目标与 base 由设备级 labels.areas 决定，点表
+	// 层看不到这份配置，因此这里只是一个「允许出现的前缀」白名单：写错的
+	// 名字（例如 sd:0）在导入期就报，而不是等驱动 Open 时才发现点表里根本
+	// 解析不出这个区。目标区是否存在由驱动在 Open 时校验。
+	megmeetAreas = map[string]bool{
+		"holding": true, "input": true, "coil": true, "discrete": true,
+		"d": true, "r": true, "m": true, "s": true,
+		"x": true, "y": true, "t": true, "c": true,
+	}
+	// megmeetBitless 放行厂商区名上的「bool 不带位号」：d/m/... 可能映射到
+	// 线圈（按点寻址），也可能映射到字区（读整字取位），点表层无法静态
+	// 判断。真实目标区由驱动在 Open/翻译期按 labels.areas 校验。四个标准
+	// 区仍按 Modbus 语义：holding/input 需要位号，coil/discrete 本就不需要。
+	megmeetBitless = map[string]bool{
+		"d": true, "r": true, "m": true, "s": true,
+		"x": true, "y": true, "t": true, "c": true,
+	}
 	// finsAreas 是 FINS 内存区的区名集合：CIO/WR/HR/AR 四个继电器区，
 	// 数据存储器 DM，加上「当前 EM 区」（em）与 13 个 bank（em0..em12）。
 	//
@@ -297,6 +317,16 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 的原子写命令）。
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: keyenceAreas, AllowRegister: true,
+		}
+	case "megmeet":
+		// 麦格米特是「配置式 Modbus profile」：四个标准 Modbus 区恒等映射，
+		// 厂商区名（d/r/m/s/x/y/t/c）到 Modbus 四区与 base 的映射由设备级
+		// labels.areas 给出。点表层看不到设备配置，因此这里只校验前缀是否
+		// 在允许集合内；bool 是否带位号也留给驱动按实际目标区裁决（见
+		// megmeetBitless 的说明）。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: megmeetAreas,
+			BitlessAreas: megmeetBitless, AllowRegister: true,
 		}
 	case "fins", "hostlink":
 		// 寄存器型寻址，与 Mewtocol 同形：`区名:字地址[.位号][:长度]`。
