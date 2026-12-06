@@ -38,3 +38,5 @@ journal.ndjson
 
 # ---- 本地参考清单（不入库）----
 readme.txt
+
+output/
