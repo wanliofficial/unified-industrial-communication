@@ -289,23 +289,33 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | 载荷 | JSON 标量/对象/数组；北向 Sample JSON 的 `{"type","num"}` 值信封会先解包再按本地点表类型转换，网关可级联 |
 | QoS | 0 / 1；QoS2 不支持 |
 | 重连 | 协议层自动重连并重发 SUBSCRIBE（clean session）；起始间隔可配（≥500 ms），指数退避上限 30 s（`MqttClient.NextReconnectDelay` 纯函数，`mqtt/reconnect_backoff_doubles_then_caps` 钉住翻倍与 30 s 封顶） |
-| 质量 | 从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 → `stale`；非 JSON → `bad`；字段缺失或类型不符 → `address_error` |
-| 写入 | 不支持（`Capabilities.Write = unsupported`）；南向命令通道不在本版范围 |
+| 质量 | Snet 只有 6 态，按语义收敛：从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 / 非 JSON 载荷 → `Exception`（数据面问题，不参与熔断）；字段缺失或类型不符 → `DataTypeError`（点表与发布方契约的问题，映回引擎侧 `address_error`）。引擎侧映回 9 态临时模型（`DaqSession.ToQuality`），1c 删旧枚举后再收口 |
+| 写入 | 不支持（`WriteAsync` 逐点回 `Exception`，消息说明「南向是只读，请发命令主题」）；南向命令通道不在本版范围 |
 
 **边界必须说清**：
 
 1. **采集路径是「订阅 + 缓存」，不是推送驱动。** 驱动在内部维持订阅，`ReadAsync`
    返回最近一条报文的解析结果；调度器仍按周期轮询。这样不需要改 `DeviceActor`，
-   代价是缓存值会被反复采样（死区与 Outbox 的既有语义照常生效）。
-2. **首次读到值之前是 `stale`。** `ProbeAsync` 只验证「连上 Broker + 订阅未被 ACL
-   拒绝」，不等数据——发布方可能本来就没上线。没有数据时点位报 `stale` 而不是
-   `good` 的旧值。连续多轮 `stale` 会计入设备熔断（与其它坏质量一致），这是刻意的：
-   一台「连着但永远没数据」的设备应当进入降级而不是看起来正常。
-3. **不支持用户名/口令。** 本版本的凭据链路只覆盖北向，南向设备标签是明文落盘的；
+   代价是缓存值会被反复采样（死区与 Outbox 的既有语义照常生效）。1b 迁移没有把入站
+   报文转成 `OnDataEventAsync` 推送——订阅桥只接到了 OPC UA（`ISubscriptionSession`），
+   轮询仍是采集主路径。
+2. **首次读到值之前、以及过期之后，引擎侧都是 `Bad`（带原因文本）。** Snet 没有 `Stale`：
+   「没收到报文」「超过 `staleAfterSeconds`」「载荷不是 JSON」都是 `Exception`，映回引擎
+   侧的 `Bad`；只有「字段缺失/类型不符」保留 `address_error`。`ProbeAsync` 只验证
+   「连上 Broker + 订阅未被 ACL 拒绝」，不等数据——发布方可能本来就没上线。过期值不会被
+   抹掉：界面仍显示最后一次读数，质量带着「last message … older than Ns」说明。
+3. **数据面的坏值不触发熔断。** 熔断只看整批 `OperateResult.Status`（`OnAsync` 失败才算
+   链路故障）；`Exception`/`Bad` 是逐点质量，与 Modbus/S7/OPC UA 一致，一个配错的点位
+   不会把整台设备拖进降级。
+4. **不支持用户名/口令。** 本版本的凭据链路只覆盖北向，南向设备标签是明文落盘的；
    配了 `labels.username` / `labels.password` 会显式报 `unsupported`，而不是静默忽略。
    需要认证时用 TLS + Broker 侧网络 ACL（与 OPC UA 的匿名身份策略一致）。
-4. **不支持 QoS2、持久会话、客户端证书、WebSocket。** 需要这些语义的部署应当把
+5. **不支持 QoS2、持久会话、客户端证书、WebSocket。** 需要这些语义的部署应当把
    Broker 的能力边界写清楚，而不是期待驱动「顺手」兼容。
+6. **单例池复用实例时订阅主题会重绑。** `CoreUnify` 按配置复用 `MqttDaq`，配置重载
+   换掉点位表后工厂每次 `Create` 都重绑点位并重建订阅（旧客户端先关再建新主题），
+   否则复用出来的实例会订阅上一台设备的主题（`mqtt/driver_rebinds_subscriptions_when_point_table_changes`
+     钉住这条）。
 
 ## 4. 没实现的协议：分三类，不要混为一谈
 

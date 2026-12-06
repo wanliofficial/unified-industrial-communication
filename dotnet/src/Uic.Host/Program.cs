@@ -395,8 +395,9 @@ internal static class Program
     /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 注册 virtual，1b 起逐协议搬入；
     /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1c 旧表删空。
     ///
-    /// <paramref name="dataDir"/> 与 <paramref name="logs"/> 只给 OPC UA 用：客户端证书
-    /// 默认放在数据目录下，日志只能在池化实例取回后注入。其余工厂不需要，传 null 也安全。
+    /// <paramref name="dataDir"/> 只给 OPC UA 用：客户端证书默认放在数据目录下。
+    /// <paramref name="logs"/> 给各协议注入 <c>uic.device.&lt;id&gt;</c> 分类日志；未注入时驱动
+    /// 退回空实现。MQTT 的过期判定时钟由驱动自己用系统时钟，不依赖这里。
     /// </summary>
     private static DaqRegistry CreateDaqs(string? dataDir = null, ILoggerFactory? logs = null)
     {
@@ -406,6 +407,7 @@ internal static class Program
         daqs.Register(new S7Factory());
         daqs.Register(new BacnetFactory());
         daqs.Register(new OpcUaFactory(dataDir, logs));
+        daqs.Register(new MqttFactory(logs));
         return daqs;
     }
 

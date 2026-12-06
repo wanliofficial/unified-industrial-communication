@@ -5,16 +5,18 @@ using Uic.Codec.Mqtt;
 using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.Mqtt;
-using Uic.Obs;
 
 namespace Uic.Tests;
 
 /// <summary>
-/// MQTT 南向订阅驱动的验收：主题匹配/取值是纯函数，订阅与重连用测试内的
-/// 最小 Broker 走真回环。
+/// MQTT 南向订阅驱动的验收（Snet <c>IDaq</c> 形态）。
 ///
-/// 这一层刻意分开：取值规则（JSON 字段、类型转换、质量归属）不依赖网络，
-/// 回环只证明「订阅登记、缓存、重连后还能收到」这条链路。
+/// 取值规则（JSON 字段、类型转换、质量归属）是纯函数，不依赖网络；订阅与重连用测试内的
+/// 最小 <see cref="FakeMqttBroker"/> 走真回环。驱动由 <see cref="MqttFactory"/> 经单例池
+/// 取实例，与 Modbus/S7/Bacnet/OPC UA 的迁移同一条路径。
+///
+/// 1b 迁移改变了质量的对外取值（Snet 只有 6 态 QualityType，旧模型的 Stale 收敛到
+/// Exception），因此过期/未收到/坏报文三类用例断言的是收敛后的语义，而不是旧枚举值。
 /// </summary>
 internal static class MqttDriverTests
 {
@@ -34,6 +36,7 @@ internal static class MqttDriverTests
         tests.Add(new TestCase("mqtt/driver_marks_value_stale_after_window", DriverMarksValueStaleAfterWindow));
         tests.Add(new TestCase("mqtt/driver_stale_ignores_a_clock_jump", DriverStaleIgnoresAClockJump));
         tests.Add(new TestCase("mqtt/driver_probe_fails_when_subscription_rejected", DriverProbeFailsWhenSubscriptionRejected));
+        tests.Add(new TestCase("mqtt/driver_rebinds_subscriptions_when_point_table_changes", DriverRebindsSubscriptionsWhenThePointTableChanges));
     }
 
     // ------------------------------------------------------------------
@@ -137,8 +140,7 @@ internal static class MqttDriverTests
             ["tlsInsecureSkipVerify"] = "true",
         });
 
-        var options = MqttConnOptions.FromContext(new OpenContext(
-            channel, device, NullLogger.Instance, new MetricsRegistry(), t.TempDir));
+        var options = MqttConnOptions.From(device, channel);
 
         t.Equal("10.0.0.5", options.Client.Host, "the channel host is the broker");
         t.Equal(1883, options.Client.Port, "port 0 falls back to 1883");
@@ -153,8 +155,7 @@ internal static class MqttDriverTests
         t.Ok(options.Client.Tls.InsecureSkipVerify, "skip-verify is passed through");
 
         var (plainChannel, plainDevice) = Model("broker.local", 1884);
-        var plain = MqttConnOptions.FromContext(new OpenContext(
-            plainChannel, plainDevice, NullLogger.Instance, new MetricsRegistry(), t.TempDir));
+        var plain = MqttConnOptions.From(plainDevice, plainChannel);
         t.Equal(1884, plain.Client.Port, "an explicit port wins");
         t.Equal("value", plain.PayloadField, "the default field is value");
         t.Equal(1, plain.Client.Qos, "the default QoS is 1");
@@ -170,8 +171,7 @@ internal static class MqttDriverTests
             new Dictionary<string, string>(StringComparer.Ordinal) { ["username"] = "ops" });
 
         var ex = t.Throws<DriverException>(
-            () => MqttConnOptions.FromContext(new OpenContext(
-                channel, device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+            () => MqttConnOptions.From(device, channel),
             "southbound credentials are rejected");
 
         t.Equal(ErrorKind.Unsupported, ex.Kind, "credentials are an unsupported feature");
@@ -180,8 +180,7 @@ internal static class MqttDriverTests
             new Dictionary<string, string>(StringComparer.Ordinal) { ["tlsCaFile"] = "ca.pem" });
 
         var ca = t.Throws<DriverException>(
-            () => MqttConnOptions.FromContext(new OpenContext(
-                caChannel, caDevice, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+            () => MqttConnOptions.From(caDevice, caChannel),
             "a CA without TLS is rejected instead of ignored");
 
         t.Equal(ErrorKind.Unsupported, ca.Kind, "an unused CA file is a configuration error");
@@ -194,16 +193,15 @@ internal static class MqttDriverTests
     /// 拒绝，而不是被静默截断成另一个合法值或透传给协议层。比如 qos=2 若被吞掉，南向会按
     /// 不存在的 QoS 等级订阅，现象是「订阅登记了但 Broker 那边行为怪」，比当场报错难查得多。
     ///
-    /// 这些范围检查是<MASKED_PERSON_001>ParseInt/ParseBool 在<MASKED_PERSON_001>构造时做的，是南向<MASKED_PERSON_001>唯一
-    /// 的守卫（模型校验器不认<MASKED_PERSON_001>私有标签）。纯构造、不连 Broker，便宜。
+    /// 这些范围检查由 <see cref="MqttConnOptions"/> 的解析方法（ParseInt/ParseBool）完成，
+    /// 是南向配置唯一的守卫（模型校验器不认南向私有标签）。纯构造、不连 Broker，便宜。
     /// </summary>
     private static Task OptionsRejectOutOfRangeLabels(TestContext t)
     {
         // 每条越界标签都点名是哪个、错在哪；消息带范围，运维一眼能定位。
         var badQos = Model("broker.local", 1883,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["qos"] = "2" });
-        var qosEx = t.Throws<DriverException>(() => MqttConnOptions.FromContext(new OpenContext(
-            badQos.Channel, badQos.Device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+        var qosEx = t.Throws<DriverException>(() => MqttConnOptions.From(badQos.Device, badQos.Channel),
             "qos 越界被拒");
         t.Equal(ErrorKind.Unsupported, qosEx.Kind, "越界标签报 Unsupported，不当成通讯故障");
         t.Contains(qosEx.Message, "labels.qos", "消息点名是哪个标签");
@@ -211,24 +209,21 @@ internal static class MqttDriverTests
 
         var badKeep = Model("broker.local", 1883,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["keepAliveSeconds"] = "4" });
-        var keepEx = t.Throws<DriverException>(() => MqttConnOptions.FromContext(new OpenContext(
-            badKeep.Channel, badKeep.Device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+        var keepEx = t.Throws<DriverException>(() => MqttConnOptions.From(badKeep.Device, badKeep.Channel),
             "keepAlive 越界被拒");
         t.Contains(keepEx.Message, "labels.keepAliveSeconds", "keepAlive 越界点名");
         t.Contains(keepEx.Message, "5..600", "keepAlive 合法范围");
 
         var badReconnect = Model("broker.local", 1883,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["reconnectDelayMs"] = "499" });
-        var reconnectEx = t.Throws<DriverException>(() => MqttConnOptions.FromContext(new OpenContext(
-            badReconnect.Channel, badReconnect.Device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+        var reconnectEx = t.Throws<DriverException>(() => MqttConnOptions.From(badReconnect.Device, badReconnect.Channel),
             "reconnect 越界被拒");
         t.Contains(reconnectEx.Message, "labels.reconnectDelayMs", "reconnect 越界点名");
         t.Contains(reconnectEx.Message, "500..300000", "reconnect 合法范围");
 
         var badStale = Model("broker.local", 1883,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["staleAfterSeconds"] = "-1" });
-        var staleEx = t.Throws<DriverException>(() => MqttConnOptions.FromContext(new OpenContext(
-            badStale.Channel, badStale.Device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+        var staleEx = t.Throws<DriverException>(() => MqttConnOptions.From(badStale.Device, badStale.Channel),
             "staleAfter 越界被拒");
         t.Contains(staleEx.Message, "labels.staleAfterSeconds", "staleAfter 越界点名");
         t.Contains(staleEx.Message, "0..86400", "staleAfter 合法范围");
@@ -236,13 +231,12 @@ internal static class MqttDriverTests
         // 布尔标签不是 true/false 也要明确报错，而不是被当成 false 静默忽略。
         var badBool = Model("broker.local", 1883,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["tlsEnabled"] = "maybe" });
-        var boolEx = t.Throws<DriverException>(() => MqttConnOptions.FromContext(new OpenContext(
-            badBool.Channel, badBool.Device, NullLogger.Instance, new MetricsRegistry(), t.TempDir)),
+        var boolEx = t.Throws<DriverException>(() => MqttConnOptions.From(badBool.Device, badBool.Channel),
             "非布尔 tlsEnabled 被拒");
         t.Contains(boolEx.Message, "labels.tlsEnabled", "非布尔点名");
         t.Contains(boolEx.Message, "true or false", "消息说明要布尔值");
 
-        // 边界值本身合法：构造不应抛（FromContext 只算参数，不连 Broker）。
+        // 边界值本身合法：构造不应抛（From 只算参数，不连 Broker）。
         foreach (var (qos, keep, reconnect, stale) in new[]
                  {
                      (0, 5, 500, 0),
@@ -257,8 +251,7 @@ internal static class MqttDriverTests
                 ["staleAfterSeconds"] = stale.ToString(),
             };
             var (ch, dev) = Model("broker.local", 1883, labels);
-            var options = MqttConnOptions.FromContext(new OpenContext(
-                ch, dev, NullLogger.Instance, new MetricsRegistry(), t.TempDir));
+            var options = MqttConnOptions.From(dev, ch);
             t.Equal(qos, options.Client.Qos, $"qos={qos} 边界值应被接受");
             t.Equal(keep, options.Client.KeepAliveSeconds, $"keepAlive={keep} 边界值应被接受");
             t.Equal(reconnect, options.Client.ReconnectDelayMs, $"reconnect={reconnect} 边界值应被接受");
@@ -275,14 +268,16 @@ internal static class MqttDriverTests
     private static async Task DriverIsStaleBeforeFirstMessage(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(t, broker.Port);
+        var (daq, device, point) = Connect(t, broker.Port);
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
-            var sample = await ReadOneAsync(conn, device, point);
-            t.Equal(Quality.Stale, sample.Quality, "no message yet means stale");
+            var sample = await ReadOneAsync(session, device, point);
+            t.Equal(Quality.Bad, sample.Quality,
+                "no message yet is a data-side problem (Snet Exception), not a link fault");
             t.Ok(sample.Value is null, "a stale point carries no invented value");
             t.Ok(sample.Error is not null, "the reason is reported");
         }
@@ -291,15 +286,16 @@ internal static class MqttDriverTests
     private static async Task DriverReadsQos1MessageIntoCache(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(t, broker.Port);
+        var (daq, device, point) = Connect(t, broker.Port);
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":21.5}""", qos: 1);
 
-            var sample = await WaitForGoodAsync(t, conn, device, point);
+            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
             t.Close(21.5, sample.Value!.AsNumber(), 1e-9, "the published value reaches the point");
             t.Ok(sample.DeviceTime is not null, "the receive time is exposed as the device time");
         }
@@ -308,16 +304,17 @@ internal static class MqttDriverTests
     private static async Task DriverReadsQos0MessageIntoCache(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(
+        var (daq, device, point) = Connect(
             t, broker.Port, new Dictionary<string, string>(StringComparer.Ordinal) { ["qos"] = "0" });
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":8}""", qos: 0);
 
-            var sample = await WaitForGoodAsync(t, conn, device, point);
+            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
             t.Close(8, sample.Value!.AsNumber(), 1e-9, "a QoS0 message is collected too");
         }
     }
@@ -325,18 +322,19 @@ internal static class MqttDriverTests
     private static async Task DriverUsesPointFieldOverride(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(
+        var (daq, device, point) = Connect(
             t, broker.Port,
             labels: new Dictionary<string, string>(StringComparer.Ordinal) { ["payloadField"] = "value" },
             field: "data.temp");
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1,"data":{"temp":9}}""", qos: 1);
 
-            var sample = await WaitForGoodAsync(t, conn, device, point);
+            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
             t.Close(9, sample.Value!.AsNumber(), 1e-9, "address.property overrides the device field");
         }
     }
@@ -344,23 +342,26 @@ internal static class MqttDriverTests
     private static async Task DriverReportsBadPayloadAndRecovers(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(t, broker.Port);
+        var (daq, device, point) = Connect(t, broker.Port);
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", "not json", qos: 1);
-            var bad = await WaitForQualityAsync(t, conn, device, point, Quality.Bad);
+            // 不能只等 Quality.Bad：上线后还没收到报文时读到的也是 Bad，两者必须靠原因区分。
+            var bad = await WaitForErrorAsync(t, session, device, point, "not valid JSON");
+            t.Equal(Quality.Bad, bad.Quality, "a broken payload is a data-side problem (Snet Exception)");
             t.Ok(bad.Value is null, "a broken payload does not keep a made-up value");
 
-            // 字段缺失是点表与发布方的契约问题，与链路无关。
+            // 字段缺失是点表与发布方的契约问题（DataTypeError），与链路无关。
             await broker.PublishToClientAsync("plant/line1/temp", """{"other":2}""", qos: 1);
-            var address = await WaitForQualityAsync(t, conn, device, point, Quality.AddressError);
+            var address = await WaitForQualityAsync(t, session, device, point, Quality.AddressError);
             t.Ok(address.Error is not null, "the missing field is named in the error");
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":5}""", qos: 1);
-            var good = await WaitForGoodAsync(t, conn, device, point);
+            var good = await WaitForQualityAsync(t, session, device, point, Quality.Good);
             t.Close(5, good.Value!.AsNumber(), 1e-9, "a good payload recovers the point");
         }
     }
@@ -368,16 +369,17 @@ internal static class MqttDriverTests
     private static async Task DriverResubscribesAfterBrokerDrop(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(
+        var (daq, device, point) = Connect(
             t, broker.Port,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["reconnectDelayMs"] = "500" });
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1}""", qos: 1);
-            await WaitForGoodAsync(t, conn, device, point);
+            await WaitForQualityAsync(t, session, device, point, Quality.Good);
 
             broker.DropConnections();
 
@@ -386,7 +388,7 @@ internal static class MqttDriverTests
                 "the driver reconnects and re-subscribes");
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":2}""", qos: 1);
-            var sample = await WaitForValueAsync(t, conn, device, point, 2);
+            var sample = await WaitForValueAsync(t, session, device, point, 2);
             t.Close(2, sample.Value!.AsNumber(), 1e-9, "messages flow again after the reconnect");
         }
     }
@@ -394,19 +396,21 @@ internal static class MqttDriverTests
     private static async Task DriverMarksValueStaleAfterWindow(TestContext t)
     {
         await using var broker = new FakeMqttBroker();
-        var (conn, device, point) = Connect(
+        var (daq, device, point) = Connect(
             t, broker.Port,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["staleAfterSeconds"] = "1" });
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
-            await WaitForGoodAsync(t, conn, device, point);
+            await WaitForQualityAsync(t, session, device, point, Quality.Good);
 
-            // 值本身不会消失，只是不再新鲜：过期后质量转 stale，值仍保留以便界面显示最后读数。
-            var stale = await WaitForQualityAsync(t, conn, device, point, Quality.Stale, timeoutMs: 10_000);
+            // 值本身不会消失，只是不再新鲜：过期后引擎侧报 Bad（旧 Stale 收敛到 Snet Exception），
+            // 值仍保留以便界面显示最后读数。
+            var stale = await WaitForQualityAsync(t, session, device, point, Quality.Bad, timeoutMs: 10_000);
             t.Close(3, stale.Value!.AsNumber(), 1e-9, "the last value is kept when it turns stale");
             t.Ok(stale.Error is not null, "the reason says the message is too old");
         }
@@ -423,44 +427,97 @@ internal static class MqttDriverTests
     {
         await using var broker = new FakeMqttBroker();
         var clock = new FakeClock();
-        var (conn, device, point) = Connect(
+        var (daq, device, point) = Connect(
             t, broker.Port,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["staleAfterSeconds"] = "1" },
             time: clock);
 
-        await using (conn)
+        await using (daq)
         {
-            await conn.ProbeAsync(t.Ct);
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
-            await WaitForGoodAsync(t, conn, device, point);
+            await WaitForQualityAsync(t, session, device, point, Quality.Good);
 
             // 只拨墙钟一小时、单调时钟不动：真实上没过多久，值必须仍然新鲜。
             clock.Advance(TimeSpan.FromHours(1), TimeSpan.Zero);
-            var afterJump = await ReadOneAsync(conn, device, point);
+            var afterJump = await ReadOneAsync(session, device, point);
             t.Equal(Quality.Good, afterJump.Quality,
                 "a wall-clock jump must not make a fresh value look stale");
 
-            // 真实（单调）时间越过过期窗口，这时才应该转 stale。
+            // 真实（单调）时间越过过期窗口，这时才过期：Snet 侧是 Exception，
+            // 经 DaqSession 映回引擎侧的 Bad（旧模型的 Stale）。
             clock.Advance(TimeSpan.Zero, TimeSpan.FromSeconds(2));
-            var stale = await ReadOneAsync(conn, device, point);
-            t.Equal(Quality.Stale, stale.Quality,
+            var stale = await ReadOneAsync(session, device, point);
+            t.Equal(Quality.Bad, stale.Quality,
                 "the value turns stale only after the real window elapses");
         }
     }
 
-    private static async Task DriverProbeFailsWhenSubscriptionRejected(TestContext t)
+    /// <summary>
+    /// 单例池按配置复用实例：同一台设备（basics 相等）在配置重载后拿回的是同一条连接，
+    /// 但点位表换了主题。这时必须重新计算订阅主题——否则复用出来的实例还订阅着旧主题，
+    /// 「改了点位表」在采集侧表现为「新主题永远收不到数、旧主题的数据还在往里灌」，
+    /// 而且不报错，最难查。
+    /// </summary>
+    private static async Task DriverRebindsSubscriptionsWhenThePointTableChanges(TestContext t)
     {
-        await using var broker = new FakeMqttBroker { RefuseSubscription = true };
-        var (conn, _, _) = Connect(t, broker.Port);
+        await using var broker = new FakeMqttBroker();
+        var factory = new MqttFactory(NullLoggerFactory.Instance);
 
-        await using (conn)
+        var (channelA, deviceA) = Model("127.0.0.1", broker.Port, pointId: "tempA", topic: "plant/a");
+        var daqA = (MqttDaq)factory.Create(deviceA, channelA);
+        try
         {
-            var ex = await t.ThrowsAsync<DriverException>(() => conn.ProbeAsync(t.Ct),
+            var sessionA = new DaqSession(daqA, MqttClientDriver.Protocol);
+            await sessionA.ProbeAsync(t.Ct);
+
+            await broker.PublishToClientAsync("plant/a", """{"value":1}""", qos: 1);
+            var first = await WaitForQualityAsync(t, sessionA, deviceA, deviceA.Points[0], Quality.Good);
+            t.Close(1, first.Value!.AsNumber(), 1e-9, "the first point table reads its own topic");
+
+            // 刻意不释放 sessionA：单例池把同一台设备的两次 Create 认成同一条连接，
+            // 若这时点位表换了主题而旧客户端没被关掉，复用出来的实例会一边订阅旧主题、
+            // 一边按新主题答题。这正是「一条连接服务一台设备的点位」要挡住的串台。
+            var (channelB, deviceB) = Model("127.0.0.1", broker.Port, pointId: "tempB", topic: "plant/b");
+            await using (var daqB = (MqttDaq)factory.Create(deviceB, channelB))
+            {
+                var sessionB = new DaqSession(daqB, MqttClientDriver.Protocol);
+                await sessionB.ProbeAsync(t.Ct);
+
+                await broker.PublishToClientAsync("plant/a", """{"value":9}""", qos: 1);
+                var retired = await ReadOneAsync(sessionB, deviceB, deviceB.Points[0]);
+                t.Equal(Quality.Bad, retired.Quality,
+                    "the reused connection drops the retired topic");
+
+                await broker.PublishToClientAsync("plant/b", """{"value":2}""", qos: 1);
+                var second = await WaitForQualityAsync(t, sessionB, deviceB, deviceB.Points[0], Quality.Good);
+                t.Close(2, second.Value!.AsNumber(), 1e-9, "the rebound instance reads the new topic");
+            }
+        }
+        finally
+        {
+            await daqA.OffAsync();
+        }
+    }
+
+    private static async Task DriverProbeFailsWhenSubscriptionRejected(TestContext t)    {
+        await using var broker = new FakeMqttBroker { RefuseSubscription = true };
+        var (daq, _, _) = Connect(t, broker.Port);
+
+        await using (daq)
+        {
+            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var ex = await t.ThrowsAsync<DriverException>(() => session.ProbeAsync(t.Ct),
                 "a rejected subscription fails the probe");
 
-            t.Equal(ErrorKind.Permission, ex.Kind,
-                "an ACL rejection is a permission problem, not a link failure");
+            // Snet 的失败信封不带错误分类：适配器只按 Status 判成败，SUBACK 0x80
+            // 一律落 Connection（细节保留在异常消息里）。
+            t.Equal(ErrorKind.Connection, ex.Kind,
+                "a rejected subscription fails the probe as a connection problem");
+            t.Contains(ex.Message, "rejected the subscription",
+                "the reason names the refused topic instead of a bare 'disconnected'");
         }
     }
 
@@ -472,7 +529,9 @@ internal static class MqttDriverTests
         string host,
         int port,
         Dictionary<string, string>? labels = null,
-        string field = "value")
+        string field = "value",
+        string pointId = "temp",
+        string topic = "plant/line1/temp")
     {
         var channel = new Channel
         {
@@ -493,8 +552,8 @@ internal static class MqttDriverTests
             {
                 new Point
                 {
-                    Id = "temp",
-                    Address = Address.Symbol("plant/line1/temp") with { Property = field == "value" ? null : field },
+                    Id = pointId,
+                    Address = Address.Symbol(topic) with { Property = field == "value" ? null : field },
                     DataType = DataType.Float64,
                 },
             },
@@ -503,7 +562,11 @@ internal static class MqttDriverTests
         return (channel, device);
     }
 
-    private static (IConn Conn, Device Device, Point Point) Connect(
+    /// <summary>
+    /// 走生产同一条链路建连：<see cref="MqttFactory"/> → 单例池里的 <see cref="MqttDaq"/>。
+    /// 返回的 <see cref="MqttDaq"/> 需 dispose（池实例），<see cref="DaqSession"/> 随 using 释放。
+    /// </summary>
+    private static (MqttDaq Daq, Device Device, Point Point) Connect(
         TestContext t,
         int port,
         Dictionary<string, string>? labels = null,
@@ -511,32 +574,27 @@ internal static class MqttDriverTests
         TimeProvider? time = null)
     {
         var (channel, device) = Model("127.0.0.1", port, labels, field);
-        var conn = new MqttClientDriver().Open(new OpenContext(
-            channel, device, NullLogger.Instance, new MetricsRegistry(), t.TempDir, time));
-
-        return (conn, device, device.Points[0]);
+        var factory = new MqttFactory(NullLoggerFactory.Instance, time);
+        var daq = (MqttDaq)factory.Create(device, channel);
+        return (daq, device, device.Points[0]);
     }
 
-    private static async Task<RawSample> ReadOneAsync(IConn conn, Device device, Point point)
+    private static async Task<RawSample> ReadOneAsync(IDeviceSession session, Device device, Point point)
     {
         var spans = new[] { new ReadSpan("span-0", new[] { PointRef.Of(device, point) }) };
-        var samples = await conn.ReadAsync(spans, CancellationToken.None);
+        var samples = await session.ReadAsync(spans, CancellationToken.None);
         return samples[0];
     }
 
-    private static async Task<RawSample> WaitForGoodAsync(
-        TestContext t, IConn conn, Device device, Point point)
-        => await WaitForQualityAsync(t, conn, device, point, Quality.Good);
-
     private static async Task<RawSample> WaitForQualityAsync(
-        TestContext t, IConn conn, Device device, Point point, Quality quality, int timeoutMs = 8000)
+        TestContext t, IDeviceSession session, Device device, Point point, Quality quality, int timeoutMs = 8000)
     {
         var clock = Stopwatch.StartNew();
         RawSample sample;
 
         do
         {
-            sample = await ReadOneAsync(conn, device, point);
+            sample = await ReadOneAsync(session, device, point);
             if (sample.Quality == quality) return sample;
             await Task.Delay(20, t.Ct);
         } while (clock.ElapsedMilliseconds <= timeoutMs);
@@ -546,14 +604,14 @@ internal static class MqttDriverTests
     }
 
     private static async Task<RawSample> WaitForValueAsync(
-        TestContext t, IConn conn, Device device, Point point, double expected, int timeoutMs = 8000)
+        TestContext t, IDeviceSession session, Device device, Point point, double expected, int timeoutMs = 8000)
     {
         var clock = Stopwatch.StartNew();
         RawSample sample;
 
         do
         {
-            sample = await ReadOneAsync(conn, device, point);
+            sample = await ReadOneAsync(session, device, point);
             if (sample.Quality == Quality.Good &&
                 sample.Value is not null &&
                 Math.Abs(sample.Value.AsNumber() - expected) < 1e-9)
@@ -565,6 +623,27 @@ internal static class MqttDriverTests
         } while (clock.ElapsedMilliseconds <= timeoutMs);
 
         t.Fail($"{point.Id} never reached {expected}; last was {sample.Value?.AsNumber()} ({sample.Quality})");
+        return sample;
+    }
+
+    /// <summary>
+    /// 等到某条样本的原因里出现指定文字。用于区分「同一质量、不同原因」的读数：
+    /// 例如上线后尚未收到报文与收到坏载荷，在引擎侧都是 Bad，只有错误文字不同。
+    /// </summary>
+    private static async Task<RawSample> WaitForErrorAsync(
+        TestContext t, IDeviceSession session, Device device, Point point, string needle, int timeoutMs = 8000)
+    {
+        var clock = Stopwatch.StartNew();
+        RawSample sample;
+
+        do
+        {
+            sample = await ReadOneAsync(session, device, point);
+            if (sample.Error is not null && sample.Error.Contains(needle)) return sample;
+            await Task.Delay(20, t.Ct);
+        } while (clock.ElapsedMilliseconds <= timeoutMs);
+
+        t.Fail($"{point.Id} never reported an error containing '{needle}'; last was {sample.Quality} ({sample.Error})");
         return sample;
     }
 

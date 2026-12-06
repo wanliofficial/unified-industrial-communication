@@ -5,13 +5,19 @@ using Uic.Driver;
 namespace Uic.Driver.Mqtt;
 
 /// <summary>
-/// 南向 MQTT 订阅方的连接参数。
+/// 南向 MQTT 订阅驱动的连接参数。
 ///
 /// 全部来自通道（host/port）与设备 labels。与北向发布方共用同一份
 /// <see cref="MqttOptions"/>，但这里只填「订阅」需要的那几项：主题模板、命令主题、
 /// 遗嘱这些发布侧概念一律留空，避免把两套语义串在一起。
 ///
-/// 明确不支持用户名/口令：本版本的凭据链路只覆盖北向，南向设备标签是明文落盘的，
+/// 新增的重构（1b 迁移）：<see cref="From(Device, Channel?)"/>。旧契约的
+/// <see cref="OpenContext"/> 1c 删除后只剩这一条；它拿不到 <c>OpenContext.Log</c>/
+/// <c>Metrics</c>/<c>Time</c>，日志由工厂在取回池化实例后注入，过期判定的时间源由
+/// <see cref="MqttDaq.MonoNow"/> 用系统时钟（测试经 <see cref="MqttDaq.WithPoints"/>
+/// 注入可拨时钟，见其说明）。
+///
+/// 本版本不在设备标签里支持账号与口令：凭据链路只覆盖北向，南向设备标签是明文落盘的，
 /// 把 Broker 口令写进 labels 等于把凭据抄进配置文件。需要认证时应在 Broker 侧
 /// 用 TLS + 网络 ACL 把订阅方限定到固定网段（与 OPC UA 的匿名身份策略一致）。
 /// </summary>
@@ -34,11 +40,9 @@ public sealed record MqttConnOptions
     /// </summary>
     public required int StaleAfterSeconds { get; init; }
 
-    public static MqttConnOptions FromContext(OpenContext ctx)
+    /// <summary>从「设备 + 通道」解析连接参数。校验与默认值全部在这里。</summary>
+    public static MqttConnOptions From(Device device, Channel? channel)
     {
-        var channel = ctx.Channel;
-        var device = ctx.Device;
-
         // 匿名 only：显式拒绝而不是静默忽略，否则运维会以为口令生效了。
         if (device.Label("username") is not null || device.Label("password") is not null)
         {
@@ -48,18 +52,18 @@ public sealed record MqttConnOptions
                 "(use TLS plus a network ACL)");
         }
 
-        var host = channel.Host?.Trim();
+        var host = channel?.Host?.Trim();
         if (string.IsNullOrEmpty(host))
         {
             throw DriverException.Address(Protocol, "open",
-                $"channel '{channel.Id}' needs transport.host (the MQTT broker address)");
+                $"channel '{channel?.Id}' needs transport.host (the MQTT broker address)");
         }
 
-        var port = channel.Port == 0 ? 1883 : channel.Port;
+        var port = channel?.Port is { } p && p != 0 ? p : 1883;
         if (port is < 1 or > 65535)
         {
             throw DriverException.Address(Protocol, "open",
-                $"channel '{channel.Id}' has an invalid port {port}");
+                $"channel '{channel?.Id}' has an invalid port {port}");
         }
 
         var tlsEnabled = ParseBool(device, "tlsEnabled", false);
@@ -95,6 +99,12 @@ public sealed record MqttConnOptions
             },
         };
     }
+
+    /// <summary>
+    /// 从旧契约 <see cref="OpenContext"/> 解析。1c 删旧契约后只剩 <see cref="From"/>。
+    /// </summary>
+    public static MqttConnOptions FromContext(OpenContext ctx)
+        => From(ctx.Device, ctx.Channel);
 
     /// <summary>
     /// 把「整个载荷就是值」的写法归一成空串。用 <c>.</c> / <c>$</c> 做哨兵而不是空字符串，
