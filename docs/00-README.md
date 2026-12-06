@@ -34,11 +34,11 @@ cmd/ + internal/            可运行的最小骨架（不是伪代码，能采�
 
 ### 1.2 它不是什么
 
-- 不是协议库大杂烩。当前实现了 32 个驱动（Modbus TCP / RTU / ASCII 主站、S7、OPC UA、MQTT 南向订阅、
-  MC 3E、FINS、Host Link FINS、EtherNet/IP CIP、BACnet/IP、BACnet MS/TP、IEC 60870-5-104、IEC 60870-5-101、Mewtocol、FATEK FACON、DNP3、CoAP、KNXnet/IP、IEC 61850（MMS）、DL/T 645、
+- 不是协议库大杂烩。当前实现了 33 个驱动（Modbus TCP / RTU / ASCII 主站、S7、OPC UA、MQTT 南向订阅、
+  MC 3E、FINS、Host Link FINS、EtherNet/IP CIP、BACnet/IP、BACnet MS/TP、IEC 60870-5-104、IEC 60870-5-101、Mewtocol、FATEK FACON、KEYENCE KV 上位链路、DNP3、CoAP、KNXnet/IP、IEC 61850（MMS）、DL/T 645、
   CJ/T 188、M-Bus（EN 13757）、DLMS/COSEM（IEC 62056）、SL 651（水文监测数据通信规约）、Toledo（METTLER TOLEDO 连续输出）、SNMP v1/v2c/v3、ADS/AMS、SECS/GEM、MTConnect、计算点、virtual），外加
-  Modbus 从站（TCP / RTU / ASCII）、二十七个内置模拟从站/Broker（Modbus TCP、S7、MC 3E、FINS、Host Link FINS、CIP、BACnet/IP、BACnet MS/TP、
-  IEC 104、IEC 101、Mewtocol、FATEK FACON、DNP3、CoAP、KNXnet/IP、IEC 61850、DL/T 645、CJ/T 188、M-Bus、DLMS、SL 651、Toledo、SNMP v1/v2c、ADS/AMS、HSMS/SECS-II、MTConnect Agent、MQTT）与一个内置 OPC UA 服务端、一个零依赖报警引擎与一个有界历史采样日志；其余协议在
+  Modbus 从站（TCP / RTU / ASCII）、二十八个内置模拟从站/Broker（Modbus TCP、S7、MC 3E、FINS、Host Link FINS、CIP、BACnet/IP、BACnet MS/TP、
+  IEC 104、IEC 101、Mewtocol、FATEK FACON、KEYENCE KV、DNP3、CoAP、KNXnet/IP、IEC 61850、DL/T 645、CJ/T 188、M-Bus、DLMS、SL 651、Toledo、SNMP v1/v2c、ADS/AMS、HSMS/SECS-II、MTConnect Agent、MQTT）与一个内置 OPC UA 服务端、一个零依赖报警引擎与一个有界历史采样日志；其余协议在
   `04-protocol-catalog.md` 里按工作量排了三波，没有假装已经支持。
   注意 MQTT 出现了两次且**互不相干**：北向是「网关把数据发出去」（sink），南向是「网关订阅别人发来的数据」（driver）。
 - 不是组态软件。不做画面、不做报表、不做自研时序库——理由见 `02-synthesis/01-capability-matrix.md` §6.4。
@@ -367,6 +367,31 @@ FACON 帧 = `STX(02) + 站号(2 hex) + 命令(2) + 本文 + LRC(2 hex) + ETX(03)
 全部帧事实经厂商一手手册逐字节核实（含命令 40 的 `LRC=C7H` 复算）。三条边界与 Mewtocol 同源：
 位区布尔量按点号走 44/45，**字区上的布尔点可读不可写**（协议没有原子位写，明确拒绝），
 **T/C 等位区按点号寻址、不带位号**。承载出厂参数是 **9600-7-E-2**，改成 8/无校验会「能发不能收」。
+
+基恩士 KEYENCE KV 系列（上位链路 Host Link，ASCII，串口 / TCP 8501 透传）：
+
+```bash
+./uic sim -protocol keyence -listen 127.0.0.1:8501 &  # 内置 KV 从站
+./uic -config examples/keyence.json
+curl -s -H 'Authorization: Bearer dev-token-0123456789' localhost:8092/api/v1/points
+#   字区 DM0..1=0x12345678（uint32）、DM2..3=25.5（float32）；位区 R100/R102 on（通道 1 位 0/位 2）
+#   自检（不需要网关）：./uic keyenceread -addr 127.0.0.1:8501 -area dm -offset 0 -qty 4 -raw
+#   只验链路（握手 + 读 DM0）：./uic keyenceread -transport serial -port /dev/ttyUSB0 -baud 9600 -parity none -probe
+#   读继电器：./uic keyenceread -addr 127.0.0.1:8501 -area r -offset 1 -bit 0 -qty 4 -type bool
+```
+
+KV 上位链路是 **ASCII 一问一答**：命令尾 `CR`、应答尾 `CR LF`（不回显命令，靠顺序对帧）；先发
+`CR` 收 `CC` 握手、`CQ`→`CF` 断开，未握手直接发业务命令会回 `E1`。数据格式是**定宽**：
+`.U` 5 位无符号、`.S` 6 位带符号（0 也带 `+`）、`.H` 4 位十六进制、`.D` 10 位无符号 32 位、`.L`
+11 位带符号 32 位，位格式 1 字符。继电器区 `R/MR/LR/CR` 是「通道×100+位号」（`R100`=通道 1 位 0、
+`MR1015`=通道 10 位 15）。**TCP 端口是 8501 不是 8500**，选错族命令全错。
+
+驱动按「原始位模式」取数再按点位类型解释：16 位读 `.H`、32 位读 `.D`（PLC 内部拼高低字，绕开字序
+争议）、64 位读 2 个 `.D`（低字在前，codec 自洽）。**继电器区只做布尔**（位格式读 + `ST`/`RS` 原子
+置位复位），**字区上的布尔点可读不可写**（读字取位、写拒绝，无原子位写）。诚实分档：握手
+`CR`/`CQ`、`RDS`/`WRS`、位读、错误码 `E0`~`E6`、数据格式、软元件表是**厂商手册逐字节金帧
+（✅）**；`ST`/`RS`/`STS`/`RSS`/`MBS`/`MWS`/`M0`/`M1`/`?K`/`?M`/`?E`/`URD`/`UWR` 等按手册语义
+实现但**无逐字节金帧，只证 codec 自洽**。单落点、不做 RS-485 多站站号寻址（帧内不带站号）。
 
 Host Link FINS（欧姆龙上位链接，头码 `FA`，串口 / 串口服务器 TCP 2000）：
 
@@ -1624,6 +1649,9 @@ obs  ← 所有包（不依赖任何内部包）
 | `internal/codec/facon` | 永宏 FATEK FACON 纯函数编解码（STX/ETX 定界、LRC 含 STX、站号两位十六进制、计数在地址前、位区 5 字符/字区 6 字符地址、44/45 位读写、46/47 字读写、40 状态、41 RUN/STOP、字高字节在前、错误码、流式收帧） | 无 I/O、无时钟、无可变状态；LRC 从 `STX` 起逐字节累加 mod 256（手册命令 40 示例 `C7` 已复算）；位区按点 44/45（`N=00H`→256）、字区按字 46/47（1~64）；字区地址定长 6 字符（`D/R/F`=1+5、`RT/RC`=2+4），位区单点 5 字符（`M0100`）、按字加 `W` 前缀；字数据高字节在前（R12=10A5H 收 `10A5`）；`ParseRequest`/`BuildResponse` 供内置从站共用，防主从漂移 | 64.9% |
 | `internal/driver/facon` | FACON 主站（位区按点 44/45、字区按字 46/47、跨区拆分与 64 字切分、字区 bool 读整字取位并拒绝写、站号与命令回显校验、串口/TCP 双承载） | 位区 `offset` 是点号、字区是字号；位区声明为数值类型时按字号走 `W` 前缀；字区 bool 读整字取位、写直接 `unsupported`（协议无原子位写）；帧间静默可配，`Drain` 早于 `SetDeadline`；应答校验站号 + 回显命令；错误码 `A/2`→address、`4`→unsupported、`5/6/7/9`→permission、LRC 错可重试 | 65.6%（跨包） |
 | `internal/sim/facon` | FACON 内置从站（位区点表 + 字区字号表、W 前缀 16 接点打包成字、44/45/46/47/40/41、站号过滤、LRC 校验） | 与主站共用 codec 的 `ParseRequest`/`BuildResponse`；位区按字时「第 n 位 = 点号 addr*16+n」；非本机站号静默；解析失败尽量按站号回格式错；未知/非法地址回 `A`、计数非法回 `2`、命令不支持回 `4` | 70.6% |
+| `internal/codec/keyence` | 基恩士 KV 上位链路纯函数编解码（ASCII、`CR` 命令 / `CR LF` 应答定界、`CR`/`CQ` 握手、`RDS`/`WRS`/`ST`/`RS` 命令族、27 区软元件表、`.U/.S/.H/.D/.L/位` 定宽格式、`E0`~`E6` 错误码、流式收帧） | 无 I/O、无时钟、无可变状态；帧 = `命令 + 空格分隔字段 + CR`（应答 `CR LF`，不回显命令）；握手 `CR`/`CC`、`CQ`/`CF`；数据格式定宽 `.U`5/`.S`6/`.H`4/`.D`10/`.L`11/位 1，`.S` 的 0 带 `+`；软元件码用「最长合法区码前缀」切分（`R/MR/LR/CR` 通道×100+位号）；一次读写上限 16 位 256、32 位 128；`ParseRequest`/`Build*` 供内置从站共用。**核心命令厂商手册逐字节金帧（`RDS DM200.S 3`、`WRS DM200.S 3 +15025 -05400 200`、`RDS R100 4`、`E0`），扩展命令（`ST/RS/STS/RSS/MBS/MWS/MBR/MWR/M0/M1/?K/?M/?E/WRT/RDC/BE/URD/UWR`）仅 codec 自洽** | 60.1% |
+| `internal/driver/keyence` | KV 上位链路主站（16 位读 `.H`、32 位读 `.D`、64 位读 2×`.D`；继电器只做布尔 + `ST`/`RS` 原子位写，字区数值走 `.U`/`.D`，字区 bool 读取位、写拒绝；可选握手；serial/TCP 8501 双承载） | 值一律取「原始位模式」再由点位类型解释（同一 DM 字当 int16/uint16 不会因格式选错钉死）；`.D` 由 PLC 内部拼高低字、64 位读 2×`.D` 低字在前（codec 自洽）；继电器区（r/mr/lr/cr/b/vb）数值点拒绝、字区 bool 写拒绝（无原子位写，`ErrUnsupported`）；帧内不带站号、单落点；`Drain` 早于 `SetDeadline`；`E0/E1`→address、`E4`→permission、`E5/E6`→permission、`E2`→unsupported | 65.5%（跨包） |
+| `internal/sim/keyence` | KV 上位链路内置从站（字区/继电器内存表、`.D` 低字在前、T/C 三值、TS/CS 写回 `E4`、复用 codec 收组帧） | 与主站共用 codec 的 `ParseRequest`/`Build*`；继电器按平面编号存 bool、按字写时一个值=16 接点；`.D` 读低字在前拼 32 位；`TS`/`CS` 设定值只读、写入回 `E4`；T/C 三值 `接点,当前值,设定值` | 68.3% |
 | `internal/codec/hostlink` | Host Link FINS 纯函数编解码（ASCII 信封 `FA` / FCS 含 `@` / 收发两条独立布局 / 单元号两位十进制 / 等待时间一位十六进制 / 读 269 字、写 267 字上限 / 结束码分层 / 流式收帧 `*`+CR 定界） | 无 I/O、无时钟；请求与应答是两条独立布局（应答 `FA` 后多一格结束码、少一格等待时间）；FCS 从 `@` 起异或到正文末、不含 `*`/CR；单元号 0..31 两位十进制、等待时间 0..F 一位十六进制、ICF 直连 0x00；`FromFINS` 丢弃六个跨网路由字段；单次上限读 269 字/538 位、写 267 字/534 位（读写差两个字是字符预算反推的结果）；黄金字节逐字节钉住 | 73.1% |
 | `internal/driver/hostlink` | Host Link FINS 主站（`FA` 信封组帧与收发校验 / 单元号与等待时间配置 / 串口出厂 9600-7-E-2 / 帧间静默 / 超时排查顺序 / 不自动重试） | `RoundTrip` 先 `Drain` 再设截止时间、总线锁覆盖整段事务；校验应答单元号、MRC/SRC 回显、FCS；超时文案带排查顺序（单元号→串口参数→端口模式→波特率）；不自动重试（无可靠事务号，重发写可能是脏写），重连交给调度器；串口缺省只在用户完全没配时补 9600-7-E-2 | 76.7%（跨包） |
 | `internal/sim/hostlink` | Host Link FINS 内置从站（TCP 透传 / 逐字节扫帧 / `*`+CR 定界 / 单元号不匹配完全沉默 / FCS 错 0x13 / 格式错 0x14 / 头码错 0x16） | 与主站共用 `codec/fins` 与 `codec/hostlink`；单元号不匹配就完全不出声（真 PLC 只回应点名到自己的帧）；FCS 错回 0x13、格式错 0x14、认不出的头码 0x16；预置初值与 `examples/hostlink.json` 对应（DM0=1234/DM1=5678/DM2..3=float32 3.14/CIO0.1=on/CIO0.5=on） | 85.5% |
@@ -1688,7 +1716,7 @@ obs  ← 所有包（不依赖任何内部包）
 | `internal/mqtt` | MQTT 3.1.1 客户端（北向发布 + 南向订阅共用，纯 Go 零依赖） | 单 goroutine 读 socket；QoS1 必须等到 PUBACK；`Ping` 必须等到 PINGRESP（写成功不算活着）；断线立即失败而非超时；`Epoch` 暴露连接代数，供订阅方区分「新会话的第一条消息」；`CleanSession` 恒为 true；遗嘱是 `Options.Will func() *Will`，**每次 CONNECT 重新求值**（bdSeq 必须递增），`ParseConnect` 让 Broker 侧能断言线上承诺；**`dropConn` 只对当前连接生效**——旧连接残留 goroutine 晚于重连醒来时只关自己那条死 socket，不会把新连接 state 打成未连接、失败它的在飞 PUBACK 或误伤它的 PING | 70.3% |
 | `internal/mqtt/mqtttest` | 测试封装：`internal/sim/mqtt` 的 `*testing.T` 生命周期 + 等待断言 | 不另写 Broker（两份实现必然长歪）；开关一律走 setup 函数而非直接赋字段；`WaitConnections`/`WaitWills` 让测试能断言「线上到底承诺了什么」（CleanSession、遗嘱 QoS/retain、bdSeq 递增） | — |
 | `internal/runtime` | 唯一编排层 + 后端实现 + 看门狗 + 审计埋点 + 窗口缓存 | 启动/关闭顺序（失败逆序收口）；`configuredState` 与 `runtimeState` 分离；协议/传输匹配在装配期校验；只向驱动与报警引擎注入只读 `cache.Get` 与窗口数据源；北向 OPC UA 启停与热重建；凭据表热替换后旧用户立即失效；MQTT 北向以 `northboundSink` 接口隔离 json 与 sparkplug-b | 81.1% |
-| `cmd/uic` | 单入口：run / sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / mstpread / iec104read / iec101read / mewtocolread / faconread / dnp3read / coapread / knxread / iec61850read / uaread / dlt645read / cjt188read / mbusread / dlmsread / sl651read / toledoread / snmpread / adsread / secsread / mtconnectread / s7blocks / s7upload / instantiate / import / token / check / version | 关闭预算 10 秒；`uaread`、`mbread`、`mcread`、`finsread`、`enipread`、`bacread`、`mstpread`、`iec104read`、`iec101read`、`mewtocolread`、`faconread`、`dnp3read`、`coapread`、`knxread`、`iec61850read`、`dlt645read`、`cjt188read`、`mbusread`、`dlmsread`、`sl651read`、`toledoread`、`snmpread`、`adsread`、`secsread`、`mtconnectread` 是不装第三方客户端即可自证链路的自检工具；`toledoread -raw` 额外打印收帧统计（读到字节/噪声/坏帧/最近帧龄/最近一帧原文）——Toledo 只有推送没有命令可发，线上字节是唯一可观测面；块服务放在 CLI 而不是北向 API（动作重、数据大、归操作系统账号管）；模板实例化与点表导入只产出文件，不在运行期动态生成设备 | — |
+| `cmd/uic` | 单入口：run / sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / mstpread / iec104read / iec101read / mewtocolread / faconread / keyenceread / dnp3read / coapread / knxread / iec61850read / uaread / dlt645read / cjt188read / mbusread / dlmsread / sl651read / toledoread / snmpread / adsread / secsread / mtconnectread / s7blocks / s7upload / instantiate / import / token / check / version | 关闭预算 10 秒；`uaread`、`mbread`、`mcread`、`finsread`、`enipread`、`bacread`、`mstpread`、`iec104read`、`iec101read`、`mewtocolread`、`faconread`、`keyenceread`、`dnp3read`、`coapread`、`knxread`、`iec61850read`、`dlt645read`、`cjt188read`、`mbusread`、`dlmsread`、`sl651read`、`toledoread`、`snmpread`、`adsread`、`secsread`、`mtconnectread` 是不装第三方客户端即可自证链路的自检工具；`toledoread -raw` 额外打印收帧统计（读到字节/噪声/坏帧/最近帧龄/最近一帧原文）——Toledo 只有推送没有命令可发，线上字节是唯一可观测面；块服务放在 CLI 而不是北向 API（动作重、数据大、归操作系统账号管）；模板实例化与点表导入只产出文件，不在运行期动态生成设备 | — |
 
 覆盖率一列是 `go test -cover ./<包>/` 的语句覆盖率（只统计包内测试，不做跨包交叉覆盖），
 随测试增删会有 1% 级的漂移；要看当前值请按 §9.2 的命令重跑。
@@ -1820,6 +1848,7 @@ OPC UA 服务端（同一份点位表的另一个出口）：
 | IEC 60870-5-101 主站 + 内置从站 | ✅ | `internal/codec/iec101`（FT1.2 帧）+ `internal/codec/iec60870`（共享应用层）+ `internal/driver/iec101` + `internal/sim/iec101` + `uic iec101read` + `examples/iec101.json`；只做非平衡式主站 + 串口/串口服务器双承载（不做平衡式、FT1.1、文件传输、时钟同步写路径、带时标命令、选择-执行、分组召唤）；`Read` 真实轮询：每轮请求第 1 级、按周期站总召唤 + 电能量召唤、可选第 2 级；长度只计「控制域+链路地址+ASDU」、校验和从控制域起、单字节帧无地址无控制域；剖面 ORG/CA/IOA 宽度全部走设备标签，非法组合配置期拒绝；总召唤不放在 `Open`，终止只认激活终止与初始化结束（激活确认不算结束）；重传复用同一帧字节避免命令重复执行；写入等应用层激活确认，44..47 按 protocol/address 分类；缓存按点位 ID；点表层用 `WidthNone`（远动地址不表达宽度，布尔量不需要位号，`length` 与位号在导入期拒绝）；内置从站覆盖 FCB 去重、ACD、两级队列、召唤快照与终止类型、命令两段确认 |
 | Mewtocol 主站 + 内置从站 | ✅ | `internal/codec/mewtocol` + `internal/driver/mewtocol` + `internal/sim/mewtocol` + `uic mewtocolread` + `examples/mewtocol.json`；只做计算机链接 ASCII 裸帧 + 串口/串口服务器双承载（不做 FP2-ET-LAN 16 字节封装、二进制变体、`SC`/`SD` 整块置位、扩展头发送）；一帧三种进制：站号两位十进制、数据区地址五位十进制、接点编号「三位十进制字 + 末位十六进制」、T/C 四位十进制；BCC 从 `%` 起算且不含 CR；读用起止地址（不是起点+个数）、写也带结束地址并由数据长度反推；应答只回显前两位命令码；`MaxWords=24`（写侧比读侧更紧）、`MaxContacts=8`（个数位一位）；`Read` 按区拆 span、按 `[min,max]` 合并后每 24 字切一刀、逐点取位；T/C 只走 `RCS`/`RCP`（按字读会按每字 16 点重编号）；布尔量只走 `WCS` 原子单点写，字区布尔量本地拒绝（协议没有位写）；站号 1..99、广播 `FF`，应答校验站号与回显；错误码四类映射到 address/permission/protocol 并区分可重试；三层测试含真实 TCP 回环与两套接点编号 |
 | 永宏 FATEK FACON（FBs）主站 + 内置从站 | ✅ | `internal/codec/facon` + `internal/driver/facon` + `internal/sim/facon` + `uic faconread` + `examples/facon.json`；只做 FACON 裸帧 + 串口/串口服务器 TCP 透传；帧 = `STX + 站号(2 hex) + 命令(2) + 本文 + LRC(2 hex) + ETX`，LRC 从 `STX` 起逐字节累加 mod 256（手册命令 40 示例 `C7` 已复算，**含 STX**）；站号两位**十六进制**（16 号线上 `10`）；**计数在地址之前**；位区单点地址 5 字符（`M0100`）、字区 6 字符（`D00012`/`RT0000`）、位区按字加 `W` 前缀（`WY0008`）；**字数据高字节在前**（R12=10A5H 收 `10A5`，手册示例确认）；命令 44/45 位读写（1~256，`00`→256）、46/47 字读写（1~64）、40 状态、41 RUN/STOP；`Read` 位区按点走 44、字区（含位区按字、字区 bool 读整字取位）走 46 并按 64 字切分；字区 bool 写本地拒绝（协议无原子位写）；站号/命令回显校验；错误码 `0/2/4/5/6/7/9/A` 映射到 address/unsupported/permission/protocol；三层测试含真实 TCP 回环；FINS 的 `d`→`dm` 别名按协议收窄，避免 `d:12` 被误归一化 |
+| 基恩士 KEYENCE KV（上位链路）主站 + 内置从站 | ✅（核心）/ codec 自洽（扩展） | `internal/codec/keyence` + `internal/driver/keyence` + `internal/sim/keyence` + `uic keyenceread` + `examples/keyence.json`；ASCII 一问一答，命令尾 `CR`、应答尾 `CR LF`（**不回显命令**）；握手 `CR`→`CC`、`CQ`→`CF`，未握手发业务命令回 `E1`；`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位；数据格式**定宽** `.U`5/`.S`6（0 带 `+`）/`.H`4/`.D`10/`.L`11/位 1，一次上限 16 位 256、32 位 128；继电器「通道×100+位号」（`R100`=通道 1 位 0、`MR1015`=通道 10 位 15）；**TCP 端口 8501 非 8500**；驱动按原始位模式取数再按点位类型解释（16 位 `.H`、32 位 `.D`、64 位 2×`.D` 低字在前），继电器只做布尔（位读 + `ST`/`RS` 原子位写）、字区 bool 读取位写拒绝；单落点、帧内不带站号、不做 RS-485 多站；**握手/`RDS`/`WRS`/位读/`E0`~`E6`/格式/软元件表为厂商手册逐字节金帧（✅），`ST/RS/STS/RSS/MBS/MWS/MBR/MWR/M0/M1/?K/?M/?E/WRT/RDC/BE/URD/UWR` 与 64 位拼装只证 codec 自洽** |
 | Host Link FINS 主站 + 内置从站 | ✅ | `internal/codec/hostlink` + `internal/driver/hostlink` + `internal/sim/hostlink` + `internal/driver/finscore` + `internal/sim/finsmem` + `uic hostlinkread` + `examples/hostlink.json`；只做 FINS 帧（头码 `FA`）+ 串口/串口服务器双承载（不做 C 模式、跨网长格式）；命令语义抽进 `finscore`/`finsmem` 与 FINS/TCP 共用，同一份点表换个 `protocol`（`fins`↔`hostlink`）就能跑；帧全可打印 ASCII，六件按字节记的事——等待时间一位十六进制、应答 `FA` 后多一格结束码、FCS 含 `@`、正文一字节两字符、单元号两位十进制、直连 ICF=0x00；单次上限读 269 字 / 538 位、写 267 字 / 534 位（读写差两字是字符预算反推，不是随便统一的）；串口出厂 9600-7-E-2（与 Mewtocol 的 8-O-1 相反）；不自动重试（无可靠事务号，重发写可能是脏写），重连交给调度器；错误分信封层结束码（`0x13/0x14/0x18` 修一次永久消失）与 FINS 层结束码（同 FINS/TCP 一张表）；三层测试含真实 TCP 回环、单元号不匹配沉默、FCS 错 0x13 / 格式错 0x14 / 头码错 0x16 |
 | Host Link FINS 的边界 | ⚠️ | 只做 FINS 帧（`FA`），不做 C 模式（`RR`/`RD`/`WD`… 是另一套命令集与 BCD 寻址）；不做跨网长格式（多 12 个路由字段，目标由单元号承载）；不做自动重试（没有可靠事务号，重发一次写可能把同一字写两遍，对「加计数」点位是真实数据错误）；不做多主站 / 令牌传递（单主站模型） |
 | DNP3（IEEE 1815）主站 + 内置从站 | ✅ | `internal/codec/dnp3` + `internal/driver/dnp3` + `internal/sim/dnp3` + `uic dnp3read` + `examples/dnp3.json`；只做 TCP 主站 + 类 0/1/2/3 + CROB + 组 41 直接控制（不做串口、安全认证、文件传输、时间同步写路径、SBO 两段式）；三层各自的确认都必须处理——链路 ACK、传输分片、应用层 CON；带 CON 响应与未请求响应立即回确认，否则从站事件缓冲区会被重发撑爆；`Read` 只查本地最新值表；质量只看低 6 位，二进制 bit7 / 双点 bit6-7 是状态不是品质；双点 0/3 → false + uncertain；两条写路径都检查从站回显（CROB 对象内 status、组 41 末尾 CommandStatus，非零/缺失/解析失败即 protocol）；组 41 对象 = 值 + 1 字节状态（5/3/5/9 字节），请求里也带 status=0；模拟量输出值在发报文前校验能装进选定线格式（越界/带小数/`NaN` 拒绝）；带时标计数器事件（组 22 v5/v6）按 11/9 字节「值+品质+时标」解析；静态编码 → 解析有往返自洽测试，双点 2 位/点与「变体 2 无独立位图」两个易错点各钉了一个用例 |

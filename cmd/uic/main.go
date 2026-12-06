@@ -96,6 +96,7 @@ import (
 	iec101sim "uic/internal/sim/iec101"
 	iec104sim "uic/internal/sim/iec104"
 	iecsim "uic/internal/sim/iec61850"
+	keyencesim "uic/internal/sim/keyence"
 	knxsim "uic/internal/sim/knx"
 	mbussim "uic/internal/sim/mbus"
 	mcsim "uic/internal/sim/mc"
@@ -211,6 +212,7 @@ var commands = map[string]func([]string){
 	"iec101read":         iec101readCmd,
 	"mewtocolread":       mewtocolreadCmd,
 	"faconread":          faconreadCmd,
+	"keyenceread":        keyencereadCmd,
 	"deltaread":          deltareadCmd,
 	"inovancelinkread":   inovancelinkreadCmd,
 	"vigorread":          vigorreadCmd,
@@ -256,7 +258,7 @@ const usageText = `uic — 统一工业通信网关
 用法:
   uic [run] -config config.json [-listen :8080] [-token TOKEN] [-stall-after 15s] [-heartbeat-interval 5s]
   uic -check -config config.json
-  uic sim [-listen 127.0.0.1:15020] [-protocol modbus|s7|opcua|mqtt|mc|fins|hostlink|enip|bacnet|bacnet-mstp|iec104|iec101|mewtocol|facon|dnp3|coap|knx|iec61850|mtconnect|dlt645|cjt188|mbus|dlms|sl651|snmp|ads|secs|toledo]
+  uic sim [-listen 127.0.0.1:15020] [-protocol modbus|s7|opcua|mqtt|mc|fins|hostlink|enip|bacnet|bacnet-mstp|iec104|iec101|mewtocol|facon|keyence|dnp3|coap|knx|iec61850|mtconnect|dlt645|cjt188|mbus|dlms|sl651|snmp|ads|secs|toledo]
   uic mbread -addr 127.0.0.1:1502 -unit 1 -area holding -offset 0 -qty 2
   uic mbread -addr 127.0.0.1:1502 -area holding -offset 5 -write 777
   uic mcread -addr 127.0.0.1:5000 -area d -offset 100 -qty 2
@@ -296,6 +298,10 @@ const usageText = `uic — 统一工业通信网关
   uic faconread -transport serial -port /dev/ttyUSB0 -baud 9600 -dataBits 7 -parity even -stopBits 2 -probe
   uic faconread -addr 127.0.0.1:5000 -area m -offset 100 -qty 8 -type bool
   uic faconread -addr 127.0.0.1:5000 -area m -offset 100 -write on
+  uic keyenceread -addr 127.0.0.1:8501 -area dm -offset 200 -qty 3 [-json] [-raw]
+  uic keyenceread -transport serial -port /dev/ttyUSB0 -baud 9600 -parity none -probe
+  uic keyenceread -addr 127.0.0.1:8501 -area r -offset 1 -bit 0 -qty 4 -type bool
+  uic keyenceread -addr 127.0.0.1:8501 -area dm -offset 200 -write 15025
   uic hostlinkread -addr 127.0.0.1:2000 -unit 0 -area dm -offset 0 -qty 2 [-json]
   uic hostlinkread -transport serial -port /dev/ttyUSB0 -baud 9600 -dataBits 7 -parity even -stopBits 2 -probe
   uic hostlinkread -addr 127.0.0.1:2000 -area cio -offset 0 -bit 3 -write on
@@ -840,7 +846,7 @@ func simCmd(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:15020", "监听地址")
 	size := fs.Int("size", 1024, "寄存器数量")
-	proto := fs.String("protocol", "modbus", "从站协议：modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
+	proto := fs.String("protocol", "modbus", "从站协议：modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
 	pdu := fs.Int("pdu", 480, "S7 协商 PDU 长度（240/480/960）")
 	busAddr := fs.Int("busAddr", 1, "M-Bus：虚拟表计的主地址 0..250")
 	// SECS 专用（只在 -protocol secs 时生效）
@@ -893,6 +899,9 @@ func simCmd(args []string) {
 	case "facon":
 		simFacon(*addr)
 		return
+	case "keyence":
+		simKeyence(*addr)
+		return
 	case "hostlink":
 		simHostLink(*addr)
 		return
@@ -942,7 +951,7 @@ func simCmd(args []string) {
 		return
 	case "modbus":
 	default:
-		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
+		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
 		os.Exit(2)
 	}
 
@@ -1452,6 +1461,37 @@ func simFacon(addr string) {
 	fmt.Printf("           uic faconread -addr %s -area m -offset 100 -qty 8 -type bool\n", srv.Addr())
 	fmt.Println("  Ctrl+C 停止")
 
+	<-ctx.Done()
+	slog.Info("sim_stopped")
+}
+
+// simKeyence 启动内置 KV 上位链路从站（TCP，默认由 -listen 指定）。
+func simKeyence(addr string) {
+	srv, err := keyencesim.NewServer(addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动 KV 从站失败: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// 与 examples/keyence.json 对应的初始值。字区按 16 位字预置；DM0..1 是
+	// 一个 32 位值 0x12345678（低字在前），DM2..3 是 float32 25.5。
+	srv.SetWord("dm", 0, 0x5678)
+	srv.SetWord("dm", 1, 0x1234)
+	srv.SetWord("dm", 2, 0x0000)
+	srv.SetWord("dm", 3, 0x41CC)
+	srv.SetBit("r", 100, true) // 通道 1 位 0
+	srv.SetBit("r", 102, true) // 通道 1 位 2
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("keyence (KV host link) slave listening on %s\n", srv.Addr())
+	fmt.Println("  字区：DM0..DM1=0x12345678（32 位）  DM2..DM3=25.5（float32）")
+	fmt.Println("  位区：R100=on  R102=on（通道 1 位 0/位 2）")
+	fmt.Printf("  自检：   uic keyenceread -addr %s -area dm -offset 0 -qty 4\n", srv.Addr())
+	fmt.Printf("           uic keyenceread -addr %s -area r -offset 1 -bit 0 -qty 4 -type bool\n", srv.Addr())
+	fmt.Println("  Ctrl+C 停止")
 	<-ctx.Done()
 	slog.Info("sim_stopped")
 }

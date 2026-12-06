@@ -627,6 +627,73 @@ func TestPolicyForFacon(t *testing.T) {
 	}
 }
 
+func TestPolicyForKeyence(t *testing.T) {
+	p := PolicyFor("keyence")
+	if p.Width != WidthRegisters {
+		t.Fatalf("width = %v, want WidthRegisters", p.Width)
+	}
+	if !p.AllowRegister || p.AllowSymbol || p.AllowObject || p.AllowFile || p.AllowComputed || p.AllowSelector {
+		t.Fatalf("policy accepts non-register kinds: %+v", p)
+	}
+	for _, area := range []string{"r", "mr", "lr", "cr", "b", "vb", "dm", "w", "em", "t", "c", "tc", "ts", "cc", "cs"} {
+		if !p.RegisterAreas[area] {
+			t.Fatalf("area %q is missing from the whitelist", area)
+		}
+	}
+	for _, area := range []string{"holding", "coil", "db", "ioa", "x", "m", "d"} {
+		if p.RegisterAreas[area] {
+			t.Fatalf("foreign area %q leaked into the whitelist", area)
+		}
+	}
+	// 继电器区不是「bitless」：布尔量必须给位号（r:1.0 = R100）。
+	for _, area := range []string{"r", "mr", "lr", "cr", "b", "vb"} {
+		if p.BitlessAreas[area] {
+			t.Fatalf("relay %q must require a bit, not be bitless", area)
+		}
+	}
+
+	// 继电器：通道 + 位号。r:1.0 = 通道 1 位 0（平面编号 R100）。
+	a, err := ParseAddress("r:1.0", model.TypeBool, "keyence")
+	if err != nil {
+		t.Fatalf("ParseAddress(r:1.0): %v", err)
+	}
+	if a.Area != "r" || a.Offset != 1 || a.Bit != 0 {
+		t.Fatalf("r:1.0 = %+v, want area r offset 1 bit 0", a)
+	}
+	// 继电器布尔量不带位号应在导入期被拒。
+	if _, err := ParseAddress("r:1", model.TypeBool, "keyence"); err == nil {
+		t.Fatal("r:1 as bool should be rejected (needs a bit)")
+	}
+	// 字区数值：dm:200。
+	a, err = ParseAddress("dm:200", model.TypeUint16, "keyence")
+	if err != nil {
+		t.Fatalf("ParseAddress(dm:200): %v", err)
+	}
+	if a.Area != "dm" || a.Offset != 200 || a.Bit != -1 || a.Length != 1 {
+		t.Fatalf("dm:200 = %+v", a)
+	}
+	// 字区 32 位值宽度 2。
+	a, err = ParseAddress("dm:200", model.TypeUint32, "keyence")
+	if err != nil {
+		t.Fatalf("ParseAddress(dm:200 uint32): %v", err)
+	}
+	if a.Length != 2 {
+		t.Fatalf("dm:200 uint32 length = %d, want 2", a.Length)
+	}
+	// 字区上的布尔量：dm:200.3。
+	a, err = ParseAddress("dm:200.3", model.TypeBool, "keyence")
+	if err != nil {
+		t.Fatalf("ParseAddress(dm:200.3): %v", err)
+	}
+	if a.Area != "dm" || a.Offset != 200 || a.Bit != 3 {
+		t.Fatalf("dm:200.3 = %+v", a)
+	}
+	// 写错的区名在导入期被拒。
+	if _, err := ParseAddress("dd:0", model.TypeUint16, "keyence"); err == nil {
+		t.Fatal("dd:0 should be rejected as an unknown area")
+	}
+}
+
 func TestParseAddressMewtocol(t *testing.T) {
 	cases := []struct {
 		name string

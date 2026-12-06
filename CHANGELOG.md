@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **基恩士 KEYENCE KV 上位链路驱动（R4-4b，核心 A 档手册金帧、扩展命令 codec 自洽）**：KV 系列 Host Link
+  （上位リンク）ASCII 一问一答驱动。帧 = `命令 + 空格分隔字段 + CR`，应答尾 `CR LF`（**不回显命令**，靠
+  顺序对帧）；握手 `CR`→`CC`、`CQ`→`CF`，未握手先发业务命令会回 `E1`。数据格式**定宽**：`.U`5 位无符号、
+  `.S`6 位带符号（0 也带 `+`）、`.H`4 位十六进制、`.D`10 位无符号 32 位、`.L`11 位带符号 32 位、位 1 字符；
+  一次读写上限 16 位 256 点、32 位 128 点。继电器区 `R/MR/LR/CR` 是「通道×100+位号」（`R100`=通道 1 位 0、
+  `MR1015`=通道 10 位 15）。**TCP 端口是 8501 不是 8500**。驱动按「原始位模式」取数再按点位类型解释（16 位
+  读 `.H`、32 位读 `.D`、64 位读 2×`.D` 低字在前），继电器只做布尔（位格式读 + `ST`/`RS` 原子置位复位），
+  字区 bool 读整字取位、写拒绝（无原子位写）；单落点、帧内不带站号，不做 RS-485 多站寻址。含纯函数 codec +
+  主站驱动 + 内置从站 + 回环 + `uic keyenceread` 自检 CLI + `uic sim -protocol keyence` + `examples/keyence.json`。
+  **诚实分档**：握手 `CR`/`CQ`、`RDS DM200.S 3`、`WRS DM200.S 3 +15025 -05400 200`、位读 `RDS R100 4`、
+  错误码 `E0`~`E6`、数据格式、27 区软元件表为**厂商手册逐字节金帧（✅）**；`ST/RS/STS/RSS/MBS/MWS/MBR/MWR/
+  M0/M1/?K/?M/?E/WRT/RDC/BE/URD/UWR` 与 64 位拼装按手册语义实现但**无逐字节金帧，只证 codec 自洽**，不冒充
+  真机验证。零 CGO、零第三方依赖，ADR-0010。
 - **永宏 FATEK FBs（FACON）私有协议驱动（R4-4a，A 档，厂商手册核实）**：本仓库又一轮
   「新写 codec」的 A 档——帧事实取自厂商一手手册《Appendix 1 FATEK Communication Protocol》
   （resource.fatek.com）并逐字节复算。帧 = `STX(02) + 站号(2 hex) + 命令(2) + 本文 + LRC(2 hex) + ETX(03)`，

@@ -160,6 +160,19 @@ var (
 	faconBitless = map[string]bool{
 		"x": true, "y": true, "m": true, "s": true, "t": true, "c": true,
 	}
+	// keyenceAreas 是基恩士 KV 上位链路的软元件区：继电器（r/mr/lr/cr/b/vb）、
+	// 字元件（dm/w/em/fm/zf/tm/z/cm/vm）、定时器/计数器（t/tc/ts/c/cc/cs/cth/ctc）。
+	//
+	// 与其它寄存器协议一样是可穷举白名单。注意继电器区的 offset 是**通道号**、
+	// bit 是位号（0..15）：`r:1.0` 就是 R100（通道 1 位 0），与 Mewtocol 的
+	// 「字地址 + 位号」同构，避免把 R100 误当成「第 100 个点」。
+	keyenceAreas = map[string]bool{
+		"r": true, "b": true, "mr": true, "lr": true, "cr": true, "vb": true,
+		"dm": true, "w": true, "em": true, "fm": true, "zf": true,
+		"tm": true, "z": true, "cm": true, "vm": true,
+		"t": true, "tc": true, "ts": true, "c": true, "cc": true, "cs": true,
+		"cth": true, "ctc": true,
+	}
 	// finsAreas 是 FINS 内存区的区名集合：CIO/WR/HR/AR 四个继电器区，
 	// 数据存储器 DM，加上「当前 EM 区」（em）与 13 个 bank（em0..em12）。
 	//
@@ -271,6 +284,19 @@ func PolicyFor(protocol string) AddressPolicy {
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: faconAreas,
 			BitlessAreas: faconBitless, AllowRegister: true,
+		}
+	case "keyence":
+		// 基恩士 KV 上位链路的寄存器型寻址：`区名:偏移[.位号][:长度]`。
+		//
+		// 一个地址 = 一个 16 位字，因此 Width 用 WidthRegisters（与 Modbus
+		// 同语义）：16 位类型长度 1，32 位类型长度 2，64 位长度 4。
+		//
+		// 继电器区（r/mr/lr/cr/b/vb）是「通道 + 位号」：`r:1.0` 就是 R100
+		// （通道 1 位 0），布尔量必须给位号；字区（dm/w/em…）上的布尔量写
+		// `dm:200.3`（读可，写会被驱动拒绝，因为协议没有数据寄存器某一位
+		// 的原子写命令）。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: keyenceAreas, AllowRegister: true,
 		}
 	case "fins", "hostlink":
 		// 寄存器型寻址，与 Mewtocol 同形：`区名:字地址[.位号][:长度]`。
@@ -643,6 +669,10 @@ func splitRegisterPrefix(expr, protocol string) (area string, db int, rest strin
 		"ix", "iy", "id", "sv", "ev",
 		// FACON 区名（m/s/t/c 与上面部分重叠，语义由协议策略裁决）。
 		"m", "s", "rt", "rc", "f",
+		// 基恩士 KV 上位链路软元件区（r/dm/t/c 与上面部分重叠，语义由协议
+		// 策略裁决）。继电器区 offset 是通道、bit 是位号。
+		"b", "mr", "lr", "cr", "vb", "fm", "zf", "tm", "z", "cm", "vm",
+		"tc", "ts", "cc", "cs", "cth", "ctc",
 		// FINS 内存区（FINS/TCP 与 Host Link 共用）。别名 D/W/H/A 在这里
 		// 归一化成规范名，这样点表里写 `d:0` 与 `dm:0` 产出同一个地址，
 		// 与协议 codec 的 Lookup 行为一致。

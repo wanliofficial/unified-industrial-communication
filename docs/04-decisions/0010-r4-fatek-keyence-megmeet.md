@@ -1,6 +1,6 @@
 # ADR-0010｜R4 私有协议②：永宏 FATEK FACON / 基恩士 KV 上位链路 / 麦格米特 Modbus profile
 
-- **状态**：已接受（Accepted，2026-12-06）——子轮 4a（永宏 FACON）已落地并经厂商手册逐字节核实；4b（基恩士 KV 上位链路）、4c（麦格米特 Modbus profile）排期中
+- **状态**：已接受（Accepted，2026-12-06）——子轮 4a（永宏 FACON）已落地并经厂商手册逐字节核实；4b（基恩士 KV 上位链路）已落地（核心命令 A 档手册金帧、扩展命令 codec 自洽）；4c（麦格米特 Modbus profile）排期中
 - **决策日期**：2026-12-06
 - **决策者**：架构组
 - **影响范围**：`internal/codec/facon/`（新 codec）、`internal/driver/facon/`（新驱动）、`internal/sim/facon/`（新从站）、`cmd/uic/faconread.go`（新自检 CLI）、`cmd/uic/main.go`（命令表 / usage / `sim -protocol facon`）、`internal/pointtable/address.go`（facon 地址策略 + FINS 单字母别名按协议收窄）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`（品牌支持表 / 目录表）、`CHANGELOG.md`
@@ -78,7 +78,7 @@
 - **收帧**：无长度字段，唯一边界是 `ETX(0x03)`；`Reader` 丢弃 STX 之前的噪声（防止上一轮迟到应答被当成新应答，导致值永远滞后一轮）。
 - **落地范围**：位区布尔量按点走 44/45；字区（含位区按字、字区上的布尔量）走 46/47。**字区上的布尔点位可读不可写**——协议没有「数据寄存器第 n 位」的写命令，写它只能读字改位再写回（一次非原子写），故明确拒绝并提示按整字写。
 
-### 3.2 基恩士 KV 上位链路（A 档候选，4b 待落地）
+### 3.2 基恩士 KV 上位链路（4b 已落地；核心命令 A 档、扩展命令 codec 自洽）
 
 - **承载**：serial 或 TCP 8501 透传；**ASCII**。
 - **握手**：上位机发 `CR`，PLC 回 `CC`；`CQ`→`CF`（可继续）。`RDS` 批量读、`WRS` 批量写。
@@ -125,7 +125,7 @@ internal/sim/<name>/ ────────► 从站：镜像 codec 的收帧
 | 子轮 | 内容 | 交付证据 |
 |---|---|---|
 | **4a（已完成）** | 永宏 FACON：codec + driver + sim + CLI + 地址策略 + 注册 | 厂商手册金帧 + LRC 变异 + 回环 + `uic faconread` |
-| 4b | 基恩士 KV 上位链路：新 codec + driver + sim + CLI | 手册金帧 + 回环，标「A 档」；核实不到的细节标注 |
+| **4b（已完成）** | 基恩士 KV 上位链路：新 codec + driver + sim + CLI + 地址策略 + 注册 | 核心命令手册金帧（标 `✅`）+ 扩展命令 codec 自洽 + 回环 + `uic keyenceread` |
 | 4c | 麦格米特：Modbus 地址 profile | 复用 modbus 回环 + 地址映射测试 |
 
 ---
@@ -154,7 +154,7 @@ internal/sim/<name>/ ────────► 从站：镜像 codec 的收帧
 ### 5.3 验收标准（R4 整体）
 
 - 4a：FACON 完整 codec + 回环 + 厂商手册金帧，标 `✅ 已验证`。
-- 4b：KV 上位链路 codec + 回环 + 手册金帧，标 `✅`（核实不到的子项显式标注）。
+- 4b：KV 上位链路核心命令（握手/RDS/WRS/位读写/错误码/格式/软元件表）手册金帧标 `✅`；扩展命令（ST/RS/STS/RSS/MBS/MWS/MBR/MWR/M0/M1/?K/?M/?E/WRT/RDC/BE/URD/UWR）与 64 位拼装标「codec 自洽」。
 - 4c：麦格米特 Modbus profile 可读可写，复用 modbus 回环与地址映射测试。
 - 无新依赖、零 CGO、三平台交叉编译通过；README/CHANGELOG 诚实反映各子轮证据强度。
 
@@ -196,9 +196,17 @@ internal/sim/<name>/ ────────► 从站：镜像 codec 的收帧
 - **注册与 CLI**：`runtime.RegisterBuiltins` 注册 `facondrv.New()`（`TestRegisterBuiltinsFacon`）；`uic faconread`（serial/TCP、`-station`、`-area/-offset/-bit/-qty/-type`、`-write`、`-probe`、`-json/-raw`）+ `uic sim -protocol facon`；span 构造单测。
 - **诚实边界**：帧事实全部来自厂商一手手册并逐字节核实；回环只证明「主站 codec 与内置从站自洽」，**不代表已在某台真机上验证**。手册示例之外的命令/地址边界标为「codec 自洽」。
 
-### 8.2 子轮 4b：基恩士 KV 上位链路（排期中）
+### 8.2 子轮 4b：基恩士 KV 上位链路（2026-12-06，已完成）
 
-> 待实现后按子轮补记：核实手册版本、命令正文布局、地址宽度、批量上限、数据打包、金帧来源与验证证据。
+- **证据分档（本子轮最关键的诚实边界）**：KV 一手资料是厂商上位链路手册的命令页 + 数据格式页，但它**不像 FACON 那样对每条命令都给逐字节示例**。因此本子轮把实现分成两档，绝不混为一谈：
+  - **A 档｜手册逐字节金帧（标 `✅`）**：握手 `CR`→`CC`、断开 `CQ`→`CF`；连续读 `RDS DM200.S 3`；连续写 `WRS DM200.S 3 +15025 -05400 200`；位读 `RDS R100 4`（`1 0 1 0`）；错误应答 `E0`~`E6`；数据格式 `.U/.S/.H/.D/.L/位` 的定宽与符号；软元件表（27 区）。这些都在 `codec/keyence/keyence_test.go` 里逐字节断言（手册 §5-17~§5-23、§5-32）。
+  - **扩展档｜按手册语义实现、无逐字节金帧（标「codec 自洽」，不标 `✅`）**：`ST`/`RS`/`STS`/`RSS` 强制置位复位、`MBS`/`MWS`/`MBR`/`MWR` 位批、`M0`/`M1` 监视、`?K`/`?M`/`?E` 查询、`WRT`/`RDC`/`BE`、`URD`/`UWR`。这些命令的帧布局按手册命令表与社区逐字符测试重建，但**没有厂商原样示例可逐字节比对**，故只在 sim 回环里证明「主站 codec 与内置从站自洽」，不冒充真机验证。
+- **codec** `internal/codec/keyence`：`frame.go`（命令码、`CR`/`CRLF` 定界、`E0`~`E6`、`MaxFrame`）、`device.go`（27 区软元件表 + 格式表 + `Lookup`/`Keys`/`DeviceText`/`MaxBits=256`/`maxPoints`）、`request.go`（`parseDevice` 最长合法区码前缀切分 + `ParseRequest`/`Build*`）、`response.go`（`ParseResponse`/`Build*`/`EncodeValues`/`DecodeValues`/T·C 三值 `EncodeTimerCounter`）、`value_format.go`（定宽+符号）、`io.go`（按 `CR` 切帧、丢开头 `CR`/`LF` 噪声、溢出保护）。变异体覆盖计数越界、未知区/格式、写计数不符、字区强制置位被拒、未知命令、空应答、`.D`/`.L` 宽度、值域。
+- **driver** `internal/driver/keyence`：值一律以「原始位模式」读写再由点位类型解释——16 位读 `.H`、32 位读 `.D`、64 位读 2 个 `.D`（低字在前，codec 自洽），PLC 内部完成 32 位高低字拼装以绕开字序争议；继电器区（r/mr/lr/cr/b/vb）只做布尔（位格式读 + ST/RS 原子位写），字区数值走 `.U`/`.D`，字区上的 bool 可读（读字取位）**写一律拒** `ErrUnsupported`（无原子位写）；无站号（帧内不带）；serial + TCP 8501 透传双承载；`Open` 可选握手 `CR`→`CC`（`labels.options` 的 `handshake`/`gap`）。
+- **sim** `internal/sim/keyence`：字区/继电器内存表，复用 codec 的 `ParseRequest`/`Build*`；`.D` 低字在前、T/C 三值、TS/CS 写回 `E4`；回环覆盖 16/32/64 位、int16 负、float32、继电器往返、字区 bool 读/写拒绝、Probe、`E4`→Permission、继电器数值拒绝、原始握手/查询、T/C 三值。
+- **地址策略**：`pointtable.PolicyFor("keyence")`（`WidthRegisters`、keyence 区白名单；继电器 `r:1.0` = 通道 1 位 0 = 平面编号 R100，非 bitless，布尔必须给位号）；`TestPolicyForKeyence` 钉死 `r:1.0`/`dm:200`/`dm:200.3` 与外来区拦截。
+- **注册与 CLI**：`runtime.RegisterBuiltins` 注册 `keyencedrv.New()`（`TestRegisterBuiltinsKeyence`）；`uic keyenceread`（serial/TCP、`-area/-offset/-bit/-qty/-type`、`-write`、`-probe`、`-handshake`、`-json/-raw`）+ `uic sim -protocol keyence`；`examples/keyence.json` 与 sim 预置值对应（DM0..1=0x12345678、DM2..3=25.5、R100/R102 on），经 `TestExamplesAreValid` 校验。
+- **诚实边界**：A 档命令事实来自厂商手册并逐字节核实；扩展命令与 64 位/多字拼装仅证「codec 自洽」。回环只证明「主站 codec 与内置从站自洽」，**不代表已在某台真机上验证**；单落点（不做 RS-485 多站站号寻址）是明确限制。
 
 ### 8.3 子轮 4c：麦格米特 Modbus profile（排期中）
 

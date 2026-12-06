@@ -57,6 +57,7 @@ import (
 	iec61850drv "uic/internal/driver/iec61850"
 	ineasydrv "uic/internal/driver/ineasy"
 	inovancelinkdrv "uic/internal/driver/inovancelink"
+	keyencedrv "uic/internal/driver/keyence"
 	knxdrv "uic/internal/driver/knx"
 	mbusdrv "uic/internal/driver/mbus"
 	mcdrv "uic/internal/driver/mc"
@@ -324,6 +325,7 @@ func RegisterBuiltins() error {
 			weconprivatedrv.New(),
 			xinjedrv.New(),
 			facondrv.New(),
+			keyencedrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

@@ -64,3 +64,21 @@ func TestRegisterBuiltinsFacon(t *testing.T) {
 		t.Fatalf("Meta().ID = %q", d.Meta().ID)
 	}
 }
+
+// TestRegisterBuiltinsKeyence 注册后能按 ID 取到 keyence（基恩士 KV 上位链路）
+// 驱动。
+func TestRegisterBuiltinsKeyence(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("keyence")
+	if !ok {
+		t.Fatal("driver.Get(\"keyence\") 未注册")
+	}
+	if d.Meta().ID != "keyence" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+	if d.Meta().Capabilities.Read != driver.CapSupported || d.Meta().Capabilities.Write != driver.CapSupported {
+		t.Fatalf("capabilities = %+v", d.Meta().Capabilities)
+	}
+}
