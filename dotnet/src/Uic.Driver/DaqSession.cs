@@ -29,6 +29,17 @@ public interface IDeviceSession : IAsyncDisposable
 }
 
 /// <summary>
+/// 过渡期写入载荷：Snet 的 <c>IWrite</c> 只给「地址名 → object」，而 Modbus 这类驱动
+/// 还要 area/offset/bit/fileId/ByteOrder/寄存器数才能组帧。把完整 <see cref="PointRef"/>
+/// 随值一起放进 tuple 的值位，驱动解包后直接拿到点位声明。
+///
+/// 为什么用 tuple 值位而不是 <c>WriteModel</c> 重载：<c>DaqAbstract.WriteAsync(WriteModel)</c>
+/// 会先经 <c>ByteConverter</c> 归一化，数组会被压成字符串、字符串编码也会被改写；
+/// 这里需要的是**原样的 domain 值**，由驱动按点位类型自己转。
+/// </summary>
+public sealed record PointWrite(PointRef Point, object? Value);
+
+/// <summary>
 /// <see cref="IDeviceSession"/> 的默认实现：一个 <see cref="SnetInterface.IDaq"/> + 三段映射。
 ///
 /// 三段：
@@ -106,7 +117,7 @@ public sealed class DaqSession : IDeviceSession
         var payload = new ConcurrentDictionary<string, (object value, SnetEnum.EncodingType? encodingType)>(
             StringComparer.Ordinal);
         foreach (var cmd in commands)
-            payload[cmd.Point.Id] = (ToObject(cmd.Value), null);
+            payload[cmd.Point.Id] = (new PointWrite(cmd.Point, ToObject(cmd.Value)), null);
 
         var result = await _daq.WriteAsync(payload, ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
@@ -166,6 +177,11 @@ public sealed class DaqSession : IDeviceSession
                 AddressDataType = MapDataType(p.DataType),
                 // Snet 的 Length 是「元素个数」，标量为 1（与寄存器数无关，寄存器数随类型变）。
                 Length = (ushort)Math.Max(1, p.Elements),
+                // Snet 的 AddressDetails 只有名字/类型/元素数，表达不了 area/offset/bit/fileId、
+                // ByteOrder 与寄存器数。协议驱动需要这些才能组帧，故把完整点位随请求带走。
+                // 这不是「把引擎模型泄漏给 Snet」，而是过渡期唯一的无损承载点；1c 迁完
+                // Point.AddressName 后再收口。
+                AddressExtendParam = p,
             });
         }
         return new SnetData.Address { AddressArray = array };
@@ -197,6 +213,9 @@ public sealed class DaqSession : IDeviceSession
     {
         SnetEnum.QualityType.Normal => Quality.Good,
         SnetEnum.QualityType.None => Quality.Uncertain,
+        // 地址/数据类型错误是「这个点配错了」，不是「设备坏了」：必须单独保留，
+        // 否则它会和其它坏值一起参与熔断，把一个配错的点位放大成整台设备离线。
+        SnetEnum.QualityType.DataTypeError => Quality.AddressError,
         _ => Quality.Bad,
     };
 
@@ -211,6 +230,8 @@ public sealed class DaqSession : IDeviceSession
         {
             case null:
                 return null;
+            case PointWrite write:
+                return ToDataValue(write.Value, type);
             case DataValue dv:
                 return dv;
             case bool b:

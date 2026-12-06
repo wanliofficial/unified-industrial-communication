@@ -392,13 +392,14 @@ internal static class Program
     }
 
     /// <summary>
-    /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 只注册 virtual；
-    /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1b 逐个搬过来。
+    /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 注册 virtual，1b 起逐协议搬入；
+    /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1c 旧表删空。
     /// </summary>
     private static DaqRegistry CreateDaqs()
     {
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
+        daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
         return daqs;
     }
 

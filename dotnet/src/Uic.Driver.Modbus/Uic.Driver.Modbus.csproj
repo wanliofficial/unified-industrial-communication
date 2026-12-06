@@ -8,5 +8,8 @@
     <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
     <ProjectReference Include="..\Uic.Codec.Modbus\Uic.Codec.Modbus.csproj" />
     <ProjectReference Include="..\Uic.Transport\Uic.Transport.csproj" />
+    <!-- 新形态 ModbusDaq : DaqAbstract<O,D> 需要 Snet 的模型与抽象基类。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+    <ProjectReference Include="..\Uic.Snet.Core\Uic.Snet.Core.csproj" />
   </ItemGroup>
 </Project>

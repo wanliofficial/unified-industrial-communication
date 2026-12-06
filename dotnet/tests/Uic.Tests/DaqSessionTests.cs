@@ -63,6 +63,16 @@ internal static class DaqSessionTests
         t.Equal(SnetEnum.DataType.Double, array[2].AddressDataType, "float64→Double");
         t.Equal((ushort)1, array[0].Length, "标量 Length=1");
         t.Equal((ushort)3, array[2].Length, "三元素数组 Length=3（元素个数，不是寄存器数）");
+
+        // AddressExtendParam 是协议驱动的「无损承载点」：area/offset/bit/fileId/
+        // ByteOrder/寄存器数都只能从这里拿。拿不到驱动就没法组帧（Modbus 的窗口、字节序全靠它）。
+        // 去掉 AddressExtendParam = p 后，这里会立刻 FAIL，而不是等到某个协议驱动悄悄读空。
+        t.Ok(array[0].AddressExtendParam is PointRef embedded
+                && embedded.Id == "p1"
+                && embedded.Address.Kind == AddressKind.Register
+                && embedded.Address.Area == "holding"
+                && embedded.Address.Offset == 0,
+            "AddressExtendParam 带着完整点位（area/offset/寄存器数/字节序）");
     }
 
     /// <summary>
@@ -116,6 +126,10 @@ internal static class DaqSessionTests
         t.Equal(Quality.Uncertain, await QualityFor(t, SnetEnum.QualityType.None), "None→Uncertain");
         t.Equal(Quality.Bad, await QualityFor(t, SnetEnum.QualityType.Exception), "Exception→Bad");
         t.Equal(Quality.Bad, await QualityFor(t, SnetEnum.QualityType.ParseError), "ParseError→Bad");
+        // DataTypeError 是「配错了，不是设备坏了」：必须单独折成 address_error，
+        // 否则一个地址错的点位会和链路故障一起把整台设备推进熔断。
+        t.Equal(Quality.AddressError, await QualityFor(t, SnetEnum.QualityType.DataTypeError),
+            "DataTypeError→AddressError（不参与熔断）");
     }
 
     private static async Task ReadFailureMarksAllBad(TestContext t)

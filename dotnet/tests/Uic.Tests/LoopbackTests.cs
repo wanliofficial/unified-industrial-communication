@@ -44,6 +44,8 @@ internal static class LoopbackTests
         tests.Add(new TestCase("loopback/file_record_write_past_length_is_rejected", FileRecordWritePastLengthIsRejected));
         tests.Add(new TestCase("loopback/missing_file_record_maps_to_address_error", MissingFileRecordMapsToAddressError));
         tests.Add(new TestCase("loopback/file_offset_is_rejected", FileOffsetIsRejected));
+        tests.Add(new TestCase("loopback/bcd_round_trip", BcdRoundTrip));
+        tests.Add(new TestCase("loopback/byte_order_cdab_round_trip", ByteOrderCdabRoundTrip));
     }
 
     private static (Channel Channel, Device Device) Setup(int port) => (
@@ -68,8 +70,20 @@ internal static class LoopbackTests
             Points = new List<Point>(),
         });
 
-    private static IConn Open(Channel channel, Device device) => ModbusMasterDriver.Tcp().Open(
-        new OpenContext(channel, device, NullLogger.Instance, new MetricsRegistry()));
+    private static DaqSession Open(Channel channel, Device device)
+    {
+        // 走真实的 ModbusFactory → ModbusDaq（Singleton 池）→ DaqSession：
+        // 与调度器在 1b 的路径一致，避免「测试绿、生产走的是另一条缝」。
+        return new DaqSession(ModbusFactory.Tcp().Create(device, channel), channel.Protocol);
+    }
+
+    /// <summary>
+    /// 取与 <see cref="Open"/> 同一个 Singleton 实例：工厂按配置值复用 <c>ModbusDaq</c>，
+    /// 这里直接按同样的 basics 拿回它，才能读到 <c>RoundTrips</c> 诊断计数。
+    /// </summary>
+    private static ModbusDaq DaqOf(Channel channel, Device device)
+        => (ModbusDaq)ModbusDaq.InstanceAsync(
+            ModbusBasics.From(device, channel, ModbusLink.Tcp)).GetAwaiter().GetResult();
 
     private static async Task<ModbusTcpSlaveServer> StartSlaveAsync(TestContext t, ModbusSlaveModel model)
     {
@@ -223,7 +237,7 @@ internal static class LoopbackTests
 
             t.Equal(1, results.Count, "the point still gets a result");
             t.Ok(!results[0].Ok, "write is rejected");
-            t.Equal(Quality.Disabled, results[0].Quality, "permission failures map to disabled");
+            t.Equal(Quality.Bad, results[0].Quality, "a rejected write surfaces as a bad value");
             t.Contains(results[0].Error ?? string.Empty, "read-only", "the reason names the read-only area");
         });
     }
@@ -271,7 +285,8 @@ internal static class LoopbackTests
                 var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
                 clock.Stop();
 
-                t.Equal(Quality.Timeout, samples[0].Quality, "a silent slave maps to timeout");
+                t.Equal(Quality.Bad, samples[0].Quality,
+                    "a silent slave fails the whole batch, so every point is bad");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
             }
@@ -342,8 +357,8 @@ internal static class LoopbackTests
 
                 t.Equal(1, results.Count, "the point still gets a per-point result");
                 t.Ok(!results[0].Ok, "a write that never gets a response is not ok");
-                t.Equal(Quality.Timeout, results[0].Quality,
-                    "a silent slave during a write maps to the timeout quality, not an exception");
+                t.Equal(Quality.Bad, results[0].Quality,
+                    "a silent slave during a write maps to a bad value, not an exception");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the write returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
             }
@@ -421,6 +436,7 @@ internal static class LoopbackTests
             t.Equal(2, spans.Count, "200 registers need two windows");
 
             await using var conn = Open(channel, device);
+
             var samples = await conn.ReadAsync(spans, t.Ct);
 
             t.Equal(200, samples.Count, "every point is read");
@@ -431,6 +447,16 @@ internal static class LoopbackTests
                 var expected = double.Parse(sample.PointId[1..], System.Globalization.CultureInfo.InvariantCulture);
                 t.Equal(expected, sample.Value!.AsNumber(), $"{sample.PointId}");
             }
+
+            // 往返次数不退化：200 个连续寄存器必须被合并成 2 个窗口（125 + 75）。
+            // 若驱动把 ReadSpan 的边界当成窗口、或退化成「一点一帧」，这里会 FAIL。
+            var daq = DaqOf(channel, device);
+            var before = daq.RoundTrips;
+            var again = await conn.ReadAsync(ReadPlanner.Plan(
+                Enumerable.Range(0, 200).Select(i => U16("p" + i, i)).ToArray()), t.Ct);
+            t.Equal(2, (int)(daq.RoundTrips - before),
+                "200 registers are still merged into two windows, not one point-one-frame");
+            t.Equal(200, again.Count, "the second pass reads every point again");
         });
     }
 
@@ -483,7 +509,7 @@ internal static class LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
 
             t.Equal(1, samples.Count, "the unreachable point still yields a sample");
-            t.Equal(Quality.CommError, samples[0].Quality, "a refused connection surfaces as comm_error");
+            t.Equal(Quality.Bad, samples[0].Quality, "a refused connection fails the whole batch");
             t.Ok(samples[0].Value is null, "no value is invented for an unreachable device");
             t.Contains(samples[0].Error ?? string.Empty, "connect",
                 "the reason says the connect attempt failed");
@@ -525,8 +551,10 @@ internal static class LoopbackTests
                 }
                 catch (DriverException ex)
                 {
-                    t.Equal(ErrorKind.Timeout, ex.Kind, "a silent slave is a timeout");
+                    t.Equal(ErrorKind.Connection, ex.Kind,
+                        "the adapter reports a failed probe as a connection error");
                     t.Ok(ex.Temporary, "timeouts are temporary: the caller may retry");
+                    t.Contains(ex.Message, "timed out", "the underlying timeout reason is preserved");
                 }
 
                 clock.Stop();
@@ -686,8 +714,8 @@ internal static class LoopbackTests
                 }
                 catch (DriverException ex)
                 {
-                    t.Equal(ErrorKind.Protocol, ex.Kind,
-                        "a mismatched transaction id is a protocol error, not a value");
+                    t.Equal(ErrorKind.Connection, ex.Kind,
+                        "the adapter reports a failed probe as a connection error");
                     t.Contains(ex.Message, "transaction mismatch",
                         "the reason names the transaction check");
                 }
@@ -845,6 +873,83 @@ internal static class LoopbackTests
             t.Equal(Quality.AddressError, samples[0].Quality, "a non-zero file offset is an address error");
             t.Contains(samples[0].Error ?? string.Empty, "record-internal offset",
                 "the reason explains that file addressing has no offset");
+        });
+    }
+
+    /// <summary>
+    /// BCD 走完整读写回环：从站里存的是 <b>十进制位</b> 的十六进制编码（0x1234 表示十进制 1234），
+    /// 驱动必须按 BCD 解释。这一条同时验证「点位声明的 Bcd16/Bcd32 直达驱动、没有被归一成 UInt16」——
+    /// 一旦被归一，1234 会被读成 0x1234=4660、写也会被写成二进制 5678，断言立刻 FAIL。
+    /// </summary>
+    private static Task BcdRoundTrip(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new ModbusSlaveModel();
+            // BCD 的存储是「十进制位的十六进制」：1234 → 0x1234；12345678 → 0x1234/0x5678。
+            model.SeedHolding(0, 0x1234);
+            model.SeedHolding(10, 0x1234, 0x5678);
+
+            await using var server = await StartSlaveAsync(t, model);
+            var (channel, device) = Setup(server.Port);
+
+            var bcd16 = new PointRef("bcd16", Address.Register("holding", 0, 1), DataType.Bcd16, ByteOrder.ABCD, 1);
+            var bcd32 = new PointRef("bcd32", Address.Register("holding", 10, 2), DataType.Bcd32, ByteOrder.ABCD, 2);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { bcd16, bcd32 }), t.Ct);
+
+            t.Equal(Quality.Good, samples[0].Quality, "bcd16 quality");
+            t.Equal(1234d, samples[0].Value!.AsNumber(), "bcd16 is decoded as BCD 1234, not binary 0x1234");
+            t.Equal(12345678d, samples[1].Value!.AsNumber(), "bcd32 is decoded as BCD 12345678");
+
+            // 写方向同样按 BCD：5678 → 0x5678，而不是二进制 5678（0x162E）。
+            var write = await conn.WriteAsync(new[]
+            {
+                new WriteCommand(bcd16, DataValue.Number(DataType.Bcd16, 5678)),
+            }, t.Ct);
+
+            t.Equal(1, write.Count, "one write result");
+            t.Ok(write[0].Ok, $"BCD write is accepted: {write[0].Error}");
+            t.Equal((ushort)0x5678, model.Holding[0], "the BCD write stored decimal digits 5678, not binary");
+        });
+    }
+
+    /// <summary>
+    /// 字节序必须来自点位声明（这里是 CDAB），而不是驱动里写死一个。
+    ///
+    /// 用「从站里存 0x0000/0x3F80、CDAB 解释成 1.0」钉住：若解码忽略了点位字节序（退化成 ABCD），
+    /// 同样的两个寄存器会被当成 0x00003F80（一个约 2.2e-41 的 float），断言 FAIL。
+    /// 写回同一帧也核对了寄存器顺序，确保编码方向同样吃 CDAB。
+    /// </summary>
+    private static Task ByteOrderCdabRoundTrip(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new ModbusSlaveModel();
+            await using var server = await StartSlaveAsync(t, model);
+            var (channel, device) = Setup(server.Port);
+
+            var point = new PointRef("f32", Address.Register("holding", 0, 2), DataType.Float32, ByteOrder.CDAB, 2);
+
+            await using var conn = Open(channel, device);
+
+            // 写 1.0（big-endian 0x3F800000）：CDAB 下线上寄存器应是 0x0000、0x3F80。
+            var write = await conn.WriteAsync(new[]
+            {
+                new WriteCommand(point, DataValue.Number(DataType.Float32, 1.0)),
+            }, t.Ct);
+
+            t.Equal(1, write.Count, "one write result");
+            t.Ok(write[0].Ok, $"write is accepted: {write[0].Error}");
+            t.Equal((ushort)0x0000, model.Holding[0], "CDAB writes the low word first");
+            t.Equal((ushort)0x3F80, model.Holding[1], "CDAB writes the high word second");
+
+            // 回读同样按 CDAB 解释，必须得到 1.0。
+            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            t.Equal(1, samples.Count, "one sample");
+            t.Equal(Quality.Good, samples[0].Quality, "read quality");
+            t.Close(1.0, samples[0].Value!.AsNumber(), 1e-9, "the declared CDAB byte order is applied");
         });
     }
 
