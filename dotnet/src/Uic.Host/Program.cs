@@ -401,6 +401,7 @@ internal static class Program
         daqs.Register(new VirtualFactory());
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
         daqs.Register(new S7Factory());
+        daqs.Register(new BacnetFactory());
         return daqs;
     }
 

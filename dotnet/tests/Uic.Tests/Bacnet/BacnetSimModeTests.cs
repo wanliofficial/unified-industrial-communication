@@ -6,7 +6,6 @@ using Uic.Driver;
 using Uic.Driver.Bacnet;
 using Uic.Engine;
 using Uic.Host;
-using Uic.Obs;
 
 namespace Uic.Tests;
 
@@ -54,8 +53,7 @@ internal static class BacnetSimModeTests
             foreach (var point in device.Points)
                 t.Equal(AddressKind.Object, point.Address.Kind, $"{point.Id} uses object addressing");
 
-            await using var conn = new BacnetMasterDriver().Open(
-                new OpenContext(channel, device, NullLogger.Instance, new MetricsRegistry()));
+            await using var conn = new DaqSession(new BacnetFactory().Create(device, channel), channel.Protocol);
 
             // 探活先过：配置里的 deviceInstance 必须与从站 I-Am 里的一致。
             await conn.ProbeAsync(t.Ct);

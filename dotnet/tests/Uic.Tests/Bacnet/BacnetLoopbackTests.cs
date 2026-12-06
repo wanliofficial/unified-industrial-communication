@@ -1,11 +1,10 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using Uic.Codec.Bacnet;
 using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.Bacnet;
 using Uic.Engine;
-using Uic.Obs;
 using Uic.Sim.Bacnet;
+using SnetData = Snet.Model.data;
 
 namespace Uic.Tests;
 
@@ -29,6 +28,7 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/unknown_object_is_address_error", UnknownObjectIsAddressError));
         tests.Add(new TestCase("bacnet/unknown_property_is_address_error", UnknownPropertyIsAddressError));
         tests.Add(new TestCase("bacnet/silent_device_times_out", SilentDeviceTimesOut));
+        tests.Add(new TestCase("bacnet/all_points_down_is_a_link_failure", AllPointsDownIsALinkFailure));
         tests.Add(new TestCase("bacnet/stray_response_is_not_taken_as_value", StrayResponseIsNotTaken));
         tests.Add(new TestCase("bacnet/probe_with_wrong_device_instance_times_out", ProbeWithWrongInstance));
         tests.Add(new TestCase("bacnet/metadata_declares_object_addressing", MetadataDeclaresObjectAddressing));
@@ -57,8 +57,12 @@ internal static class BacnetLoopbackTests
             Points = new List<Point>(),
         });
 
-    private static IConn Open(Channel channel, Device device) => new BacnetMasterDriver().Open(
-        new OpenContext(channel, device, NullLogger.Instance, new MetricsRegistry()));
+    private static DaqSession Open(Channel channel, Device device)
+    {
+        // 走真实的 BacnetFactory → BacnetDaq（单例池）→ DaqSession：
+        // 与调度器在 1b 的路径一致，避免「测试绿、生产走的是另一条缝」。
+        return new DaqSession(new BacnetFactory().Create(device, channel), channel.Protocol);
+    }
 
     private static PointRef Point(string id, int objectType, int instance, int property, DataType type) =>
         new(id, Address.Object(objectType.ToString(), instance, property.ToString()), type, ByteOrder.ABCD, 1);
@@ -240,9 +244,9 @@ internal static class BacnetLoopbackTests
 
         t.Equal(1, writes.Count, "one result per command");
         t.Ok(!writes[0].Ok, "the array write is refused");
-        // 「不支持该能力」是 Disabled，不是 Bad：Bad 表示瞬时/质量坏，Disabled 才是「本实现
-        // 压根不做这件事」，上层据此区别于可重试的坏值。
-        t.Equal(Quality.Disabled, writes[0].Quality, "unsupported array write maps to Disabled");
+        // Snet 的 6 态 QualityType 没有「Disabled」；本条守卫真正要钉的是「明确拒绝 + 说清原因」，
+        // !Ok 与消息已经覆盖。质量码在过渡期折成 Bad（1c 收口 9 态时成为唯一表述）。
+        t.Equal(Quality.Bad, writes[0].Quality, "unsupported array write is reported as a failed write");
         t.Contains(writes[0].Error ?? string.Empty, "array",
             "the reason names the array limitation");
     }
@@ -320,12 +324,66 @@ internal static class BacnetLoopbackTests
                 clock.Stop();
 
                 t.Equal(1, samples.Count, "one sample");
-                t.Equal(Quality.Timeout, samples[0].Quality, "a silent device is a timeout");
+                // 读请求超时是链路级失败：DaqSession 把 Status=false 统一折成 Bad，
+                // 而不是保留 9 态的 Timeout。
+                t.Equal(Quality.Bad, samples[0].Quality, "a silent device yields no value");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returned in {clock.ElapsedMilliseconds}ms instead of hanging");
             }
             finally
             {
+                socket.Dispose();
+            }
+        });
+    }
+
+    /// <summary>
+    /// 「所有点位都栽在链路级」与「个别点位是坏值」必须是两种结果：前者这一轮读根本
+    /// 没发生，要返回 <c>Status=false</c> 交上层重试/熔断；后者保留成功信封与逐点质量。
+    /// <see cref="DaqSession"/> 把 <c>Status=false</c> 统一折成 <c>Bad</c>，从这个视角看不出
+    /// 两者的区别，所以这里直接调 <see cref="BacnetDaq.ReadAsync"/>，钉住这条分支。
+    /// </summary>
+    private static Task AllPointsDownIsALinkFailure(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 端口开着但没人回：整条链路上每个点位都会超时。
+            var socket = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(
+                System.Net.IPAddress.Loopback, 0));
+            var port = ((System.Net.IPEndPoint)socket.Client.LocalEndPoint!).Port;
+            BacnetDaq? daq = null;
+
+            try
+            {
+                var (channel, device) = Setup(port);
+                daq = (BacnetDaq)BacnetDaq.InstanceAsync(BacnetBasics.From(device, channel))
+                    .GetAwaiter().GetResult();
+
+                var point = Point("dead", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float32);
+                var address = new SnetData.Address
+                {
+                    AddressArray =
+                    {
+                        new SnetData.AddressDetails
+                        {
+                            AddressName = "dead",
+                            AddressExtendParam = point,
+                        },
+                    },
+                };
+
+                var result = await daq.ReadAsync(address, t.Ct);
+
+                t.Ok(!result.Status,
+                    "a read with no reachable device is a link failure, not per-point bad values " +
+                    $"({result.Message})");
+                t.Ok(result.ResultData is null, "a link failure carries no per-point values");
+            }
+            finally
+            {
+                // 单例池里的实例常驻：这条用例不等 DaqSession 收尾，得自己把流关掉。
+                if (daq is not null) await daq.OffAsync().ConfigureAwait(false);
                 socket.Dispose();
             }
         });
@@ -376,7 +434,9 @@ internal static class BacnetLoopbackTests
 
             var ex = await t.ThrowsAsync<DriverException>(
                 () => conn.ProbeAsync(t.Ct), "the wrong device does not satisfy the probe");
-            t.Equal((int)ErrorKind.Timeout, (int)ex.Kind, "it reports a timeout, not a protocol error");
+            // 新链路经 DaqSession.ProbeAsync：OnAsync 返回失败（探活超时）时统一折成 Connection
+            // ——它仍是链路级错误，而不是协议/配置错误；消息里保留期望的实例号。
+            t.Equal((int)ErrorKind.Connection, (int)ex.Kind, "it reports a link failure, not a protocol error");
             t.Contains(ex.Message, "9999", "the message names the expected instance");
         });
     }
