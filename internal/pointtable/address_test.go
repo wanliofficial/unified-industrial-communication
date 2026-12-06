@@ -1331,6 +1331,20 @@ func TestPolicyForAbbRWS(t *testing.T) {
 	}
 }
 
+func TestPolicyForKuka(t *testing.T) {
+	// 库卡骨架：纯符号占位策略，供配置校验不误伤；骨架无真实驱动行为。
+	p := PolicyFor("kuka")
+	if !p.AllowSymbol {
+		t.Fatalf("kuka must accept symbol addresses: %+v", p)
+	}
+	if p.AllowRegister || p.AllowObject || p.AllowComputed {
+		t.Fatalf("kuka accepts other address kinds: %+v", p)
+	}
+	if p.Width != WidthNone {
+		t.Fatalf("kuka width = %v, want WidthNone (skeleton placeholder)", p.Width)
+	}
+}
+
 func TestParseAddressAbbRWS(t *testing.T) {
 	cases := []struct {
 		name string

@@ -60,6 +60,7 @@ import (
 	inovancelinkdrv "uic/internal/driver/inovancelink"
 	keyencedrv "uic/internal/driver/keyence"
 	knxdrv "uic/internal/driver/knx"
+	kukadrv "uic/internal/driver/kuka"
 	mbusdrv "uic/internal/driver/mbus"
 	mcdrv "uic/internal/driver/mc"
 	megmeetdrv "uic/internal/driver/megmeet"
@@ -328,6 +329,7 @@ func RegisterBuiltins() error {
 			xinjedrv.New(),
 			facondrv.New(),
 			keyencedrv.New(),
+			kukadrv.New(),
 			megmeetdrv.New(),
 			abbdrv.New(),
 		} {

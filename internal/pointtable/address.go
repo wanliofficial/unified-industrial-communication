@@ -441,6 +441,12 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 让驱动在 Open 期拒绝整条点位。驱动另有一张封闭资源表，表外路径在
 		// Open 期即报错（见 ADR-0011）。
 		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
+	case "kuka":
+		// 库卡 KUKA 骨架。KUKA 常见接入（VarProxy / EKRL / KRL-over-Ethernet）
+		// 多按**变量名/符号**寻址，且各变体寻址形态彼此不同。这里给一个最保守的
+		// 纯符号策略占位：具体语义待一手帧规范确认。骨架无真实驱动行为，策略只是
+		// 让配置校验不误伤（见 ADR-0012）。
+		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
 	case "bacnet", "bacnet-mstp":
 		// 对象属性寻址：`analog-input:1.present-value`、`analog-value:2.priority-array[3]`。
 		//

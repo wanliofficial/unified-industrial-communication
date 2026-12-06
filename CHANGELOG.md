@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [Unreleased]
 
 ### Added
+- **库卡 KUKA 机器人控制器骨架（R5-5c，C 档缺一手来源）**：R5 进入机器人/机床，下一个对象是 KUKA。但**当前环境无外网，仓库内也无 KUKA（VarProxy/EKRL/KRL-over-Ethernet 各变体）的一手帧规范**——PA 分析只到协议名、无帧细节。因此**不写 codec、不编造金帧**，只交付 `internal/driver/kuka` 骨架：`Meta` 声明主站、`tcp` 承载、`symbol` 寻址、读能力 supported（过一致性套件），`Open` 一律返回 `ErrUnsupported`「缺一手来源，请改用 KUKA 的 OPC UA 路径或提供所选变体的一手规范与样本」。含 `pointtable.PolicyFor("kuka")`（纯符号占位）、`runtime.RegisterBuiltins` 注册（冒烟 `TestRegisterBuiltinsKuka`）、`TestMeta`/`TestOpenUnimplemented`。**无 codec/无 sim/无 CLI/无 example**，刻意不伪造金帧，README/文档标「⚠️ 骨架（缺一手来源）」，**不标 ✅**。与维控 WECON 私有骨架同纪律（ADR-0009 §3.5）。零 CGO、零第三方依赖，ADR-0012。
 - **ABB RWS 只读状态驱动（R5-5a，文档核实、HTTP 回环自洽、未经真机验证）**：ABB Robot Web Services
   （HTTP + Digest + HAL JSON）的机器人状态只读核心。**接口事实来自 ABB 官方 RWS 文档，但没有真机可验证**，
   因此本驱动标「文档核实、HTTP 回环自洽、未经真机验证」，**不标 ✅**——回环用 `httptest` 假控制器

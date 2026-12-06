@@ -100,3 +100,17 @@ func TestRegisterBuiltinsMegmeet(t *testing.T) {
 		t.Fatalf("capabilities = %+v", d.Meta().Capabilities)
 	}
 }
+
+// TestRegisterBuiltinsKuka 注册后能按 ID 取到 kuka（库卡 KUKA 骨架，缺一手来源）。
+func TestRegisterBuiltinsKuka(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("kuka")
+	if !ok {
+		t.Fatal("driver.Get(\"kuka\") 未注册")
+	}
+	if d.Meta().ID != "kuka" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+}
