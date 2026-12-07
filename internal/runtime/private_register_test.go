@@ -101,6 +101,24 @@ func TestRegisterBuiltinsMegmeet(t *testing.T) {
 	}
 }
 
+// TestRegisterBuiltinsYaskawa 注册后能按 ID 取到 yaskawa（安川 MEMOBUS 配置式
+// profile，⚠️ 非真机验证）驱动。
+func TestRegisterBuiltinsYaskawa(t *testing.T) {
+	if err := RegisterBuiltins(); err != nil {
+		t.Fatalf("RegisterBuiltins: %v", err)
+	}
+	d, ok := driver.Get("yaskawa")
+	if !ok {
+		t.Fatal("driver.Get(\"yaskawa\") 未注册")
+	}
+	if d.Meta().ID != "yaskawa" {
+		t.Fatalf("Meta().ID = %q", d.Meta().ID)
+	}
+	if d.Meta().Capabilities.Read != driver.CapSupported || d.Meta().Capabilities.Write != driver.CapSupported {
+		t.Fatalf("capabilities = %+v", d.Meta().Capabilities)
+	}
+}
+
 // TestRegisterBuiltinsKuka 注册后能按 ID 取到 kuka（库卡 KUKA 骨架，缺一手来源）。
 func TestRegisterBuiltinsKuka(t *testing.T) {
 	if err := RegisterBuiltins(); err != nil {

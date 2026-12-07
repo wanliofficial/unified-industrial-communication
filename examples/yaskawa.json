@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "site": "yaskawa-lab",
+  "server": {
+    "listen": "127.0.0.1:8095",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-yaskawa",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-yaskawa",
+      "protocol": "yaskawa",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:502"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "mp01",
+      "name": "安川 MEMOBUS（Modbus TCP；承接标准 Modbus；区映射为示例、无确认寄存器表，须按现场地址表改）",
+      "channel": "ch-yaskawa",
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": {
+        "areas": "d=holding:0,m=coil:100,x=discrete:200"
+      },
+      "points": [
+        {
+          "id": "d0_u32",
+          "name": "D0..D1（uint32，映射为示例、须核实）",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 2, "bit": -1 },
+          "dataType": "uint32",
+          "enabled": true
+        },
+        {
+          "id": "d2_f32",
+          "name": "D2..D3（float32，映射为示例、须核实）",
+          "address": { "kind": "register", "area": "d", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "float32",
+          "enabled": true
+        },
+        {
+          "id": "d4_u16",
+          "name": "D4（uint16，映射为示例、须核实）",
+          "address": { "kind": "register", "area": "d", "offset": 4, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "m0",
+          "name": "M0（辅助继电器，位区按点）",
+          "address": { "kind": "register", "area": "m", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "x0",
+          "name": "X0（输入继电器，离散输入区）",
+          "address": { "kind": "register", "area": "x", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "d5_w",
+          "name": "D5（uint16，可写，映射为示例、须核实）",
+          "address": { "kind": "register", "area": "d", "offset": 5, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "m1_w",
+          "name": "M1（可写，线圈）",
+          "address": { "kind": "register", "area": "m", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "holding10_u16",
+          "name": "标准 Modbus 保持寄存器 10（无需 labels.areas）",
+          "address": { "kind": "register", "area": "holding", "offset": 10, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

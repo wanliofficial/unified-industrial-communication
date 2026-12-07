@@ -80,6 +80,7 @@ import (
 	weconprivatedrv "uic/internal/driver/weconprivate"
 	xininternalnetdrv "uic/internal/driver/xininternalnet"
 	xinjedrv "uic/internal/driver/xinje"
+	yaskawadrv "uic/internal/driver/yaskawa"
 	"uic/internal/driverproc"
 	"uic/internal/heartbeat"
 	"uic/internal/history"
@@ -331,6 +332,7 @@ func RegisterBuiltins() error {
 			keyencedrv.New(),
 			kukadrv.New(),
 			megmeetdrv.New(),
+			yaskawadrv.New(),
 			abbdrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {

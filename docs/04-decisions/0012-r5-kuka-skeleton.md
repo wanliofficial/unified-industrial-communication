@@ -56,7 +56,7 @@
 | 轮次 | 内容 | 触发条件 |
 |---|---|---|
 | R5-5d | FANUC 可行子集 | 找到避开 Windows-only DLL 的公开/半公开子集 |
-| R5-5e | 安川 MEMOBUS 配置式 profile | 拿到（或用户现场提供）确认的寄存器表 |
+| R5-5e | 安川 MEMOBUS 配置式 profile | 拿到（或用户现场提供）确认的寄存器表 | **已完成（配置式 profile，见 ADR-0013）**：承载为标准 Modbus，映射由 `labels.areas` 现场给出，标 ⚠️、不标 ✅ |
 | R5-5f | 海德汉 LSV2 | 拿到规范/样本（可参照 pyLSV2 但需字节级核对） |
 | R5-5g | Euromap 63 / 77 | 拿到实现差异样本 |
 

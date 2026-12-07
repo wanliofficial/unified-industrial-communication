@@ -86,13 +86,13 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/abb.svg" alt="ABB" width="64"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写 |
 | <img src="docs/assets/logos/kuka.svg" alt="KUKA" width="64"> | 库卡 KUKA | ⚠️ | **仅骨架、缺一手帧规范、未实现编解码**；缺一手来源，请改用 KUKA 的 OPC UA 路径或提供所选变体规范 |
 | <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="64"> | 发那科 FANUC | ❌ | 无 FOCAS 驱动 |
-| <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ❌ | 无 MEMOBUS 驱动（可经 Modbus 通用接入） |
+| <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ⚠️ | MEMOBUS **配置式 profile**（承载为标准 Modbus，RTU/ASCII/TCP；厂商寄存器 → Modbus 四区 + base 由设备 `labels.areas` 现场给出）；⚠️ 无经确认的地址表、**未经真机验证、不标 ✅**；未配置厂商区名时可用标准 Modbus 区直连 |
 | <img src="docs/assets/logos/ur.svg" alt="Universal Robots" width="64"> | 优傲 Universal Robots | ❌ | 无驱动（原为竞品工具项，本仓库未做） |
 | <img src="docs/assets/logos/hyundai.svg" alt="现代" width="64"> | 现代 Hyundai | ❌ | 无驱动 |
 | — | 海德汉 Heidenhain | ❌ | 无 LSV2 驱动 |
 | — | 注塑机 Euromap | ❌ | 无 Euromap 63 驱动 |
 
-> 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**尚未完整实现**；ABB RWS 已接入只读状态核心（未经真机验证、暂不支持写），其余可走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
+> 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**尚未完整实现**；ABB RWS 已接入只读状态核心（未经真机验证、暂不支持写），安川 MEMOBUS 走配置式 Modbus profile（承载为标准 Modbus，寄存器映射由 `labels.areas` 现场给出、未经真机验证、不标 ✅），KUKA 仅骨架；其余可走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
 
 ## 文档
 

@@ -2173,3 +2173,38 @@ func TestParseAddressModbusASCII(t *testing.T) {
 		}
 	}
 }
+
+// TestPolicyForYaskawa 安川 MEMOBUS 与麦格米特共用「配置式 Modbus profile」策略：
+// 四个标准区 + 厂商区名白名单，bool 位区不带位号放行，字区需位号。
+func TestPolicyForYaskawa(t *testing.T) {
+	p := PolicyFor("yaskawa")
+	if p.Width != WidthRegisters {
+		t.Fatalf("width = %v, want WidthRegisters", p.Width)
+	}
+	if !p.AllowRegister || p.AllowSymbol || p.AllowObject || p.AllowFile || p.AllowComputed || p.AllowSelector {
+		t.Fatalf("policy accepts non-register kinds: %+v", p)
+	}
+	for _, area := range []string{"holding", "input", "coil", "discrete", "d", "r", "m", "s", "x", "y", "t", "c"} {
+		if !p.RegisterAreas[area] {
+			t.Fatalf("area %q is missing from the whitelist", area)
+		}
+	}
+	for _, area := range []string{"dm", "db", "sd"} {
+		if p.RegisterAreas[area] {
+			t.Fatalf("foreign area %q leaked into the whitelist", area)
+		}
+	}
+	if a, err := ParseAddress("coil:7", model.TypeBool, "yaskawa"); err != nil {
+		t.Fatalf("ParseAddress(coil:7): %v", err)
+	} else if a.Area != "coil" || a.Offset != 7 || a.Bit != -1 {
+		t.Fatalf("coil:7 = %+v", a)
+	}
+	if a, err := ParseAddress("d:100", model.TypeUint32, "yaskawa"); err != nil {
+		t.Fatalf("ParseAddress(d:100 uint32): %v", err)
+	} else if a.Length != 2 {
+		t.Fatalf("d:100 uint32 length = %d, want 2", a.Length)
+	}
+	if _, err := ParseAddress("sd:0", model.TypeUint16, "yaskawa"); err == nil {
+		t.Fatal("sd:0 should be rejected as an unknown area")
+	}
+}
