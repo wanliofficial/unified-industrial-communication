@@ -1540,6 +1540,12 @@ docs/
 
 组态画面 / 通用 BI 报表 / 自研时序数据库 / 云端 SaaS / 桌面 GUI 主形态 / 全协议一次性覆盖。每条都有对应的失败案例，见 `01-capability-matrix.md` §6.4。
 
+### 7.5 南向协议的范围边界（不在「明确做」里，也不等于「遗漏」）
+
+南向协议表里 **FOCAS、Euromap、PROFINET IO、PROFIBUS、CANopen、CC-Link、EtherCAT、DDS、HART、GB/T 28181、DALI、LonWorks、Matter、LoRaWAN、OCPP、Redfish** 属**「明确不做」**——它们需专用硬件 / 厂商授权（如 FOCAS 是 Windows-only DLL、需签 NDA）/ 非工业场景，需要时走「进程外驱动 SDK」（ADR-0006）由合作方实现，**不在本仓库南向表内直接实现**。权威清单与逐条理由见 `docs/02-synthesis/04-protocol-catalog.md` §643。
+
+因此品牌表里 FANUC / Euromap 等标 ❌ 是**范围决定**，不是欠账：ABB RWS（⚠️ 只读核心）、安川 MEMOBUS（⚠️ 配置式 profile）、KUKA（⚠️ 骨架）已按可得证据诚实落地，海德汉 LSV2 因缺乏一手规范/样本而**暂缓**（证据问题，非范围问题）。R5 完整收尾账见 `docs/04-decisions/0012-r5-kuka-skeleton.md` §5。
+
 ---
 
 ## 8. 架构一页纸

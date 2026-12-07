@@ -1,6 +1,6 @@
 # ADR-0012｜R5 后续对象的证据盘点与策略：KUKA 骨架（无一手帧源）
 
-- **状态**：已接受（Accepted，2026-12-06）——子轮 5c（库卡 KUKA）以**驱动骨架**落地；FANUC/安川/海德汉/Euromap 待各自证据到手再逐项立项
+- **状态**：已接受（Accepted，2026-12-06）——子轮 5c（库卡 KUKA）以**驱动骨架**落地；R5 已于 2026-12-08 按范围文档收尾（5a ✅ / 5c ⚠️ / 5e ⚠️；5d FOCAS、5g Euromap **明确不做**，5f LSV2 **暂缓**——见 §4、§5）
 - **决策日期**：2026-12-06
 - **决策者**：架构组
 - **影响范围**：`internal/driver/kuka/`（新骨架包）、`internal/pointtable/address.go`（`kuka` 策略）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`README.md`、`docs/00-README.md`、`CHANGELOG.md`
@@ -26,10 +26,10 @@
 | 对象 | 承载 | 一手资料可得性 | 本轮判断 |
 |---|---|---|---|
 | **库卡 KUKA** | VarProxy(TCP) / EKRL 私有 socket / KRL-over-Ethernet | **无**（PA 只到协议名，无帧细节） | **骨架**（本 ADR 5c） |
-| FANUC | FOCAS（Windows DLL）/ 部分 Ethernet | FOCAS 是 Windows-only DLL，与「Go/零 CGO」冲突；无公开帧规范 | 待选可行子集（避开 DLL） |
+| FANUC | FOCAS（Windows DLL）/ 部分 Ethernet | FOCAS 是 Windows-only DLL，与「Go/零 CGO」冲突；无公开帧规范 | **明确不做（范围 §643，非证据问题）** |
 | 安川 Yaskawa | MEMOBUS / HSES | MEMOBUS 可经既有 Modbus 接入，但缺确认寄存器表 | 候选「配置式 profile」（复用 modbus，用户给地址表） |
 | 海德汉 Heidenhain | LSV2 | PA-19 提及 pyLSV2 开源实现，但本环境无外网无法核对 | 待拿到规范/样本 |
-| Euromap 63/77 | 文件接口 / OPC UA | 规范公开但实现差异大，无样本 | 待样本 |
+| Euromap 63/77 | 文件接口 / OPC UA | 规范公开但实现差异大，无样本 | **明确不做（范围 §643）** |
 
 > 盘点结论：**当前环境下 R5 里唯一能诚实推进的，是「占位骨架」而不是「codec」**。骨架的价值是显式占位 + 明确失败信息，不是采集能力。
 
@@ -51,13 +51,42 @@
 
 ---
 
-## 4. 后续子轮（待证据到手再立项）
+## 4. 后续子轮（按范围文档 + 证据分档收口）
 
-| 轮次 | 内容 | 触发条件 |
-|---|---|---|
-| R5-5d | FANUC 可行子集 | 找到避开 Windows-only DLL 的公开/半公开子集 |
-| R5-5e | 安川 MEMOBUS 配置式 profile | 拿到（或用户现场提供）确认的寄存器表 | **已完成（配置式 profile，见 ADR-0013）**：承载为标准 Modbus，映射由 `labels.areas` 现场给出，标 ⚠️、不标 ✅ |
-| R5-5f | 海德汉 LSV2 | 拿到规范/样本（可参照 pyLSV2 但需字节级核对） |
-| R5-5g | Euromap 63 / 77 | 拿到实现差异样本 |
+> **范围底线（2026-12-07 核实）**：项目权威范围文档 `docs/02-synthesis/04-protocol-catalog.md` §643
+> 有一份**「明确不做」**清单——PROFINET IO、PROFIBUS、CANopen、CC-Link、**FOCAS**、DALI、LonWorks、
+> **DDS**、**EtherCAT**、HART、GB/T 28181、**Euromap**、Matter、LoRaWAN、OCPP、Redfish。理由是它们需
+> 专用硬件 / 厂商授权 / 非工业场景，需要时走「进程外驱动 SDK」由合作方实现（ADR-0006）。
+> **本 ADR 早先把 5d(FANUC/FOCAS)、5g(Euromap) 列为「待做子轮」，与该范围文档矛盾**——按范围诚实
+> 收口，把它们从 R5 排期里移出（不是「暂缓待证据」，而是「范围明确不做」）。下表据实更新。
+
+| 轮次 | 内容 | 状态 | 依据 |
+|---|---|---|---|
+| ~~R5-5d~~ | ~~FANUC 可行子集（FOCAS）~~ | **明确不做（超范围）** | FOCAS 在 §643「明确不做」清单：厂商闭源 Windows DLL、需签 NDA，与「Go/零 CGO/零依赖」直接冲突；如需走合作方进程外驱动 SDK |
+| ~~R5-5g~~ | ~~Euromap 63 / 77~~ | **明确不做（超范围）** | Euromap 在 §643「明确不做」清单：规范实现差异大、需专用场景；如需走进程外驱动 SDK |
+| R5-5f | 海德汉 LSV2 | **暂缓（非范围问题，是证据问题）** | 不在「明确不做」清单，但 PA-19 中 LSV2 在参考对象里即「空/无效实现、落到初值 0、不报错」，仓库唯一参考本身是桩；无一手规范/样本可逐字节核对，故不写 codec、不伪造 |
+| R5-5e | 安川 MEMOBUS 配置式 profile | **✅ 已完成（配置式 profile，见 ADR-0013）** | 承载为标准 Modbus，映射由 `labels.areas` 现场给出，标 ⚠️、非真机验证、不标 ✅ |
 
 > 每轮独立走「设计 → 计划 → 实现 → 验收 → 提交」闭环；证据档沿用 ADR-0009 §3.5 的 A/B/C 分档。
+> 收口后 **R5 在项目范围内已收尾**：5a ✅(ABB RWS，文档核实)、5c ⚠️(KUKA 骨架)、5e ⚠️(安川 profile)
+> 三项；5d/5g 明确不做、5f 暂缓。三者若要推进，需先修订范围文档并经合作方授权（见 ADR-0006）。
+
+---
+
+## 5. R5 收尾结论（2026-12-08）
+
+R5（机器人 / 机床南向协议）在本轮按项目范围与证据分档**诚实收尾**，最终账：
+
+| 子轮 | 对象 | 结论 | 标记 |
+|---|---|---|---|
+| R5-5a | ABB RWS 只读状态核心 | 依据官方文档落地；HTTP 回环自洽，**未经真机**、暂不支持写 | ⚠️（文档核实，不标 ✅） |
+| R5-5c | KUKA 骨架 | 无一手帧规范，只出明确失败的骨架（`Open`→`ErrUnsupported`），不伪造 codec | ⚠️（骨架，不标 ✅） |
+| R5-5e | 安川 MEMOBUS 配置式 profile | 承载为标准 Modbus，映射由 `labels.areas` 现场给出；TCP 回环自洽，**未经真机** | ⚠️（不标 ✅，见 ADR-0013） |
+| ~~R5-5d~~ | ~~FANUC/FOCAS~~ | **范围明确不做**（Windows DLL / 厂商授权，§643） | ❌（超范围） |
+| R5-5f | 海德汉 LSV2 | **暂缓**：仓库唯一参考（PA-19）即桩，无一手规范/样本可核对 | ⏸️（证据问题，非范围问题） |
+| ~~R5-5g~~ | ~~Euromap~~ | **范围明确不做**（§643） | ❌（超范围） |
+
+**诚实底线**：以上没有任何一项标 ✅——唯一在真机上验证过的是通用 Modbus 栈，而 ABB/安川/KUKA 的
+厂商侧映射都没经真机确认。若确需 FOCAS / Euromap，须用户明确修订 `04-protocol-catalog.md` 的范围
+并接受厂商授权 / 法律风险，且按 ADR-0006 走进程外驱动 SDK 由合作方实现——不能违背范围文档在本仓库
+内直接实现。

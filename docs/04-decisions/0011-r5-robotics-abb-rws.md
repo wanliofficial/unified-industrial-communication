@@ -1,6 +1,6 @@
 # ADR-0011｜R5 机器人/机床：ABB RWS → KUKA → FANUC → 安川 → 海德汉 → Euromap
 
-- **状态**：已接受（Accepted，2026-12-06）——子轮 5a（ABB RWS）在本文档定稿；其余子轮按资料可得性逐项立项
+- **状态**：已接受（Accepted，2026-12-06）——子轮 5a（ABB RWS）在本文档定稿；R5 已于 2026-12-08 按范围文档 `04-protocol-catalog.md` §643 收尾（5a ✅ / 5c ⚠️ 骨架 / 5e ⚠️ 配置式 profile；FOCAS、Euromap **明确不做**，LSV2 **暂缓**——见 §7 与 ADR-0012 §5）
 - **决策日期**：2026-12-06
 - **决策者**：架构组
 - **影响范围**：`internal/driver/abb/`（新驱动）、`internal/pointtable/address.go`（`abb-rws` 地址策略）、`internal/runtime/runtime.go`（`RegisterBuiltins` 注册）、`examples/abb-rws.json`、`README.md`、`docs/00-README.md`、`CHANGELOG.md`
@@ -134,17 +134,23 @@
 
 ## 7. 后续子轮（承接 ADR-0010 §7）
 
+> **范围修订（2026-12-07/08 核实）**：原表把 5d(FANUC/FOCAS)、5g(Euromap) 列为 R5 待做子轮，与
+> 项目权威范围文档 `docs/02-synthesis/04-protocol-catalog.md` §643 的**「明确不做」**清单矛盾——
+> FOCAS、Euromap 均在清单内（厂商授权 Windows DLL / 专用场景，需走 ADR-0006 进程外驱动 SDK 由合作方实现）。
+> 故 5d/5g 从排期移出为「明确不做」；5f(LSV2) 非范围问题而是**证据问题**（仓库唯一参考 PA-19 即桩、
+> 无一手规范/样本）暂缓。下表据实标注，详见 ADR-0012 §4/§5 的 R5 收尾结论。
+
 | 轮次 | 内容 | 形态 |
 |---|---|---|
 | **R5-5a（本 ADR）** | ABB RWS 只读状态核心 | HTTP + Digest + 符号地址 |
 | R5-5b | ABB RWS IO 信号读写 / jointtarget / RAPID 符号 | 扩资源表 + 写语义（待真机/更多文档） |
-| R5-5c | KUKA（EKRL/私有 socket） | 视资料 |
-| R5-5d | FANUC（FOCAS 可行子集） | 避开 Windows-only DLL 的子集 |
-| R5-5e | 安川（MEMOBUS profile） | 复用 Modbus |
-| R5-5f | 海德汉 LSV2 | 资料最弱，最后 |
-| R5-5g | Euromap 63 / 77 | 文件 / OPC UA |
+| R5-5c | KUKA（EKRL/私有 socket） | 已落地为**骨架**（缺一手来源，见 ADR-0012） |
+| ~~R5-5d~~ | ~~FANUC（FOCAS 可行子集）~~ | **明确不做（范围 §643：Windows DLL / 厂商授权）** |
+| R5-5e | 安川（MEMOBUS profile） | 复用 Modbus；**已完成（配置式 profile，见 ADR-0013）** |
+| R5-5f | 海德汉 LSV2 | **暂缓**（非范围问题；仓库参考即桩，无一手规范/样本可核对） |
+| ~~R5-5g~~ | ~~Euromap 63 / 77~~ | **明确不做（范围 §643）** |
 
-> 每轮独立走「设计 → 计划 → 实现 → 验收 → 提交」闭环；本 ADR 锁定 5a。
+> 每轮独立走「设计 → 计划 → 实现 → 验收 → 提交」闭环；本 ADR 锁定 5a。R5 已在 ADR-0012 §5 收尾。
 
 ---
 
