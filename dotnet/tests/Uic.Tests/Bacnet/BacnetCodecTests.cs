@@ -141,9 +141,9 @@ internal static class BacnetCodecTests
     /// BACnet 错误类 → ErrorKind 的整张映射，逐类钉住。
     ///
     /// protocol-status.md §2.4「错误映射」行明写：object/unknown-object、property/unknown-property、
-    /// resources → address_error（点表写错，不参与熔断）；security → disabled；其余 → bad。
-    /// 这处分野决定上层要不要熔断：把 resources 误判成 bad，一次点表越界就会触发整条链路熔断
-    /// （该改配置却去等重连）；把「其余」误判成 address_error，真正的链路/设备故障就永远不熔断。
+    /// resources → address_error（点表写错）；security → 权限类；其余 → bad。
+    /// 这处分野决定质量码怎么落：把 resources 误判成 bad，看板会把「该改配置」和「链路故障」混为一谈；
+    /// 把「其余」误判成 address_error，真正的链路/设备故障就和点表错误分不开。
     /// 此前只有 error-class 1（object）与 4（security）被断言过（后者还只断言到 ErrorKind.Permission，
     /// 靠另一条 pipeline 用例间接证明 Permission→Disabled）；class 3（resources）与兜底（其余→Protocol）
     /// 两个分支零断言，把它们塌掉也无人红。

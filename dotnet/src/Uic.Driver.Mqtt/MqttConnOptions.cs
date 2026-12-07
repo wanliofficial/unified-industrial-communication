@@ -12,8 +12,8 @@ namespace Uic.Driver.Mqtt;
 /// 遗嘱这些发布侧概念一律留空，避免把两套语义串在一起。
 ///
 /// 新增的重构（1b 迁移）：<see cref="From(Device, Channel?)"/>。旧契约的
-/// <see cref="OpenContext"/> 1c 删除后只剩这一条；它拿不到 <c>OpenContext.Log</c>/
-/// <c>Metrics</c>/<c>Time</c>，日志由工厂在取回池化实例后注入，过期判定的时间源由
+/// <c>OpenContext</c>（含日志/指标/时钟）1c 删除后只剩这一条；它拿不到日志/指标，
+/// 日志由工厂在取回池化实例后注入，过期判定的时间源由
 /// <see cref="MqttDaq.MonoNow"/> 用系统时钟（测试经 <see cref="MqttDaq.WithPoints"/>
 /// 注入可拨时钟，见其说明）。
 ///

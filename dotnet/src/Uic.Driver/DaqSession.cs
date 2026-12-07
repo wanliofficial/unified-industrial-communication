@@ -9,15 +9,14 @@ using Uic.Domain;
 namespace Uic.Driver;
 
 /// <summary>
-/// 引擎侧对「一台设备的协议会话」的唯一抽象。旧模型里它是 <c>IConn</c>，
-/// 新模型里它包住 Snet 的 <see cref="SnetInterface.IDaq"/>，把 Snet 的载荷
-/// （<c>OperateResult</c> / <c>AddressValue</c> / <c>object</c> 值）翻译成引擎与北向
-/// 已经在用的 <see cref="Uic.Domain"/> 模型（<see cref="RawSample"/> / <see cref="WriteResult"/>）。
+/// 引擎侧对「一台设备的协议会话」的唯一抽象。1c 起它就是引擎与南向驱动之间
+/// 唯一的缝：驱动只实现 Snet 的 <c>IDaq</c>，本接口把 <see cref="Uic.Domain"/> 的点位
+/// 列表（含 <see cref="Point.AddressName"/>）合成 Snet 地址交给 <c>IDaq</c>，再把回包
+/// 翻译成引擎与北向已经在用的 <see cref="RawSample"/> / <see cref="WriteResult"/>。
 ///
-/// 为什么保留这层而不是让 <c>DeviceActor</c> 直接吞 <c>AddressValue</c>：
+/// 为什么保留这层而不是让 <c>DeviceActor</c> 直接吞 Snet 的 <c>AddressValue</c>：
 /// <c>Pipeline</c>/<c>PointCache</c>/<c>Sample</c>/北向都围绕 <see cref="Uic.Domain.DataValue"/>；
 /// 适配器把 Snet 的 <c>object</c> 装箱一次性归一，避免把装箱渗进采集热路径与整个北向。
-/// 它也是「引擎域模型 ↔ Snet 驱动模型」之间唯一的缝。
 /// </summary>
 public interface IDeviceSession : IAsyncDisposable
 {
@@ -30,13 +29,9 @@ public interface IDeviceSession : IAsyncDisposable
 }
 
 /// <summary>
-/// 可选能力：推送式采集。协议会话主动把数据变化推上来，而不是等调度器轮询。
-///
-/// 单独一个接口而不是并进 <see cref="IDeviceSession"/>：轮询是默认且必须有的路径，
-/// 推送只有 OPC UA/MQTT 这类协议才有；合成一个接口会让每个驱动（含旧的
-/// <see cref="DriverSession"/>）都写一份「不支持」的空实现。
-///
-/// 对应旧契约里的 <c>ISubscriptionConn</c>：1c 删旧抽象后，这层就是订阅在引擎侧的入口。
+/// 推送式采集的可选入口（引擎侧的唯一订阅抽象）。轮询是默认路径、必须支持；
+/// 推送只有 OPC UA/MQTT 这类协议才有——单独一个接口，合成一个会让每个驱动都写一份
+/// 「不支持」的空实现。
 /// </summary>
 public interface ISubscriptionSession
 {
@@ -73,6 +68,10 @@ public sealed record PointWrite(PointRef Point, object? Value);
 /// 另有一条可选路径（<see cref="ISubscriptionSession"/>）：<c>SubscribeAsync(Address)</c> 建档、
 /// <c>OnDataEventAsync</c> 推来的 <c>dict&lt;AddressValue&gt;</c> 转样本回调。只有支持推送的协议
 /// （OPC UA/MQTT）才走它；轮询仍是采集主路径。
+/// </summary>
+/// <summary>
+/// 轮询式会话的标准实现（也是引擎唯一会实例化的实现）：读/写/订阅都经它委托给
+/// Snet 的 <see cref="SnetInterface.IDaq"/>。
 /// </summary>
 public sealed class DaqSession : IDeviceSession, ISubscriptionSession
 {

@@ -807,7 +807,7 @@ internal static class LoopbackTests
             // 从站回异常码 02 → 驱动折成逐点失败，而不是抛异常（写入不能「部分成功」）。
             t.Ok(!write[0].Ok, $"a write past the record length is not ok: {write[0].Error}");
 
-            // 02 是「非法数据地址」：走写路径的异常码映射，折成 address_error（不参与熔断）。
+            // 02 是「非法数据地址」：走写路径的异常码映射，折成 address_error（1c 起与普通失败一样计入熔断）。
             t.Equal(QualityType.DataTypeError, write[0].Quality, "writing past the record length is an address error");
 
             // 关键：被拒绝的写入既不能把记录「撑长」，也不能改掉已有寄存器的值。

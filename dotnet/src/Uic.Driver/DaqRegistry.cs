@@ -28,7 +28,7 @@ public interface IDaqFactory
 /// <summary>
 /// 协议工厂注册表：把 <see cref="Channel.Protocol"/> 映射到一个 <see cref="IDaqFactory"/>。
 ///
-/// 这是现 <c>DriverRegistry</c> 的替身——旧的按 <c>Meta.Id</c> 找 <c>IDriver</c>，
+/// 这是 1c 之前的 <c>DriverRegistry</c> 的替身——旧的按 <c>Meta.Id</c> 找 <c>IDriver</c>，
 /// 新的按通道协议找能造 <c>IDaq</c> 的工厂。第一版仍是编译期静态注册；
 /// 进程外插件/热加载留后续子项目，顺序不能反：先证明架构，再谈生态。
 ///

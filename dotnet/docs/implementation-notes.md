@@ -28,7 +28,7 @@
 |---|---|---|
 | PA-06 | 采集底座要「可治理」而不是「能连多少」 | 分层、配置版本、质量码贯穿 |
 | PA-10 | 通道与设备两级模型、代次隔离 | `Channel` / `Device`、`DeviceActor.Generation` |
-| PA-13 | 插件边界收窄到两个接口 | `IDriver` / `IConn` |
+| PA-13 | 插件边界收窄到两个接口 | `IDaq` / `DaqSession` |
 | PA-16 | 单二进制 + 内嵌前端 | `Uic.Host` 托管 WASM 静态目录 |
 | PA-18 | 小而真的驱动包工程：黄金帧 + 一致性用例 | `testdata/golden`、T1–T18 |
 | PA-22 | 编解码与传输分离 | `Uic.Codec.Modbus` / `Uic.Transport` |
@@ -48,10 +48,10 @@
 - **北向**：REST（设备/点位/写入/配置/命令/诊断/模板/导入导出）、SSE、MQTT 发布 + 可选下行命令、OPC UA 服务端。
 - **治理**：内容寻址配置 + diff + 回滚 + 热更新；旧配置迁移链；模板库与参数化批量实例化；
   点表 CSV 导入（地址表达式、按 id 合并、默认 dry-run）；配置导出/导入；
-  数据类型含标量 13 种与定长数组（`count`，元素类型 + 元素个数正交表达）；
+  数据类型统一 Snet 40 值（标量 23 + 定长数组 17，`count` 让元素类型与元素个数正交表达）；
   持久化上报队列（分区分位点、三重上限）；设备状态机 + 熔断 + 探活恢复；
   点位级采集周期（`point.interval` 覆盖设备周期，按周期分桶合并读取）；
-  `retries` 重试（只重试临时性失败，重试前断开避免迟到帧；地址错不参与熔断）；指标 + 环形日志 + 可选 JSON 行文件日志（按大小轮转） + 诊断包。
+  `retries` 重试（1c 起不按错误类型分叉：本轮全坏且有剩余次数就重试，重试前断开避免迟到帧；任何失败都计入熔断，上限由 `retries`/`failureThreshold` 兜底）；指标 + 环形日志 + 可选 JSON 行文件日志（按大小轮转） + 诊断包。
 - **凭据**：配置里不落明文。`northbound.rest.token` / `northbound.mqtt.password`
   只能是 `${env:NAME}`、`${file:PATH}` 或 `enc:v1:...`（AES-256-GCM，密钥来自
   `UIC_SECRET_KEY` / `UIC_SECRET_KEY_FILE`）；`uic secret keygen|seal` 负责生成密钥与密封。
@@ -94,15 +94,16 @@
 | 多协议（OPC DA / IEC 104 / MC / FINS …） | 首版把一条链路的每一层都做透，比铺开十个半成品有用 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
 | object 寻址除核心闭环外的 BACnet 能力：COV 订阅、分段响应重组、ReadPropertyMultiple、写优先级与数组索引、跨路由器多跳 | 四类寻址已全部有驱动消费（register 由 Modbus/S7、symbol 由 OPC UA/MQTT、file 由 Modbus FC20/21、**object 由 BACnet/IP 核心闭环**）。object 这一侧先把「一条请求换一个值」的通路做透：ReadProperty/WriteProperty/Who-Is 就是 `Address.Object` 的全部语义。剩下的每一项都需要独立的状态机或额外的解析层——COV 要维护订阅生命周期与断线重订阅，分段要按 sequence/invoke-id 拼装并处理丢失的首段，RPM 要解析属性引用列表，写优先级/数组索引要给 `Address` 加字段并改校验。**这些遇到都明确报错，不静默降级**（例如分段 ComplexAck 直接返回 `Unsupported`，而不是把第一段当全值） | COV 在驱动里维持订阅并交给 `DeviceActor` 的订阅分支；分段要在驱动里加「按 invoke-id 攒段、超时丢弃」的缓冲；RPM 是一段独立的编解码；写优先级/数组索引需要扩 `Address.Object` 并把 `Validate` 的必填字段一起改 |
-| MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
-| OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（`ISubscriptionConn`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `stale`，断线重订阅时按代次丢弃旧回调 |
+| MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
+| OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（暴露为 `ISubscriptionSession`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `bad`，断线重订阅时按代次丢弃旧回调 |
 | 报警引擎与专用时序库 | 报警需要独立的状态机（阈值、抑制、确认）；专用时序库需要保留策略与索引，塞进采集进程会把边缘设备压垮 | 历史查询已先用 journal NDJSON 做了「时间范围 + 降采样 + 分页」的轻量实现（FR-NOR-08）；报警与更高数据量的保留策略仍按 PRD 路线图 Wave 2 单独立项 |
-| 计算点 / 订阅型协议（COV、事件、通知） | 计算点依赖「输入质量传播」的产品定义；订阅型协议在 Wave 2 | `Pipeline` 已留出质量传播点；驱动侧 `Capabilities.Subscribe` 已是四态声明，接入时按 `RuntimeDependent` 逐步放开 |
-| Sparkplug B、进程外驱动 | PRD §6.1 明确列为不做；进程外驱动需要稳定的 IPC 契约与进程生命周期管理 | Sparkplug 可作为一个 MQTT sink；进程外驱动按 `IDriver` 的进程内形状定义 IPC 协议后再拆 |
+| 计算点 / 订阅型协议（COV、事件、通知） | 计算点依赖「输入质量传播」的产品定义；订阅型协议在 Wave 2 | `Pipeline` 已留出质量传播点；驱动侧已有 `ISubscriptionSession` 这条可选路径，接入调度器时逐步放开 |
+| Sparkplug B、进程外驱动 | PRD §6.1 明确列为不做；进程外驱动需要稳定的 IPC 契约与进程生命周期管理 | Sparkplug 可作为一个 MQTT sink；进程外驱动按 `IDaq`/`DaqSession` 的进程内形状定义 IPC 协议后再拆 |
 | 浸泡测试（72h）、安全扫描、三平台 CI 矩阵 | 验收门槛里的工程活动，不是代码功能；本仓库只提供可自动化的部分 | 用 `scripts/` 起容器化长时间运行；安全扫描接入 CI；产物矩阵见路线图 |
 
-能力四态（`Supported` / `Unsupported` / `RuntimeDependent` / `Experimental`）是这些「没做」
-能诚实表达的前提：驱动不会因为「本版本没实现」而谎称支持，控制台据此渲染徽标。
+1c 起驱动不再自述能力四态（`Supported` / `Unsupported` / `RuntimeDependent` / `Experimental`），
+上表「没做」的部分改由本节文字与协议文档说明，而不是靠驱动元数据表达。
+`/api/v1/drivers` 只列网关注册的协议名（`id`/`name`），不再渲染能力徽标。
 
 ## 几个「为什么这么做」
 
@@ -131,11 +132,11 @@
   权限检查、强制改密的白名单也都走这一个判定，避免「改了一处漏了另一处」。
   用例 `contract/api_requires_bearer_token`（未认证 + 已认证两个方向）与
   `contract/rate_limit_returns_429_with_the_shared_code`。
-- **驱动注册是「不匹配就拒绝」，不是「尽力兼容」。** `DriverRegistry.Register` 校验
-  `DriverMeta.SdkVersion`：版本对不上意味着接口形状可能已经变了（宿主没实现的方法、
-  驱动不认识的上下文），运行时才炸会变成「跑了几小时才在某个分支上出错」，
-  启动时炸出来便宜得多。拒绝后不留半注册状态，重复 id 也不覆盖先注册的驱动。
-  用例 `sdk/register_rejects_sdk_version_mismatch`、`sdk/register_rejects_duplicate_id`。
+- **驱动注册是「不匹配就拒绝」，不是「尽力兼容」。** `DaqRegistry.Register` 拒绝重复的
+  协议名，且不覆盖先注册的工厂；协议名大小写不敏感，避免「改了大小写就找不到驱动」。
+  1c 删除了旧 `DriverMeta.SdkVersion` 版本校验——驱动只剩 Snet `IDaq`，接口形状由
+  `Snet.Model.@interface` 的版本（编译期引用）保证，不再有运行期自述版本。
+  用例 `sdk/register_rejects_duplicate_id`、`sdk/register_accepts_matching_version`。
 - **优雅退出的顺序本身是一条验收项，不是「DisposeAsync 不抛异常」。** 停机时
   队列里还没投走的记录必须被 flush 干净，且发生在发 `$death` 之前——否则 retained 的
   `$death` 一落地，订阅者就以为数据到此为止，而实际上还有一批排在盘上没送走。
@@ -143,7 +144,7 @@
   下次重放。用真实进程内 runtime + 可脚本化的 sink 验证顺序与副作用，而不是只断言「没抛异常」。
   用例 `shutdown/flush_runs_before_death_and_clears_the_queue`、
   `shutdown/flush_gives_up_after_the_deadline`。
-- **订阅不进采集主路径。** `Capabilities.Subscribe = supported` 说的是「这个驱动能提供订阅」，
+- **订阅不进采集主路径。** `ISubscriptionSession` 说的是「这个驱动能提供订阅」，
   不是「采集走订阅」。device actor 的看门狗、熔断、重试、死区全建立在「有周期」的前提上；
   推送驱动的采集需要另一套语义，半接进去比不接更危险（会出现「有时候收不到但没人知道」）。
 - **PKI 落在 `<dataDir>` 下，不散落在当前目录。** 客户端证书是**每台网关一份**的资产：
@@ -163,7 +164,7 @@
   变化率死区的 Δt，一次前跳会把 1 秒的尖峰压成 1 小时、把该报的变化吞掉，后跳则凭空造峰；
   用墙钟算限流配额，前跳会让一个被打满的攻击者瞬间拿回全额配额（限流形同虚设），后跳则让
   配额永不恢复、正常客户端被永久 429；
-  用墙钟算「多久没收到 MQTT 报文」，前跳会让所有南向点位瞬间误报 stale，后跳则让过期点位
+  用墙钟算「多久没收到 MQTT 报文」，前跳会让所有南向点位瞬间误报过期，后跳则让过期点位
   无限期报 Good——把旧数据当新鲜值，正是最危险的那种假象；用墙钟算 REST 写的幂等窗口，
   前跳会让客户端重投的同一个 `X-Idempotency-Key` 被当成新请求、对设备把同一个物理动作再执行
   一遍，后跳则让缓存永不过期、一次真正的新写入被当成重放而根本不执行。
@@ -438,20 +439,25 @@
 
 ### 加一个协议
 
-1. 实现 `IDriver` / `IConn`（`src/Uic.Driver/Contracts.cs`）；
-2. 在 `DriverMeta` 里声明支持的传输、寻址范式与能力；
-3. 在 `Uic.Host/Program.cs` 与 `Uic.Runtime` 的注册处 `Register(...)`；
+1. 实现 Snet 的 `IDaq`（`Read`/`Write`/`Subscribe`），并在自己的协议程序集里写一个
+   `IDaqFactory`：把「设备 + 通道」翻译成该协议的 `basics`，经 `CoreUnify` 单例池拿到
+   `IDaq`。协议私有知识只留在工厂里，引擎不认识 `ModbusBasics` 这类类型；
+2. 工厂的 `Protocol` 名与配置里的 `channel.protocol` 对齐（大小写不敏感，`"Modbus-TCP"`
+   与 `"modbus-tcp"` 是同一协议）；点位 `addressName` 的语法由驱动在解析时解释，
+   不存在需要预先声明的地址类型/能力表；
+3. 在 `Uic.Host/Program.cs` 的 `CreateDaqs` 里 `daqs.Register(myFactory)`（重复协议名
+   会直接抛错，不静默覆盖）；
 4. 加黄金帧与一条回环用例：能用静态字节描述的协议放 `testdata/golden/<proto>_*.json`，
    需要在运行时构造字节的（S7 的 TPKT/COTP 头带长度与引用号）写在测试代码里，
    但同样是手算十六进制逐字节比对；
-5. 配置里 `channel.protocol` 写新驱动的 `Meta.Id`。
+5. 配置里 `channel.protocol` 写工厂的 `Protocol`。
 
 分层照 S7 的三段走最省事：`Uic.Codec.<proto>`（纯编解码，能被黄金帧直接调用）+
 `Uic.Driver.<proto>`（会话与驱动）+ `Uic.Sim.<proto>`（进程内从站，供回环与
 `uic sim`）。值编解码（字节序/数组/40 值类型）直接复用 `Uic.Driver/ValueCodec.cs`，
 不要再写第二份——两份实现在奇数字节偏移或数组边界上迟早分叉。
 
-不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到两个接口的目的。
+不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到 `IDaq` 的目的。
 
 ### 加一个北向通道
 

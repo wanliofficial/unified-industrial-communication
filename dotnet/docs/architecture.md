@@ -58,8 +58,8 @@
 
 | 项目 | 负责 | 明确不负责 |
 |---|---|---|
-| `Uic.Domain` | 配置模型、地址模型、数据类型、质量码、序列化契约 | 任何 I/O |
-| `Uic.Driver` | `IDaq` 会话适配（`DaqSession`）、驱动元数据、错误分类、协议无关的 `ValueCodec`（字节序 / 数组 / 40 值数据类型编解码） | 具体协议字节 |
+| `Uic.Domain` | 配置模型、`addressName` 地址文本、数据类型、质量码、序列化契约 | 任何 I/O |
+| `Uic.Driver` | `IDaq` 会话适配（`DaqSession`）、`DaqRegistry` 工厂表、错误分类、`AddressText`/`PointAddress` 地址解析、协议无关的 `ValueCodec`（字节序 / 数组 / 40 值数据类型编解码） | 具体协议字节 |
 | `Uic.Codec.Modbus` | PDU 编解码、CRC/LRC、批量窗口计算 | socket、重试 |
 | `Uic.Codec.S7` | TPKT/COTP 分帧、S7 PDU 编解码、区名与字节偏移解析 | socket、会话状态 |
 | `Uic.Codec.Bacnet` | BVLC/NPDU 封拆帧、BACnet 应用/上下文标签、ReadProperty/WriteProperty/Who-Is 编解码、对象标识符 | UDP socket、重试 |
@@ -87,10 +87,11 @@
 ### 南向：一次采集
 
 1. `DeviceActor` 按点位有效周期分桶（点位 `interval` 覆盖设备周期）后唤醒：每轮只读到期的桶，到期的多桶合并成一次读取（调度 tick 50 ms；启动相位按设备内最快点位周期把设备均匀铺开；到期时间用单调时钟，NTP 校时不会打乱节奏）；
-2. `ReadPlanner` 把每个周期桶内的点位合并成若干「寄存器窗口」——连续地址合并、按区分离、按协议上限切分。
-   符号寻址（OPC UA、MQTT）没有窗口概念，一个点一个 span，由驱动在一轮里合并成一次
+2. `DaqSession` 把一个周期桶内的点位交给拥有它的驱动。驱动把每个点位的 `addressName` 文本解析成结构
+   地址（`PointAddress`/`AddressText`），寄存器类点位再合并成若干「寄存器窗口」——连续地址合并、按区分离、
+   按协议上限切分；符号寻址（OPC UA、MQTT）没有窗口概念，一个点一次调用，由驱动在一轮里合并成一次
    Read 服务调用；
-3. `IConn.ReadAsync(spans)` 一次往返拿回整窗；
+3. 驱动的读方法一次往返拿回整窗（回包键统一为 `addressName`）；
 4. `ModbusCodec` / S7 编解码 / OPC UA `Variant` / MQTT JSON 字段按点位类型与字节序解出 `RawSample`；
    MQTT 没有请求/应答，`ReadAsync` 返回的是驱动内订阅缓存的最近一条报文；
 5. `Pipeline.Process` 做缩放/偏移、质量传播、整数类型的取整；
@@ -149,9 +150,11 @@ OPC UA 不走队列：它是「读当前值 + 订阅变化」的拉模型，
 质量统一用 Snet 的 6 态 `QualityType`（线上名）：`good`（Normal）、`uncertain`（None）、
 `bad`（Exception）、`address_error`（DataTypeError）、`parse_unknown`、`parse_error`。
 `bad` 是**临时性**的（连不上、对端不回话、载荷解不出：下一轮可能就好了），
-`address_error` 是**永久**的（点表配错，再试一万次也一样）。区分它们不是分类癖：
-临时错误走重试，永久错误既不重试也不计入熔断——把「地址写错」当成「设备离线」，
-运维会去查一条根本没问题的链路，而真正要改的点表一直没人动。
+`address_error` 表示点表配错（地址不存在/越界/类型不符）。质量码区分两者，是为了让运维
+一眼分清「链路问题」与「点表问题」。但**1c 起重试与熔断不再按质量码分叉**：Snet 的
+`OperateResult` 只给 `Status`，驱动不再提供可靠的重试分类，网关若按质量码去猜「这个错要不要试」，
+猜错就会把「抖动一下就好」的临时问题永久化。现在任何失败都按 `retries` 重试、并计入
+`failureThreshold`，上限由配置兜底。
 旧模型的 `stale` / `timeout` / `comm_error` / `not_connected` / `disabled` 在 9→6 收口时
 分别折到 `bad` 或 `uncertain`（原因由样本的 `message` / 写结果的 `error` 携带，不再占用质量码）。
 「配置了但从没采到」返回 `uncertain`（None=尚未处理）并附 0 占位值，而不是编一个看起来正常的 0。
@@ -172,11 +175,15 @@ OPC UA 不走队列：它是「读当前值 + 订阅变化」的拉模型，
 
 ### 5. 驱动 SDK 收窄到能测
 
-`IDriver` 只有 `Meta` 和 `Open`；`IConn` 只有 `Probe` / `Read` / `Write` / `Dispose`。
-错误用 `DriverException(Kind, Temporary, …)` 表达，上层据此决定重试还是熔断：
-`Temporary` 的（超时、连接断开）按 `devices[].retries` 重试；`address` 类错误既不重试、
-也不计入熔断——点表配错不该让整台设备被判定离线。
-新增协议只需实现这两个接口并在 `DriverRegistry` 注册，不需要改调度、北向或 UI。
+自建 Snet 体系后，驱动就是 Snet 的 `IDaq` 工厂：`Create(config)` 造出一个协议会话，`Protocols`
+登记已注册的协议名。引擎不直接调 `IDaq`，而是经由 `DaqSession`——它把一批 `PointRef`（含
+`addressName`）合成一个 Snet `Address` 交给 `IDaq.ReadAsync`，再把回包按 `addressName` 归位成
+`RawSample`（读/订阅/写都走这一条，`PointRef.Address` 保留 area/offset/bit/fileId/ByteOrder/寄存器数
+供驱动组帧）。没有旧的 `IDriver.Meta`/`IConn` 能力四态、配置字段、SDK 版本自述——协议参数口径以
+协议文档为准。错误用 `DriverException(Kind, Temporary, …)` 表达，但**1c 起引擎不再按
+`Temporary`/`Address` 分叉重试**：Snet 的 `OperateResult` 只给 `Status`，驱动不再提供可靠的
+重试分类，任何失败都按 `devices[].retries` 重试、并按 `failureThreshold` 计入熔断，上限由配置兜底。
+新增协议只需实现 `IDaq` 并在 `DaqRegistry` 注册，不需要改调度、北向或 UI。
 
 ### 6. 一个进程，两种形态
 
@@ -186,6 +193,28 @@ BACnet/IP 从站，于是「主站 → 网络 → 从站」的完整链路可以
 「对象标识符 → 属性」的表（`analogInput:1` 的 present-value 是一个真实的值，而不是某个字节偏移）。
 合成一个会让各协议的点位互相迁就：Modbus 的点位没有「对象」概念，BACnet 的点位也不该被压成
 寄存器窗口。
+
+### 7. 自建 Snet 体系的语义损失（显式记录）
+
+换成 Snet 形状的 `IDaq`/`DaqSession` 不是无损迁移。三处收口是既定代价，**记录在此**，避免以后
+把「变粗了」误当成「坏了」：
+
+1. **质量分桶变粗**：旧模型的 9 个线上质量码（`stale` / `timeout` / `comm_error` /
+   `not_connected` / `disabled` 等折算进来）收口到 Snet 的 6 态（`good` / `bad` / `uncertain` /
+   `address_error` / `parse_unknown` / `parse_error`）。健康页的点位分桶只剩 `good`/`bad` 两向
+   （`stale` 桶退役），「从没收到报文」「链路超时」「连接断开」都显示为 `bad`，区别退到样本的
+   `message` / 写结果的 `error`。
+2. **重试不再按错误类型分叉**：旧路径靠 `DriverException.Temporary`/`ErrorKind` 区分「临时错重试、
+   地址错不重试」。Snet 的 `OperateResult` 只给 `Status`，驱动拿不到可靠的重试分类，网关统一
+   「本轮全坏且有剩余次数就重试」，`address_error` 也会重试并计入 `failureThreshold`。
+   代价是配错点位会让设备在有限次后进入降级，好处是不会再把「抖动一下就好」的临时问题永久化。
+3. **能力四态消失**：`Capabilities`（`supported` / `unsupported` / `runtimeDependent` /
+   `experimental`）、`configFields` / `pointFields` / `addressKinds`、`DriverMeta` 版本自述全部删除。
+   `/api/v1/drivers` 只列网关注册的协议名（`id`/`name`）；驱动「支持什么」改由协议文档与测试证据说明，
+   不再有机器可读的能力声明，控制台的驱动页也不再渲染能力徽标。
+
+这是「真删」的既定代价，而不是待修的缺陷；需要更细的质量/能力语义时，应在 Snet 形状上补新概念，
+而不是把旧抽象悄悄复活。
 
 ## 运行时状态机
 
@@ -201,8 +230,9 @@ Configured ──start──► Connecting ──probe ok──► Collecting
 - `Faulted` 只探活不采集，恢复后自动回到 `Collecting`；探活就是「按退避重连」——
   连续失败 n 次后间隔为「最快点位周期 × 2^n」，上限 `recoverInterval`，
   没有独立的探活定时器（现场也不需要两个旋钮去调同一件事）；
-- 进 `Degraded` 的门槛是「连续通信失败」；`address` 类错误（点表地址不存在）
-  不计入这个计数，设备保持 `Collecting`，错误只体现在点位质量上；
+- 进 `Degraded` 的门槛是「连续失败」；1c 起**不再区分错误类型**，`address` 类错误（点表地址不存在）
+  同样计入这个计数——Snet 的 `OperateResult` 只给 `Status`，网关不再去猜「这个错算不算链路问题」，
+  上限由 `failureThreshold` 兜底；错误依旧逐点体现在质量码上；
 - 每次重启设备 actor 递增 `generation`，旧 actor 的迟到回调按代次丢弃，
   避免「旧连接的超时把新连接的状态改坏」。
 

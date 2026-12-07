@@ -71,7 +71,7 @@
 | 区域 | 保持寄存器、输入寄存器、线圈、离散输入 |
 | 位访问 | 支持位/字混读，按区域自动拆窗 |
 | 批量窗口 | 读寄存器 ≤125、写寄存器 ≤123、读位 ≤2000、写位 ≤1968（协议上限），相邻地址自动合并，跨空洞不合并；文件记录单次数据 ≤244 字节（122 个寄存器），按「一点一帧」请求 |
-| 异常码 | 01 非法功能 / 02 非法地址 / 03 非法值 / 04 从站故障 / 05 确认 / 06 从站忙 / 08 存储校验错 / 0A 网关路径不可用 / 0B 网关目标无响应，九码全部映射到质量码与错误文本、不把异常响应当成功；其中 04/05/06/08/0B 归为临时性失败、按 `retries` 重试，01/02/03/0A 为永久失败不重试（每码的 `ErrorKind` 由 `codec/exception_codes_map_to_kinds` 逐码钉住，`Temporary` 由 Kind 派生） |
+| 异常码 | 01 非法功能 / 02 非法地址 / 03 非法值 / 04 从站故障 / 05 确认 / 06 从站忙 / 08 存储校验错 / 0A 网关路径不可用 / 0B 网关目标无响应，九码全部映射到质量码与错误文本、不把异常响应当成功；其中 04/05/06/08/0B 归为临时性失败（`ErrorKind.Temporary`），01/02/03/0A 归为永久性失败。**1c 起引擎的重试/熔断只看「本轮是否全坏 + 剩余次数」，不再按这个分类分叉**，分类只用于质量码与错误文本（每码的 `ErrorKind` 由 `codec/exception_codes_map_to_kinds` 逐码钉住） |
 | 写回显 | FC05/06/16 的响应必须与请求逐字节一致（地址、值或数量）；不一致按协议错处理，不报「写入成功」 |
 | 字节序 | ABCD / CDAB / BADC / DCBA，点位级可覆盖设备级；只影响 32/64 位数值，`string`/`bytes` 按原样字节流读写 |
 | 数据类型 | Snet 40 值（标量 23 + 数组 17）：bool/byte、有/无符号 16/32/64（含 `short`/`uint` 等别名）、float32/float64（`Float`/`Double`）、string、bytes（`ByteArray`）、datetime/date/time（8 字节 int64 Unix 毫秒 UTC）；BCD 已退出 |
@@ -88,7 +88,7 @@
 同一根 RS-485 上多台从站交替发请求时也共享这段静默；超时后同样重新计时，
 避免迟到响应撞进下一次事务。帧边界仍由长度字段/功能码与 CRC 判定。
 
-测试证据：`golden/*`（24 份 Modbus 黄金帧，含 4 份数组帧与 4 份文件记录帧）、`codec/*`、`planner/*` 八条、
+测试证据：`golden/*`（24 份 Modbus 黄金帧，含 4 份数组帧与 4 份文件记录帧）、`codec/*`、
 `serial/rtu_golden_frame_over_pty`、`serial/ascii_golden_frame_over_pty`、
 `serial/half_duplex_does_not_cross_responses`、`serial/rtu_waits_between_frames`、`loopback/*`；
 文件记录的帧形状与解码拒绝坏帧见 `codec/file_record_read_frame_shape`、
@@ -124,9 +124,9 @@
 | 会话 | COTP 连接请求/确认 → Setup Communication 协商 PDU；两者都在连接建立时完成，之后每个 Job 带 PDU 引用号 |
 | PDU 协商 | 请求 480，以 PLC 回应为准（240/480/960）。协商值决定**读请求自动切片**：请求项 12 字节 + 响应项 `4+data+偶对齐` 都计入预算。参数头里的项数字段只有**一字节**，因此编解码层另有一条硬上限 255 项（超过当场报 `protocol`，不截断） |
 | 区域 | `db<N>` / `i`(`e`) / `q`(`a`) / `m`(`merker`) / `l` / `p`(`pe`) / `c` / `t`；DB 号嵌在区名里 |
-| 寻址 | `address.offset` 是**字节偏移**（不是寄存器序号），上限 2 097 151（3 字节位偏移字段）；`address.bit` 限 0..7；bool 点位必须带 bit |
+| 寻址 | `addressName` 是 `area:字节偏移[.位号]`，`area` 取区名（`db<N>` / `i` / `q` / `m` 等）；字节偏移上限 2 097 151（3 字节位偏移字段）；`.bit` 位号限 0..7；bool 点位必须带位号 |
 | 读写 | Read Var / Write Var，位访问用 BIT 传输尺寸；响应里的长度字段按传输尺寸解释（0x03–0x07 是**位**，0x09 是字节）；写输入区由 PLC 拒绝 |
-| 返回码 | `0x05` 越界 / `0x0A` 对象不存在 → `address_error`（不参与熔断）；`0x03` → `disabled`；其余 `bad` |
+| 返回码 | `0x05` 越界 / `0x0A` 对象不存在 → `address_error`（点表配错）；`0x03` → `disabled`；其余 `bad` |
 | 数据类型 | 与 Modbus 共用 `Uic.Driver/ValueCodec.cs`：字节序四位、Snet 40 值（含别名与定长数组）、bool/string/bytes/datetime；BCD 已退出 |
 | 探活 | 建会话 + 读 `MB0` 一个字节；只判「TCP 通」会把握手失败当成可用 |
 | 明确不支持 | 符号寻址（0xB2）、S7Plus、TPDU 分片重组、一条链路上的多连接并发；都明确报错，不静默降级 |
@@ -138,9 +138,10 @@
 从站 `Uic.Sim.S7` 与主站共用一个进程也能跑：`uic sim` 默认在 127.0.0.1:15102 起
 S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计数，M0.0 放运行状态）。
 
-测试证据：`s7/*`（17 条黄金帧与地址解析 + 14 条主站↔从站回环，共 31 条，含 PDU 切片、
-位写只清一位、越界落 `address_error`、沉默 PLC 超时、断线重连），另有 `metadata_declares_capabilities`、
-`label_out_of_range_is_rejected`、`return_code_maps_to_quality`（返回码→质量码四条映射逐码钉住）等纯函数与元数据用例。
+测试证据：`s7/*`（17 条黄金帧与地址解析 + 主站↔从站回环，含 PDU 切片、
+位写只清一位、越界落 `address_error`、沉默 PLC 超时、断线重连），另有 `label_out_of_range_is_rejected`、
+`return_code_maps_to_quality`（返回码→质量码四条映射逐码钉住）等纯函数用例。
+自建 Snet 体系后驱动不再自述能力四态，故原 `metadata_declares_capabilities` 已删除。
 
 ## 2.4 BACnet/IP 主站（核心闭环）
 
@@ -152,13 +153,13 @@ S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计
 | 能力 | 实现情况 |
 |---|---|
 | 传输 | UDP（Annex J），端口默认 47808（0xBAC0）。`Uic.Transport` 新增 `UdpByteStream`：一次读 = 一条完整数据报，不做字节流拼接 |
-| 寻址 | `address.objectType`（0..1023，整数类型号）+ `address.instance`（0..4194303）+ `address.property`（属性标识符，缺省 85=present-value）；对象标识符按 10 位类型 / 22 位实例拼 4 字节 |
+| 寻址 | `addressName` 写成 `object:类型:实例[:属性]`：类型（0..1023，整数类型号）、实例（0..4194303）、属性（标识符，缺省 85=present-value）；对象标识符按 10 位类型 / 22 位实例拼 4 字节 |
 | 读 | ReadProperty（确认请求，带 invoke-id）→ ComplexAck 取值；Error 按错误类映射质量码 |
 | 写 | WriteProperty（属性值按 [3] 构造上下文标签封装）；SimpleAck 视为成功 |
 | 发现 | Who-Is（广播）→ I-Am；`labels.deviceInstance` 配了就核对实例号，避免同网段回错设备 |
 | 响应配对 | **按 invoke-id 配对**。UDP 上「上一条请求超时、它的响应晚到」是常态；不配对就会把别的点位的值当成这个点位的值，而质量仍是 `good` |
 | 应用标签 | null / boolean / unsigned / signed / real / double / enumerated / character-string；长度 ≥5 字节走扩展长度（LVT=5） |
-| 错误映射 | object/unknown-object、property/unknown-property、resources → `address_error`（点表写错，不参与熔断）；security → `disabled`；其余 → `bad` |
+| 错误映射 | object/unknown-object、property/unknown-property、resources → `address_error`（点表写错）；security → `disabled`；其余 → `bad` |
 | 探活 | 发 Who-Is 等 I-Am；超时明确报「检查 47808/UDP 与网段」 |
 | 明确不支持 | 分段响应（segmented ComplexAck）、ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路由器（NPDU 控制字节固定 0）；遇到都明确报错，不静默降级 |
 
@@ -246,7 +247,7 @@ MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南�
 | 角色 | 客户端（网关去读 PLC/SCADA 的 UA 服务端） |
 | 协议栈 | `OPCFoundation.NetStandard.Opc.Ua.Client`（官方栈），不手写二进制层 |
 | 传输 | `opc.tcp://`，端点由通道 `host`/`port`（默认 4840）+ `labels.endpointPath` 拼出 |
-| 寻址 | 符号寻址：`address.path` 写 NodeId 文本（`ns=2;s=Demo.Temp` / `ns=2;i=85`）；省略 `ns=` 时用 `address.index` |
+| 寻址 | 符号寻址：`addressName` 写成 `symbol:` 前缀 + NodeId 文本（`symbol:ns=2;s=Demo.Temp` / `symbol:ns=2;i=85`）；省略 `ns=` 时命名空间取 0 |
 | 安全 | `labels.securityPolicy` = `None` / `Basic256Sha256`，`labels.securityMode` = `None` / `Sign` / `SignAndEncrypt`；**端点按配置精确匹配，找不到就报错并列出服务端实际档位，绝不静默降级** |
 | 身份 | 匿名（`UserIdentity` 空实例）。用户名/口令链路没有接进驱动，配置了也不会试图登录——由 `opcua/client_ignores_configured_credentials_and_stays_anonymous` 钉住：设备标签配上故意写错的 `username`/`password`，仍能连上只提供 Anonymous 令牌的内置服务端并读到 Good 值；若真去登录，客户端栈会因服务端没有 UserName 档位直接报 `BadIdentityTokenInvalid` |
 | 读 | 一轮的点位合并成一次 Read 服务调用，按服务端 `MaxNodesPerRead` 分片；地址写错的点位单独落 `address_error`，不拖累同批其他点 |
@@ -284,12 +285,12 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | 角色 | 订阅方（网关从 Broker 取现场数据） |
 | 协议栈 | `Uic.Codec.Mqtt`（与北向发布共用一份 3.1.1 实现），驱动在 `Uic.Driver.Mqtt` |
 | 传输 | 明文 TCP（默认 1883）或 TLS（`labels.tlsEnabled` / `tlsCaFile` / `tlsInsecureSkipVerify`） |
-| 寻址 | 符号寻址：`address.path` 是主题过滤器（可含 `+` / `#`）；`address.property` 是载荷里的 JSON 字段路径 |
-| 取值 | 字段名（`data.temp`）或 JSON 指针（`/data/temp`）；设备标签 `payloadField` 提供默认值（默认 `value`）；`address.property` 逐点覆盖 |
+| 寻址 | 符号寻址：`addressName` 写成 `symbol:` 前缀 + 主题过滤器，字段路径接在 `#` 后（如 `symbol:plant/+/temp#data.temp`）；`#` 只在后接内容时当分隔，结尾 `#` 保留为多级通配 |
+| 取值 | 字段路径（`data.temp` 或 JSON 指针 `/data/temp`）；设备标签 `payloadField` 提供默认值（默认 `value`）；`#` 后的字段逐点覆盖 |
 | 载荷 | JSON 标量/对象/数组；北向 Sample JSON 的 `{"type","num"}` 值信封会先解包再按本地点表类型转换，网关可级联 |
 | QoS | 0 / 1；QoS2 不支持 |
 | 重连 | 协议层自动重连并重发 SUBSCRIBE（clean session）；起始间隔可配（≥500 ms），指数退避上限 30 s（`MqttClient.NextReconnectDelay` 纯函数，`mqtt/reconnect_backoff_doubles_then_caps` 钉住翻倍与 30 s 封顶） |
-| 质量 | Snet 只有 6 态，按语义收敛：从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 / 非 JSON 载荷 → `Exception`（线上 `bad`，数据面问题）；字段缺失或类型不符 → `DataTypeError`（线上 `address_error`，点表与发布方契约的问题，不参与熔断）。9 态旧模型已删除，引擎侧直接使用同一套 `QualityType`，不再有兼容映射 |
+| 质量 | Snet 只有 6 态，按语义收敛：从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 / 非 JSON 载荷 → `Exception`（线上 `bad`，数据面问题）；字段缺失或类型不符 → `DataTypeError`（线上 `address_error`，点表与发布方契约的问题）。9 态旧模型已删除，引擎侧直接使用同一套 `QualityType`，不再有兼容映射 |
 | 写入 | 不支持（`WriteAsync` 逐点回 `Exception`，消息说明「南向是只读，请发命令主题」）；南向命令通道不在本版范围 |
 
 **边界必须说清**：
@@ -368,23 +369,24 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | **EtherCAT** | 主站需要实时网卡与分布时钟同步，周期是微秒级；它不是「读一个地址」的协议，而是过程数据镜像 | 同上：由专用主站把过程数据映射成 Modbus/OPC UA |
 | **GB/T 28181** | 是视频监控的 SIP 信令 + RTP 媒体流，不是遥测轮询；要处理注册、心跳、目录查询、实时点播、录像回放，和「点位 + 质量码」的数据模型没有交集 | 单独的视频接入服务，本产品只做设备在线状态/告警的北向汇聚 |
 
-把这三类硬塞进 `IDriver` 会逼着驱动接口长出「流」「订阅」「二层帧」等概念，
+把这三类硬塞进 Snet 的 `IDaq` 会逼着驱动接口长出「流」「订阅」「二层帧」等概念，
 最后每个驱动都只能用其中一小部分——这正是本项目要避免的「宽接口」。
 
 ## 5. 加一个协议要做什么
 
 以已落地的 S7 为参照，最小闭环是五步（细节见 [implementation-notes.md](implementation-notes.md)）：
 
-1. **地址表达式**：`Address` 已支持 register/symbol/object/file 四类字段，先确认目标协议的寻址能落在模型里；
-   落不进去就先改模型，不要先写驱动。S7 复用了 `register`（`area` 写 `db1`），没有新增字段；
-   Modbus 的 FC20/21 复用了 `file`（`fileId` + `recordId`），也没有新增字段。
+1. **地址表达式**：`PointAddress`/`AddressText` 已支持 register/symbol/object/file 四类形态，
+   先确认目标协议的寻址能落在模型里；落不进去就先在驱动层扩展文本解析，不要先写驱动。
+   S7 复用了 register（`area` 写 `db1`），没有新增字段；Modbus 的 FC20/21 复用了 file
+   （`file:文件号:记录号`），也没有新增字段。
 2. **分帧层**：把「收一条完整报文」抽成独立类型（参考 `Uic.Codec.S7/S7Frames.cs`、`Uic.Codec.Modbus/Frames.cs`），
    驱动只面对完整 PDU。
 3. **编解码 + 黄金帧**：每个功能码至少一份请求/响应黄金帧，异常码也要有；
    `testdata/golden/*.json` 是验收门槛，不是可选文档。S7 的黄金帧是手算十六进制写在
    `tests/Uic.Tests/S7/S7CodecTests.cs` 里的（它依赖运行时构造的字节，不适合静态 JSON）。
-4. **`IDriver` / `IConn`**：`Meta` 声明角色、传输、地址类型与能力四态；
-   `Probe` 负责探活，`Read`/`Write` 只做协议语义，不做调度。
+4. **`IDaq`**：实现 `Create(config)` 造出协议会话。`Probe` 负责探活，`Read`/`Write` 只做协议语义，
+   不做调度；地址语法由驱动在解析 `addressName` 时解释。能力四态等自述元数据已删除，协议参数以文档为准。
 5. **注册 + 用例**：在 `Program.cs` 注册驱动，补一致性用例（T1–T18 中适用的部分）
    与一条端到端回环（有仿真的协议优先用仿真）。S7 的四步是
    `Uic.Codec.S7` + `Uic.Driver.S7` + `Uic.Sim.S7` + `s7/*` 用例。

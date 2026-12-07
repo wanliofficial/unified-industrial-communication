@@ -17,7 +17,7 @@ public interface IModbusFraming : IAsyncDisposable
 /// <summary>
 /// TCP：MBAP 事务号必须匹配，否则视为「迟到的旧响应」直接失败。
 ///
-/// 只依赖 <see cref="Channel"/> + 站号而不是整个 <c>OpenContext</c>：旧 <c>IDriver</c>
+/// 只依赖 <see cref="Channel"/> + 站号而不是整个设备/通道上下文：网关侧的旧 <c>IDriver</c>
 /// 路径与新 <c>IDaq</c> 路径共用同一份分帧实现，两条链路的帧语义不可能悄悄分叉。
 /// </summary>
 internal sealed class TcpFraming : IModbusFraming

@@ -627,7 +627,7 @@ public static class S7Write
         return pdu.Data.Take(count).ToArray();
     }
 
-    /// <summary>返回码 → 质量码。地址类错误不参与熔断，这一条与其它驱动保持一致。</summary>
+    /// <summary>返回码 → 质量码。地址类错误落到 <see cref="QualityType.DataTypeError"/>（1c 起同样按次数计入熔断）。</summary>
     public static QualityType QualityFor(byte code) => code switch
     {
         S7Constants.ReturnOk => QualityType.Normal,

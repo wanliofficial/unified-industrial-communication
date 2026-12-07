@@ -1124,9 +1124,11 @@ internal static class ContractTests
     /// （地址错、超时）的设备也会被画成满绿；P95 写死成 0，则「这台是不是变慢了」永远看不出来。
     ///
     /// 构造一台会失败一次的虚拟设备：<c>labels.fault=address</c> + <c>faultAt=1</c> 让第 1 次
-    /// 读抛地址错——地址错**不计入熔断**（见 <c>DeviceActor.Fail</c>：地址错是点表配置问题，
-    /// 算进熔断会让一个点位写错拖垮整台设备），状态回到 collecting、链路继续读，于是
-    /// <c>readsFailed</c> 停在 1、<c>readsTotal</c> 持续增长、<c>successRate=(total-failed)/total &lt; 1</c>。
+    /// 读抛地址错——1c 起地址错同样计入熔断（见 <c>DeviceActor.Fail</c>：Snet 的
+    /// <c>OperateResult</c> 只给 Status，网关不再按错误类型分叉），但 <c>faultAt=1</c>
+    /// 只注入一次，第 2 轮起链路恢复，所以设备不会进入 degraded/faulted，状态回到
+    /// collecting、链路继续读，于是 <c>readsFailed</c> 停在 1、<c>readsTotal</c> 持续增长、
+    /// <c>successRate=(total-failed)/total &lt; 1</c>。
     ///
     /// 三条断言各自对应一处独立代码：失败被计数（<c>_readsFailed</c> 自增）、成功率是按计数器
     /// 算出的真值（不是常数 1）、P95 是真实测得的时长（不是常数 0）。
@@ -1136,7 +1138,7 @@ internal static class ContractTests
         return RunAsync(async () =>
         {
             var config = WithMode("const");
-            // 注入一次地址错：第 1 次读失败，之后链路照常（地址错不触发熔断）。
+            // 注入一次地址错：第 1 次读失败，之后链路照常（1c 起地址错计入熔断，但只注入一次就恢复）。
             config.Devices[0].Labels["fault"] = "address";
             config.Devices[0].Labels["faultAt"] = "1";
 
@@ -1239,7 +1241,7 @@ internal static class ContractTests
     /// ——例如把 degraded 也数进 collecting、或把 faulted 恒置 0——现有用例都照常通过；
     /// 现场则表现为「三台设备全挂了，看板说零故障」。
     ///
-    /// 用三台虚拟设备造出三种确定共存的运行态（见 <c>DeviceActor.Fail</c>）：
+    /// 用三台虚拟设备造出三种确定共存的运行态（见 <c>DeviceActor.Fail</c> 与逐轮放行逻辑）：
     /// 正常设备 → collecting；<c>fault=bad</c> + <c>failureThreshold=1000</c> 让每次读都
     /// 全坏、失败计数远未到阈值 → 一直 degraded；<c>fault=bad</c> + <c>failureThreshold=1</c>
     /// → 首次失败即 faulted。先轮询设备列表确认三台各自进入目标运行态，再抓 /health。

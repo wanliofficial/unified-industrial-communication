@@ -13,13 +13,13 @@ namespace Uic.Driver.Modbus;
 ///
 /// 与旧 <see cref="ModbusMasterDriver"/> 的关系：PDU 编解码、异常码分类、部分失败保留
 /// 好样本这些语义完全不变，变的是「地址从哪来」。旧驱动由调度器把点位预先切成
-/// <c>ReadSpan</c>，驱动只负责逐 span 发帧；新驱动拿到的是一个 <c>Address</c>，
+/// 窗口，驱动只负责逐窗口发帧；1c 起驱动直接拿到一个 <c>Address</c>，
 /// 每个 <c>AddressDetails</c> 的 <c>AddressExtendParam</c> 里装着完整的 <see cref="PointRef"/>
-/// （area/offset/bit/fileId/ByteOrder/寄存器数都在这），窗口合并因此下移到驱动内部。
+/// （area/offset/bit/fileId/ByteOrder/寄存器数都在这），窗口合并在驱动内部完成。
 ///
-/// 为什么窗口合并要留在驱动里：<c>ReadPlanner</c> 是网关的过渡实现（1c 会删），
-/// 而 Modbus 的「125 寄存器 / 2000 位」上限属于协议本身。把合并规则放在协议驱动内，
-/// 换到 Snet 的地址模型之后批量读不会退化成「一点一帧」。
+/// 为什么窗口合并要留在驱动里：Modbus 的「125 寄存器 / 2000 位」上限属于协议本身，
+/// 网关不再有独立的规划器。把合并规则放在协议驱动内，换到 Snet 的地址模型之后
+/// 批量读不会退化成「一点一帧」。
 /// </summary>
 public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
 {
@@ -246,7 +246,7 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
     }
 
     /// <summary>
-    /// 把点位切成协议允许的读窗口。规则与网关的 <c>ReadPlanner</c> 一致：
+    /// 把点位切成协议允许的读窗口。规则与网关早期的规划器一致（已随 1c 下线）：
     /// 同区、按 offset 排序、只合并「首尾相接」的点（gap ≤ 0），且不超过
     /// 125 寄存器 / 2000 位。文件记录与符号/对象寻址一点一窗。
     ///
@@ -335,7 +335,7 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
         var quality = sample.Quality switch
         {
             QualityType.Normal => SnetEnum.QualityType.Normal,
-            // 地址/协议级坏值：上层据此把它折成 address_error，不参与熔断。
+            // 地址/协议级坏值：上层据此把它折成 address_error（1c 起与普通失败一样计入熔断）。
             QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
             _ => SnetEnum.QualityType.Exception,
         };

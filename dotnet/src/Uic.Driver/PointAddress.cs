@@ -1,9 +1,9 @@
 namespace Uic.Driver;
 
 /// <summary>
-/// 点位地址的寻址范式。四类寻址与旧 <c>Uic.Domain.AddressKind</c> 一一对应，
-/// 但只活在驱动层：配置里存的是不透明的字符串 <c>addressName</c>，
-/// 只有驱动把它解析成这个结构后才知道 area/offset/bit。
+/// 点位地址的寻址范式。1c 之前配置里存的是结构化 <c>Uic.Domain.Address</c>（带
+/// <c>AddressKind</c>）；1c 起配置只存不透明的 <c>addressName</c> 字符串，只有驱动把它
+/// 解析成这个结构后才知道 area/offset/bit。
 /// </summary>
 public enum PointAddressKind
 {

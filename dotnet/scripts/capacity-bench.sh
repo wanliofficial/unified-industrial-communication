@@ -379,7 +379,7 @@ print()
 print(f"  读请求            {reads / elapsed:8.1f} /s（{snapshot['total']} 台设备，"
       f"每台每周期一个合并窗口：约 {reads / elapsed * first_points['total'] / max(1, snapshot['total']):8.0f} 点/秒）")
 print(f"  点位              {points['good']:8d} / {points['total']} good"
-      f"（stale {points['stale']}，bad {points['bad']}）")
+      f"（bad {points['bad']}）")
 print(f"  设备              {final['devices']['collecting']:8d} / {final['devices']['total']} collecting"
       f"（faulted {final['devices']['faulted']}）")
 print(f"  CPU               {cpu:8.0f} %（单核 = 100 %，{window:.0f} s 窗口平均）")

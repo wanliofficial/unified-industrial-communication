@@ -131,9 +131,9 @@ internal static class DaqSessionTests
         t.Equal(QualityType.ParseError, await QualityFor(t, SnetEnum.QualityType.ParseError),
             "ParseError→parse_error（原样透传）");
         // DataTypeError 是「配错了，不是设备坏了」：必须单独保留成 address_error，
-        // 否则一个地址错的点位会和链路故障一起把整台设备推进熔断。
+        // 否则一个地址错的点位会和链路故障在质量码上分不开（1c 起两者都计入熔断）。
         t.Equal(QualityType.DataTypeError, await QualityFor(t, SnetEnum.QualityType.DataTypeError),
-            "DataTypeError→address_error（不参与熔断）");
+            "DataTypeError→address_error");
     }
 
     private static async Task ReadFailureMarksAllBad(TestContext t)

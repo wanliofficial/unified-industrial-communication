@@ -17,7 +17,7 @@ namespace Uic.Driver.OpcUa;
 ///
 /// 与旧 <see cref="OpcUaClientDriver"/> 的关系：会话建立、端点选择、证书处理、
 /// 批量读写、监控项订阅这些线上语义完全不变；变的是地址入口。旧驱动由调度器把点位
-/// 切成 <see cref="ReadSpan"/>，新驱动拿到一个 <c>Address</c>，每点的
+/// 切成读窗口，1c 起直接拿到一个 <c>Address</c>，每点的
 /// <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>。
 ///
 /// 会话是**有状态**的：SecureChannel + Session + 证书都挂在实例上，读、写、订阅复用同一条

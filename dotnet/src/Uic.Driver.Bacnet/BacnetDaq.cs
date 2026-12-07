@@ -14,7 +14,7 @@ namespace Uic.Driver.Bacnet;
 ///
 /// 与旧 <see cref="BacnetMasterDriver"/> 的关系：BVLC/NPDU 封拆帧、服务请求/响应、
 /// invoke-id 配对、应用标签编解码这些线上语义完全不变；变的是地址入口。旧驱动由调度器
-/// 把点位切成 <see cref="ReadSpan"/>；新驱动拿到一个 <c>Address</c>，每点的
+/// 把点位切成读窗口；1c 起直接拿到一个 <c>Address</c>，每点的
 /// <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>（对象类型/实例/属性都在这）。
 ///
 /// 与 TCP 驱动的关键差别在会话层：BACnet/IP 跑在 UDP 上，没有「连接」，也没有字节流

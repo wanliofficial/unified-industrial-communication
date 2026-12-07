@@ -70,7 +70,7 @@ public sealed class Device
     /// </summary>
     public TimeSpan RecoverInterval { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>驱动私有参数（波形、故障注入、方言开关等）。键名由驱动 ConfigFields 声明。</summary>
+    /// <summary>驱动私有参数（波形、故障注入、方言开关等）。键名由驱动约定，配置里写在点位/设备/通道的私有对象里。</summary>
     public Dictionary<string, string> Labels { get; init; } = new(StringComparer.Ordinal);
 
     /// <summary>实例化来源模板。只用于追溯，模板后续变更不会自动改写设备。</summary>

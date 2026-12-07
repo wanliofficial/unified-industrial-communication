@@ -36,7 +36,7 @@
         {
           "id": "voltage",
           "name": "电压",
-          "address": { "kind": "register", "area": "holding", "offset": 0 },
+          "addressName": "holding:0",
           "dataType": "uint16",
           "scale": 0.1,
           "unit": "V",
@@ -45,7 +45,7 @@
         {
           "id": "energy",
           "name": "累计电量",
-          "address": { "kind": "register", "area": "holding", "offset": 10, "length": 2 },
+          "addressName": "holding:10",
           "dataType": "float32",
           "byteOrder": "cdab",
           "unit": "kWh"
@@ -201,12 +201,12 @@ OPC UA 的建链参数在**设备**的 `labels` 里：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `payloadField` | `value` | 默认 JSON 字段路径（`data.temp` 或 `/data/temp`）；填 `.` 表示整个载荷就是值 |
+| `payloadField` | `value` | 默认 JSON 字段路径（如 `data.temp`）；填 `.` 表示整个载荷就是值 |
 | `clientId` | `uic-<设备 id>` | 同一 Broker 上不能与其它客户端重复 |
 | `qos` | `1` | 订阅 QoS，0 或 1；QoS2 不支持 |
 | `keepAliveSeconds` | `30` | 心跳周期，5..600 |
 | `reconnectDelayMs` | `2000` | 重连起始间隔（毫秒），500..300000；之后指数退避，上限 30 秒 |
-| `staleAfterSeconds` | `0` | 超过这么久没有新报文就把值判为 `stale`；0 表示不按时间过期 |
+| `staleAfterSeconds` | `0` | 超过这么久没有新报文就把值判为 `bad`（6 态无独立 `stale`）；0 表示不按时间过期 |
 | `tlsEnabled` | `false` | 打开后整条连接走 TLS |
 | `tlsCaFile` | 空 | 自签 Broker 的 CA（PEM）；相对路径按数据目录解析 |
 | `tlsInsecureSkipVerify` | `false` | 只用于联调；跳过证书链与主机名校验，启动日志会告警 |
@@ -242,20 +242,21 @@ Broker 侧用 TLS + 网络 ACL 把订阅方限定到固定网段，与 OPC UA �
 |---|---|---|
 | `deviceInstance` | `-1`（不核对） | 期望的 device 对象实例号（0..4194303）。配了 `ProbeAsync` 会核对回来的 I-Am 实例号，避免同网段回错设备 |
 
-点位用 `object` 寻址，三个字段都是**整数或属性标识符**：
+点位用 `object` 寻址，文本形如 `object:<类型>:<实例>[:<属性>]`，类型/实例都是**整数**、属性是
+属性标识符（缺省 85=present-value）：
 
-| 字段 | 说明 |
+| 片段 | 说明 |
 |---|---|
-| `objectType` | 对象类型号（0..1023）：0=analog-input，1=analog-output，2=analog-value，3=binary-input，8=device |
-| `instance` | 对象实例号（0..4194303） |
-| `property` | 属性标识符（缺省 85=present-value）：77=object-name，111=status-flags |
+| 类型 | 对象类型号（0..1023）：0=analog-input，1=analog-output，2=analog-value，3=binary-input，8=device |
+| 实例 | 对象实例号（0..4194303） |
+| 属性 | 属性标识符（缺省 85=present-value）：77=object-name，111=status-flags |
 
 ```json
 {
   "id": "supply-temp",
   "name": "送风温度",
   "channelId": "bacnet-ahu",
-  "address": { "kind": "object", "objectType": "0", "instance": "1", "property": "85" },
+  "addressName": "object:0:1:85",
   "dataType": "float32"
 }
 ```
@@ -295,8 +296,11 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 `retries` 是「一个采集周期内的重试」，不是「无限重连」：次数用完后本轮按失败上报，
 下一轮仍按 `interval`/退避节奏开始。重试前会先断开连接，避免超时后迟到的响应
-被当成新请求的回复。`address` 类错误（点表地址不存在/越界）既不重试也不计入
-`failureThreshold`，否则一个配错的点会让整台设备被熔断。
+被当成新请求的回复。**1c 起重试不再按错误类型区分**：Snet 的 `OperateResult` 只给
+`Status`，驱动不再提供可靠的重试分类，网关若按质量码去猜「这个错要不要试」，猜错的
+代价是把「抖动一下就好」的临时问题永久化。因此包括 `address_error` 在内的任何失败
+都按 `retries` 重试、也都计入 `failureThreshold`；上限由 `retries` 与 `failureThreshold`
+兜底（配错的点会连同临时故障一起在有限次后进入降级/熔断）。
 
 `labels` 的键由驱动声明，虚拟设备用到的几个：
 
@@ -312,8 +316,8 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 | `fault` | 上层看到什么 | 归为 |
 |---|---|---|
-| `timeout` / `drop` | 读抛超时。两者在主站这一侧是同一件事——「没收到响应」 | 临时性，允许重试 |
-| `address` | 读抛地址错，点位质量 `address_error`，设备不降级 | 永久性，不重试 |
+| `timeout` / `drop` | 读抛超时。两者在主站这一侧是同一件事——「没收到响应」 | 临时性失败 |
+| `address` | 读抛地址错，点位质量 `address_error`；1c 起与其它失败一视同仁（按 `retries` 重试、计入熔断） | 地址错（`DataTypeError`） |
 | `bad` | **不抛异常**：采样照常返回，质量为 `bad`、值为空、带 `injected bad value` | — |
 | `disconnect` | 探活与读全部报连接错，且**持续**失败（不是抖一次） | 临时性，允许重连 |
 
@@ -328,7 +332,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9._-]{0,63}$`，设备内唯一 |
 | `name` | — | 显示名 |
-| `address` | 必填 | 见下 |
+| `addressName` | 必填 | 协议私有的文本地址，见下。只校验非空，语法由驱动解释 |
 | `dataType` | `uint16` | 见下 |
 | `byteOrder` | 继承设备 | 32/64 位值的排列；`string`/`bytes` 是原样字节流，不参与重排 |
 | `scale` / `offset` | `1` / `0` | 线性变换 `值 × scale + offset`；读写双向都用这组参数（写入时反算成原始值） |
@@ -349,8 +353,8 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 ```json
 "points": [
-  { "id": "flow",  "interval": "100ms", "address": { "area": "holding", "offset": 10 }, "dataType": "float32" },
-  { "id": "level", "interval": "10s",   "address": { "area": "holding", "offset": 12 }, "dataType": "float32" }
+  { "id": "flow",  "interval": "100ms", "addressName": "holding:10", "dataType": "float32" },
+  { "id": "level", "interval": "10s",   "addressName": "holding:12", "dataType": "float32" }
 ]
 ```
 
@@ -398,38 +402,44 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 上面这个点位在 -20..120 的量程上，变化超过 `2% × 140 = 2.8 ℃` 才上报。
 
-### 地址
+### 地址 `addressName`
 
-四种寻址范式统一在一个结构里，新增协议只需要用其中一种：
+`addressName` 是**协议私有的文本地址**：配置模型和引擎只保证它非空，具体语法由拥有该协议的
+驱动解释。这样加一个协议不必改动公共模型，各协议也能用自己最自然的寻址写法。已支持的形态：
 
 ```json
-{ "kind": "register", "area": "holding", "offset": 100, "length": 2, "bit": -1 }
-{ "kind": "symbol",   "path": "DB1.DBD0" }
-{ "kind": "object",   "objectType": "AnalogInput", "instance": 1, "property": "PresentValue" }
-{ "kind": "file",     "fileId": 1, "recordId": 0, "offset": 0 }
+"addressName": "holding:100"                        // Modbus 寄存器：区名:偏移[.位号]
+"addressName": "db1:0"                              // S7：区名:字节偏移[.位号]
+"addressName": "symbol:ns=2;s=Demo.Temp"            // OPC UA：symbol: + NodeId 文本
+"addressName": "symbol:plant/line1/temp#data.temp"  // MQTT：symbol: + 主题#字段路径
+"addressName": "object:0:1:85"                      // BACnet：object:类型号:实例:属性号[:属性索引]
+"addressName": "file:1:0"                           // 文件记录：file:文件号:记录号[:记录内偏移]
 ```
+
+`byteOrder` 仍在设备/点位级控制 32/64 位重排，与 `addressName` 的语法无关。旧配置里的结构化
+`address` 对象（`{kind,area,offset,…}`）在加载时自动迁移成上述文本（见「旧配置迁移」）。
+**配置层只校验 `addressName` 非空**，区名/偏移是否合法由驱动在解析、首读/首写时报错。
 
 ### 文件记录寻址
 
-`kind: "file"` 由 Modbus 主站（TCP/RTU/ASCII）消费，走 FC20 读文件记录与 FC21 写文件记录。
+`file:...` 由 Modbus 主站（TCP/RTU/ASCII）消费，走 FC20 读文件记录与 FC21 写文件记录。
 它按「文件号 + 记录号」组织数据——配方、参数块、事件缓冲这类按「记录」而非「连续寄存器」
 组织的现场数据，用寄存器寻址表达不了。
 
-- `fileId` 映射到帧里的文件号（0..65535），`recordId` 映射到记录号（0..65535），「记录长度」
-  由点位的寄存器数推出（`count` × 数据类型的寄存器宽度；`string`/`bytes` 用点位级 `length`，
-  按字节计）。`fileId`/`recordId` 越界在配置校验阶段就拒绝，不必等到运行期每轮 `address_error`；
-  以下字段对 file 没有意义，填了也会被拒绝（它们对寄存器寻址有效，静默忽略比报错难查得多）：
-  `offset`、`length`（地址里的窗口宽度）、`bit`、`area`、`path`、`objectType`；
-- **文件寻址没有「记录内偏移」这个概念。** 要移动位置，用 `recordId` 指向另一条记录，而不是
-  调 `offset`。`offset` 必须为 0，填了非 0 会在配置校验阶段被拒绝（跳过校验直接构造 `PointRef`
-  时也会在编码阶段被拒）——否则读到的是「从记录头开始的一段」，值像是对的、位置却全错；
+- 文本形如 `file:<文件号>:<记录号>[:<记录内偏移>]`（如 `file:1:0`）。文件号、记录号映射到
+  帧里 0..65535 的对应字段；「记录长度」由点位的寄存器数推出（`count` × 数据类型的寄存器
+  宽度；`string`/`bytes` 用点位级 `length`，按字节计）。越界在驱动解析/编码阶段报错
+  （配置层只校验非空，不看语法）。
+- **Modbus 的文件记录没有「记录内偏移」语义。** 要移动位置，用记录号指向另一条记录，而不是
+  文本第三段；第三段只对有此语义的驱动有意义，Modbus 上非 0 会在编码阶段被拒——否则读到的
+  是「从记录头开始的一段」，值像是对的、位置却全错。
 - FC21 允许只写记录的前一段：记录长度由设备固定，一次只更新前面几个寄存器是常态。写请求不能
-  超过已有记录长度（首写时按本次写入定型），超出回非法地址；
-- 文件点位不参与批量合并：读规划器对非寄存器寻址按「一点一帧」处理。一条记录里的多个值要么
-  用一个数组点位（`count`）一次读回，要么拆成多个点位各发一帧——前者的往返更少。
+  超过已有记录长度（首写时按本次写入定型），超出回非法地址。
+- 文件点位不参与批量合并：非寄存器寻址按「一点一帧」处理。一条记录里的多个值要么用一个数组
+  点位（`count`）一次读回，要么拆成多个点位各发一帧——前者往返更少。
 
 ```json
-{ "kind": "file", "fileId": 1, "recordId": 0, "dataType": "float32", "count": 3 }
+{ "id": "recipes", "addressName": "file:1:0", "dataType": "float32", "count": 3 }
 ```
 
 这个点位读回的是一条 6 个寄存器（24 字节）的连续记录，`array` 里是 3 个 float。
@@ -441,7 +451,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 ### 寄存器寻址
 
-寄存器寻址的 `area` 取值：
+Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 
 | `area` | 读功能码 | 写功能码 | 说明 |
 |---|---|---|---|
@@ -450,9 +460,12 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 | `coil` | 01 | 05 / 15 | 线圈（按位） |
 | `discrete` | 02 | — | 离散输入（按位，只读） |
 
-- `length` 为 `0` 表示「按数据类型推导」；只有要覆盖默认宽度时才显式填写。
-  填得比类型需要的短会被拒绝（`uint32` 需要 2 个寄存器）；
-- `bit` 只在字区（`holding`/`input`）上有效，用来取某个寄存器的第 n 位。
+- 位号用 `.n` 后缀（`holding:0.3` 取第 0 个寄存器第 3 位）；只在字区（`holding`/`input`）
+  上有意义。
+- 「窗口宽度」由数据类型与 `count` 推导；`string`/`bytes` 用点位级 `length`。没有单独的宽度
+  字段——旧 `address.length` 迁移后不再出现。
+- **Modbus 参考号只在点表 CSV 的地址列支持**（`40001` 等，1 基）；导入时转成 `area:offset`
+  文本。`addressName` 本身只认 `area:offset` 写法。
 
 #### S7 的区名与偏移
 
@@ -472,48 +485,46 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 ```json
 { "id": "temperature", "dataType": "float64",
-  "address": { "kind": "register", "area": "db1", "offset": 0 } }
+  "addressName": "db1:0" }
 { "id": "running", "dataType": "bool",
-  "address": { "kind": "register", "area": "m", "offset": 0, "bit": 3 } }
+  "addressName": "m:0.3" }
 ```
 
 - **为什么是字节偏移**：S7 的地址本来就是 `DB1.DBW4` 这种「字节 + 位」，
   而 `DBW3` 这类奇数字节偏移在现场很常见。按寄存器组织地址会在每个奇地址上
   做二次换算，那正是把 Modbus 思维搬过来最容易错的地方。
-- **`bit` 限 0..7**：S7 的一个字节只有 8 位。`bit` 超过 7 会被校验拒绝。
-- **`bool` 点位必须带 `bit`**：整字节非零不等于「ON」，猜出来的值比读不出更危险。
-- `length` 对 `string`/`bytes` 表示字节数；对定宽数值类型仍然由类型推导。
+- **`bit` 限 0..7**：S7 的一个字节只有 8 位。`addressName` 里写 `db1:0.8` 这类会被驱动解析拒绝。
+- **`bool` 点位必须带位号**：整字节非零不等于「ON」，猜出来的值比读不出更危险。
+- 数值类型没有宽度字段：窗口宽度由数据类型推导；`length` 只对 `string`/`bytes` 表示字节数。
 - 读请求会按协商出的 PDU 自动切片（请求项 12 字节 + 响应项都计入预算）。
   单个点位本身就装不下时**只让那个点位失败**并说明 PDU 上限，不拖垮整窗。
-- 符号寻址（`kind: "symbol"` 的 0xB2）与 S7Plus 明确未实现，配置成那样会在运行期明确报错。
+- S7 只走寄存器式 `area:offset[.bit]`；符号/对象寻址在 S7 上未实现，配成那样会在运行期明确报错。
 
 #### OPC UA 的 NodeId
 
-`protocol: "opcua"` 的通道只能用**符号寻址**：`address.path` 写 NodeId 文本，
-寄存器寻址（`area`/`offset`）在 UA 上没有对应物，配了也读不到东西。
+`protocol: "opcua"` 的通道只能用**符号寻址**：`addressName` 写成 `symbol:` 前缀加 NodeId 文本。
+寄存器式 `area:offset` 在 UA 上没有对应物，配了也读不到东西。
 
 ```json
 { "id": "temperature", "dataType": "float64",
-  "address": { "kind": "symbol", "path": "ns=2;s=Demo.Temp" } }
+  "addressName": "symbol:ns=2;s=Demo.Temp" }
 { "id": "alarm_count", "dataType": "uint16",
-  "address": { "kind": "symbol", "path": "i=85", "index": 2 } }
+  "addressName": "symbol:ns=2;i=85" }
 { "id": "level", "dataType": "float32",
-  "address": { "kind": "symbol", "path": "Demo.Level", "index": 2 } }
+  "addressName": "symbol:Demo.Level" }
 ```
 
-支持的形式：
+支持的形式（`symbol:` 之后的部分就是 NodeId 文本）：
 
 | 写法 | 含义 |
 |---|---|
 | `ns=2;s=Demo.Temp` | 命名空间 2 的字符串标识符 |
 | `ns=2;i=85` | 命名空间 2 的数字标识符 |
 | `ns=2;g=<guid>` / `ns=2;b=<base64>` | GUID / ByteString 标识符 |
-| `i=85`、`s=Demo.Temp` | 省略 `ns=`，命名空间取 `address.index`（默认 0） |
-| `Demo.Temp` | 纯文本按字符串标识符处理，命名空间取 `address.index` |
+| `i=85`、`s=Demo.Temp` | 省略 `ns=`，命名空间取 0 |
+| `Demo.Temp` | 纯文本按字符串标识符处理，命名空间取 0 |
 
-- **为什么用文本而不是「命名空间 + 标识符」两个字段**：这串文本是 UA 规范的一部分，
-  也是运维在客户端软件里看到的原样。拆成两个字段，现场就得手工拆一次，
-  拆错了照样能连上，只是读回 `BadNodeIdUnknown`。
+- **为什么用文本**：这串文本是 UA 规范的一部分，也是运维在客户端软件里看到的原样。
 - **`nsu=` / `svr=` 显式拒绝**：它们依赖服务端的命名空间表，而「表里第几项」
   在不同服务端之间会变。要求写死数字索引，配置里看到的就是抓包里看到的。
 - **`dataType` 必须与服务端一致**：读回的值装不下声明的类型（例如服务端给 `70000`、
@@ -525,30 +536,30 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 #### MQTT 的主题与取值
 
-`protocol: "mqtt"` 的设备只能用**符号寻址**：`address.path` 是要订阅的主题过滤器
-（可含 `+` / `#`），`address.property` 是载荷里的 JSON 字段路径；`property` 留空时
-用设备标签 `payloadField`。
+`protocol: "mqtt"` 的设备只能用**符号寻址**：`addressName` 写成 `symbol:` 前缀加主题过滤器，
+主题里用 `#`/`+` 做通配，字段路径接在 `#` 后面。`#` 只在后面还有内容时才当「主题#字段」的
+分隔，主题结尾的 `#`（多级通配）原样保留。
 
 ```json
 { "id": "temp", "dataType": "float64",
-  "address": { "kind": "symbol", "path": "plant/line1/temp" } }
+  "addressName": "symbol:plant/line1/temp" }
 { "id": "temp_override", "dataType": "float64",
-  "address": { "kind": "symbol", "path": "plant/+/temp", "property": "data.temp" } }
+  "addressName": "symbol:plant/+/temp#data.temp" }
 { "id": "raw", "dataType": "float64",
-  "address": { "kind": "symbol", "path": "plant/line1/raw", "property": "." } }
+  "addressName": "symbol:plant/line1/raw#." }
 ```
 
 | 载荷 | 字段 | 结果 |
 |---|---|---|
 | `{"value":21.5}` | `value`（默认） | `21.5` |
-| `{"data":{"temp":3}}` | `data.temp` 或 `/data/temp` | `3` |
+| `{"data":{"temp":3}}` | `data.temp` | `3` |
 | `21.5` | `.` | `21.5`（整个载荷就是值） |
 | `{"value":{"type":"float64","num":21.5}}` | `value` | `21.5`（北向值信封自动解包） |
 | `not json` | 任意 | `bad`：发布方或 Broker 的问题，重连/重试有意义 |
 | `{"other":1}` | `value` | `address_error`：点表与发布方的契约问题，不触发链路重试 |
 
-- **同一主题可以拆成多个点位**：例如 `{"temp":1,"hum":2}` 用 `property: temp` 与
-  `property: hum` 两个点位，驱动只订阅一次主题，收到一条报文时分发给两个点位。
+- **同一主题可以拆成多个点位**：例如 `{"temp":1,"hum":2}` 用 `symbol:plant/l1#temp` 与
+  `symbol:plant/l1#hum` 两个点位，驱动只订阅一次主题，收到一条报文时分发给两个点位。
 - **类型以本地点表为准**：信封里的 `type` 只用于取值，最终按点位声明的 `dataType`
   转换；装不下（例如 `"abc"` 转 `float64`）落 `address_error`，不静默截断。
 - **数组**：`count > 1` 时要求载荷里是等长 JSON 数组，元素类型与点位一致。
@@ -556,7 +567,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
   折成线上 `bad`（6 态里没有独立的 `stale`）；值保留最后一条读数，便于界面显示，
   原因写在样本的 `message`。连续多轮坏值会计入设备熔断——一台「连着但永远没数据」
   的设备应当进入降级，而不是看起来正常。
-- **只读**：`Capabilities.Write = unsupported`。需要下行控制时，应发布到设备的
+- **只读**：MQTT 驱动只做南向订阅，不支持写点位。需要下行控制时，应发布到设备的
   命令主题，而不是指望驱动写点位。
 
 ### 数据类型
@@ -606,7 +617,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 
 ```json
 { "id": "profile", "count": 4, "dataType": "float32",
-  "address": { "area": "holding", "offset": 100 }, "name": "四段曲线" }
+  "addressName": "holding:100", "name": "四段曲线" }
 ```
 
 - 用**元素个数**而不是「占用寄存器数」：后者随类型变化（`uint16` 是 1 个寄存器、
@@ -1014,6 +1025,7 @@ uic user reset-password --user admin   # 重置为一次性口令，口令走 st
 | `devices[].channel` | `devices[].channelId` |
 | `channels[].transport`（`{kind,address}` / `{kind,port,baud,…}` 对象） | 扁平化：`transport` 变字符串，`address` 拆成 `host`/`port`，串口参数落到 `channels[].serial` |
 | `serial.stopBits`（数字 `1` / `1.5` / `2`） | 字符串 `one` / `onePointFive` / `two` |
+| 点位 `address`（结构化 `{kind,area,offset,length,bit,…}` 对象） | `addressName` 文本（`area:offset[.bit]` / `db1:0` / `file:1:0` / `object:Type:Inst:Prop` / `symbol:…`）；缺 `kind` 默认 `register` |
 
 时长也接受 Go 风格的复合写法（`1h0m0s`、`1h30m`、`2m30s`），
 因为早期示例配置就是这么写的。
@@ -1053,7 +1065,7 @@ dotnet run --project src/Uic.Host -- check --config ./gateway.json
 invalid: ./gateway.json
   - site: must match ^[a-z][a-z0-9-]{1,31}$
   - devices[meter-1].channelId: channel 'modbus-tcp-2' not found
-  - devices[meter-1].points[energy].address.length: float32 needs 2 register(s), got 1
+  - devices[meter-1].points[energy].addressName: required
 ```
 
 一次列全所有问题，而不是遇到第一条就退出。

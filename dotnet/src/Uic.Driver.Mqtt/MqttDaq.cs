@@ -15,7 +15,7 @@ namespace Uic.Driver.Mqtt;
 ///
 /// 与旧 <see cref="MqttConn"/> 的关系：协议栈（CONNACK/SUBSCRIBE/PUBLISH/PUBACK/心跳/
 /// 重连退避）、主题匹配、JSON 取值、质量语义完全不变；变的是地址入口与缓存归属。
-/// 旧驱动由调度器把点位切成 <see cref="ReadSpan"/>，新驱动拿到一个 <c>Address</c>，
+/// 旧驱动由调度器把点位切成读窗口，1c 起直接拿到一个 <c>Address</c>，
 /// 每点的 <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>（主题/字段/类型）。
 ///
 /// 为什么是「订阅 + 缓存」而不是每次读都去问 Broker：MQTT 没有「读一个值」的请求/应答
@@ -25,8 +25,8 @@ namespace Uic.Driver.Mqtt;
 ///
 /// 质量语义（Snet 只有 6 态，收敛规则见 <see cref="ToSnetQuality"/>）：
 /// 收到过报文且在新鲜窗口内是 <c>Normal</c>；超过 <c>staleAfterSeconds</c> 没有新报文、
-/// 或从未收到报文是 <c>Exception</c>（旧模型的 Stale——「数据面有状况」而不是链路故障，
-/// 不参与熔断）；载荷不是 JSON 也是 <c>Exception</c>（发布方的问题，与 Stale 同类）；
+/// 或从未收到报文是 <c>Exception</c>（旧模型的 Stale——「数据面有状况」而非链路故障，
+/// 1c 起同样按失败次数计入熔断）；载荷不是 JSON 也是 <c>Exception</c>（发布方的问题，同类）；
 /// 字段缺失/类型对不上是 <c>DataTypeError</c>（点表与发布方契约的问题，重试也是同样结果）。
 ///
 /// 明确不支持（与旧驱动一致，解析期明确报错）：QoS2、持久会话、客户端证书、
@@ -418,7 +418,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
             if (!_cache.TryGetValue(addressName, out var entry))
             {
                 // 从未收到报文。旧模型这里是 Stale；Snet 没有 Stale，收敛到 Exception
-                // （「数据面有状况」而非链路故障，不参与熔断）。
+                // （「数据面有状况」而非链路故障；1c 起同样计入熔断）。
                 return Bad(addressName, SnetEnum.QualityType.Exception,
                     $"no message received yet on '{topic}'");
             }
@@ -477,10 +477,10 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
     private static SnetEnum.QualityType ToSnetQuality(QualityType quality) => quality switch
     {
         QualityType.Normal => SnetEnum.QualityType.Normal,
-        // 地址/协议级坏值：上层据此把它折成 address_error，不参与熔断。
+        // 地址/协议级坏值：上层据此把它折成 address_error（1c 起与普通失败一样计入熔断）。
         QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
-        // 旧模型的 Stale（未收到/过期）与 Bad（载荷坏）都不是链路故障：前者是发布方
-        // 的问题，后者是数据面的问题，都不该把设备拖进熔断。与 Exception 同义。
+        // 旧模型的 Stale（未收到/过期）与 Bad（载荷坏）都不再是独立的熔断豁免：1c 起
+        // 任何失败都按次数计入熔断，区别只在样本 message 里保留原因。质量上仍与 Exception 同义。
         _ => SnetEnum.QualityType.Exception,
     };
 
