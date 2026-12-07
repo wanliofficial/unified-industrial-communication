@@ -42,12 +42,27 @@ N passed, 0 failed, 0 skipped · <耗时>
   `config/accepts_wire_names_and_rejects_unknown_type`（配置写出→读回、数组线名的寄存器宽度
   走 `ElementType`、拼错必须报错而不是静默变 `uint16`）。
 
+1c 任务 15（`Address` → `AddressName`）用例**净减 8 条**：删除了整个 `PlannerTests`
+（8 条）——读规划器随 `ReadPlanner` 一起下线：`ReadPlanner` 是结构化地址时代「按寄存器
+窗口规划一次读」的产物，地址收口为不透明文本后不再存在。其余用例改写而非删除：结构化
+地址断言改走驱动层 `PointAddress`/`Addr()`（`AddressText.Parse(point.AddressName)`），
+`daq/session_maps_points_to_address` 的 `AddressExtendParam` 仍钉住 area/offset/kind
+的无损承载；MqttDaq / LegacyDaq 的回包改为按 `AddressName` 键。
+
 全量实测（同一份代码、`load average` ~2）：
 
 ```
---opcua    550 passed, 0 failed, 0 skipped · 188.5 s
-无 --opcua  545 passed, 0 failed, 5 skipped · 179.7 s
+--opcua    542 passed, 0 failed, 0 skipped · 196.0 s
+无 --opcua  537 passed, 0 failed, 5 skipped · 196.6 s
 ```
+
+任务 15 的逐条扰动（改坏 → 只跑相关用例确认 FAIL → 还原，已全部还原并复跑）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| 去掉 `Point.AddressName` 非空校验（`Validation.cs`） | `config/rejects_twenty_invalid_shapes` 的 `point without an address name` 与 `config/four_address_kinds_validate` 的 `a point without an address was accepted` 双双 FAIL |
+| 迁移寄存器地址时丢掉区名（`TryFormatLegacyAddress` 用固定串替 `area`） | `config/four_address_kinds_validate` 的 `register address migrates to text: expected <"holding:4">, got <"PERTURB:4">` |
+| 给 `DriverDto` 加回 `capabilities` 字段 | `contract/drivers_expose_registered_protocols` 的 `expected <"id,name">, got <"capabilities,id,name">`（任务 16 引入的精确键集） |
 
 逐条扰动（每项改坏 → 只跑相关用例确认 FAIL → 还原，已全部还原并复跑）：
 
