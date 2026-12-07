@@ -12,7 +12,7 @@ namespace Uic.Driver.S7;
 /// <summary>
 /// S7comm 主站驱动（Snet <c>IDaq</c> 形态）。
 ///
-/// 与旧 <see cref="S7MasterDriver"/> 的关系：COTP 握手、PDU 协商、TPKT 分帧、
+/// 与旧 S7 主站驱动的关系：COTP 握手、PDU 协商、TPKT 分帧、
 /// 逐项请求与 PDU 预算切片这些线上语义完全不变；变的是地址入口。旧驱动由调度器
 /// 把点位切成读窗口，驱动按窗口发帧；1c 起驱动直接拿到一个
 /// <c>Address</c>，每点的 <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>

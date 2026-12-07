@@ -11,8 +11,8 @@ namespace Uic.Driver.Virtual;
 /// 虚拟设备驱动（Snet 形态）：<see cref="DaqAbstract{O,D}"/> 的样板实现，
 /// 不依赖硬件与网络，用于无真机开发、CI 回归与故障注入。
 ///
-/// 与旧 <see cref="VirtualDriver"/> 的关系：行为一致（波形 + 五类故障注入 + 常量回读），
-/// 但接口从 <c>IDriver/IConn</c> 换成了 <c>IDaq</c>：读要按 <c>Address.AddressArray</c>
+/// 与旧虚拟驱动的关系：行为一致（波形 + 五类故障注入 + 常量回读），
+/// 但接口从旧的 <c>IDriver/IConn</c> 契约换成了 Snet 的 <c>IDaq</c>：读要按 <c>Address.AddressArray</c>
 /// 逐点产出 <c>AddressValue</c>（键为地址名）、写按地址名收值，质量用 6 态 <c>QualityType</c>。
 /// 它是 1b 阶段其余驱动迁移的对照样板。
 /// </summary>

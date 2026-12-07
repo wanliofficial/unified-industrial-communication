@@ -11,7 +11,7 @@ namespace Uic.Driver.Modbus;
 /// <summary>
 /// Modbus 主站驱动（Snet <c>IDaq</c> 形态）。
 ///
-/// 与旧 <see cref="ModbusMasterDriver"/> 的关系：PDU 编解码、异常码分类、部分失败保留
+/// 与旧 Modbus 主站驱动的关系：PDU 编解码、异常码分类、部分失败保留
 /// 好样本这些语义完全不变，变的是「地址从哪来」。旧驱动由调度器把点位预先切成
 /// 窗口，驱动只负责逐窗口发帧；1c 起驱动直接拿到一个 <c>Address</c>，
 /// 每个 <c>AddressDetails</c> 的 <c>AddressExtendParam</c> 里装着完整的 <see cref="PointRef"/>

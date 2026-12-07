@@ -169,7 +169,7 @@ public static class BacnetConstants
 /// <c>objectType</c> 直接是 BACnet 对象类型号（0=analog-input 等），<c>instance</c> 是
 /// 实例号（0..4194303，22 位线上字段）。这与 S7 把 <c>offset</c> 解释成字节偏移同理：
 /// 平台模型里 object 的三个字段天生就是 BACnet 的「对象类型 + 实例 + 属性」，
-/// 不需要额外发明。映射在文档与 ConfigFields 里写明白。
+/// 不需要额外发明。映射在协议文档（protocol-status.md）里写明白。
 /// </summary>
 public readonly record struct BacnetObjectId(int Type, int Instance)
 {

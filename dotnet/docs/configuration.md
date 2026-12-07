@@ -166,7 +166,7 @@ OPC UA 的建链参数在**设备**的 `labels` 里：
 | `pkiDir` | `<dataDir>/opcua-client-pki` | 客户端证书与信任列表目录；相对路径按数据目录解析 |
 | `sessionTimeout` | `60000` | 会话超时（毫秒），5000..3600000 |
 | `operationTimeout` | `5000` | 单次服务调用超时（毫秒），100..600000 |
-| `publishingInterval` | `1000` | 订阅发布周期（毫秒），只影响 `ISubscriptionConn`；采集轮询按设备/点位周期走 |
+| `publishingInterval` | `1000` | 订阅发布周期（毫秒），只影响 OPC UA/MQTT 的推送订阅；采集轮询按设备/点位周期走 |
 
 **为什么端点要精确匹配**：服务端通常会同时公布 `None`、`Basic256Sha256/Sign`、
 `Basic256Sha256/SignAndEncrypt` 等多个端点。客户端先取全部端点，再按配置的

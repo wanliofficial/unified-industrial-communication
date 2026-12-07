@@ -100,7 +100,7 @@ public static class S7Constants
 ///
 /// 平台模型里 register 的 <c>offset</c> 是「寄存器偏移」，S7 的地址天生是字节加位
 /// （DB1.DBX4.3）。所以 S7 驱动把 <c>offset</c> 解释成字节偏移，并在文档与
-/// <c>ConfigFields</c> 里写明白——两种单位混着用会读出「值像是对的但差一半」的数据。
+/// 协议文档里写明白——两种单位混着用会读出「值像是对的但差一半」的数据。
 /// </summary>
 public readonly record struct S7Address(byte Area, int Db, int ByteOffset, int Bit)
 {

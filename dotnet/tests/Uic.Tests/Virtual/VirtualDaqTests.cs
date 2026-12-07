@@ -10,8 +10,7 @@ namespace Uic.Tests;
 ///
 /// 它对 1b 阶段其余驱动是样板：断言的是「<c>Address.AddressArray</c> → 逐点 <c>AddressValue</c>」
 /// 「6 态质量」「按地址名写/读回」「故障注入映射」这些新契约，而不是旧 <c>IConn</c> 的
-/// <c>DriverException.Kind/Temporary</c>。旧路径的行为由 <see cref="VirtualDriverTests"/> 继续钉住，
-/// 1c 删除旧驱动时再合并。
+/// <c>DriverException.Kind/Temporary</c>（旧契约已在 1c 删除，生产侧不再存在）。
 /// </summary>
 internal static class VirtualDaqTests
 {

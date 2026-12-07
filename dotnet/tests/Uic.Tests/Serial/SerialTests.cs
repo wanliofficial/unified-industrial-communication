@@ -70,7 +70,7 @@ internal static class SerialTests
     /// <summary>
     /// 建会话并直接读一轮：不探活。探活是 actor 的生命周期职责，golden-frame /
     /// deadline 用例要断言的是「读」这一帧在总线上的字节，先探活会往线上塞一帧
-    /// 偏移 0 的连通性读，把 golden frame 顶掉（旧的 <see cref="IDriver.Open"/> 也不发帧）。
+    /// 偏移 0 的连通性读，把 golden frame 顶掉（旧驱动抽象同样不发帧）。
     /// </summary>
     private static async Task<IReadOnlyList<RawSample>> Open(Channel channel, Device device, ModbusLink link, CancellationToken ct)
     {

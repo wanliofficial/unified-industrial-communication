@@ -13,7 +13,7 @@ namespace Uic.Driver.Mqtt;
 /// <summary>
 /// MQTT 南向订阅驱动（Snet <c>IDaq</c> 形态）。
 ///
-/// 与旧 <see cref="MqttConn"/> 的关系：协议栈（CONNACK/SUBSCRIBE/PUBLISH/PUBACK/心跳/
+/// 与旧 MQTT 连接实现的关系：协议栈（CONNACK/SUBSCRIBE/PUBLISH/PUBACK/心跳/
 /// 重连退避）、主题匹配、JSON 取值、质量语义完全不变；变的是地址入口与缓存归属。
 /// 旧驱动由调度器把点位切成读窗口，1c 起直接拿到一个 <c>Address</c>，
 /// 每点的 <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>（主题/字段/类型）。
