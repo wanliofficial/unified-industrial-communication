@@ -483,18 +483,15 @@ public sealed class UicNodeManager : CustomNodeManager2
     }
 
     /// <summary>排序用：数字越大越差。设备整体质量取最差的那一个点位。</summary>
-    private static int QualityRank(Quality quality) => quality switch
+    private static int QualityRank(QualityType quality) => quality switch
     {
-        Quality.Good => 0,
-        Quality.Uncertain => 1,
-        Quality.Stale => 2,
-        Quality.Disabled => 3,
-        Quality.Bad => 4,
-        Quality.Timeout => 5,
-        Quality.CommError => 6,
-        Quality.AddressError => 7,
-        Quality.NotConnected => 8,
-        _ => 9,
+        QualityType.Normal => 0,
+        QualityType.None => 1,
+        QualityType.DataTypeError => 2,
+        QualityType.ParseUnknown => 3,
+        QualityType.ParseError => 4,
+        QualityType.Exception => 5,
+        _ => 6,
     };
 
     private void SetString(BaseDataVariableState node, string value)
@@ -633,17 +630,13 @@ public sealed class UicNodeManager : CustomNodeManager2
     };
 
     /// <summary>质量映射严格按北向契约 §7.3，不用一个笼统的 Bad 覆盖所有故障。</summary>
-    public static StatusCode MapQuality(Quality quality) => quality switch
+    public static StatusCode MapQuality(QualityType quality) => quality switch
     {
-        Quality.Good => StatusCodes.Good,
-        Quality.Uncertain => StatusCodes.Uncertain,
-        Quality.Stale => StatusCodes.UncertainLastUsableValue,
-        Quality.Timeout => StatusCodes.BadTimeout,
-        Quality.CommError => StatusCodes.BadCommunicationError,
-        Quality.AddressError => StatusCodes.BadWaitingForInitialData,
-        Quality.NotConnected => StatusCodes.BadNotConnected,
-        Quality.Disabled => StatusCodes.BadOutOfService,
-        Quality.Bad => StatusCodes.BadCommunicationError,
+        QualityType.Normal => StatusCodes.Good,
+        QualityType.None => StatusCodes.Uncertain,
+        QualityType.DataTypeError => StatusCodes.BadWaitingForInitialData,
+        QualityType.ParseUnknown => StatusCodes.BadNoData,
+        QualityType.ParseError or QualityType.Exception => StatusCodes.BadCommunicationError,
         _ => StatusCodes.BadWaitingForInitialData,
     };
 

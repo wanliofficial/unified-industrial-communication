@@ -338,21 +338,23 @@ public static partial class RestApi
 
             if (point is null)
             {
-                results.Add(new WriteResultDto(item.Point, false, "bad",
+                results.Add(new WriteResultDto(item.Point, false, JsonEnum.ToWire(QualityType.Exception),
                     DateTimeOffset.UtcNow, $"point.not_found: '{item.Point}' is not configured"));
                 continue;
             }
 
             if (!point.Writable)
             {
-                results.Add(new WriteResultDto(item.Point, false, "disabled",
+                // 6 态里没有 disabled：写只读点归 Exception（错在调用方，不是值坏），
+                // 具体原因由 error=point.not_writable 携带。
+                results.Add(new WriteResultDto(item.Point, false, JsonEnum.ToWire(QualityType.Exception),
                     DateTimeOffset.UtcNow, "point.not_writable"));
                 continue;
             }
 
             if (item.Value.Type != point.DataType)
             {
-                results.Add(new WriteResultDto(item.Point, false, "bad",
+                results.Add(new WriteResultDto(item.Point, false, JsonEnum.ToWire(QualityType.Exception),
                     DateTimeOffset.UtcNow,
                     $"value.type_mismatch: configured {JsonEnum.ToWire(point.DataType)}, got {JsonEnum.ToWire(item.Value.Type)}"));
                 continue;
@@ -373,7 +375,8 @@ public static partial class RestApi
         {
             foreach (var (item, _) in pending)
             {
-                results.Add(new WriteResultDto(item.Point, false, "comm_error", DateTimeOffset.UtcNow, ex.Message));
+                results.Add(new WriteResultDto(item.Point, false, JsonEnum.ToWire(QualityType.Exception),
+                    DateTimeOffset.UtcNow, ex.Message));
             }
             return new WriteResponseDto(results);
         }
@@ -462,7 +465,7 @@ public static partial class RestApi
         {
             var sample = ctx.Engine.Cache.Get(deviceId, point.Id);
 
-            if (sample is not null && sample.Quality == Quality.Good && ValuesEqual(sample.Value, expected))
+            if (sample is not null && sample.Quality == QualityType.Normal && ValuesEqual(sample.Value, expected))
                 return true;
 
             await Task.Delay(50, ct).ConfigureAwait(false);
@@ -500,13 +503,13 @@ public static partial class RestApi
 
         if (sample is null)
         {
-            // 已配置但从没采到：如实返回 not_connected，而不是编一个 0。
+            // 已配置但从没采到：用 None（尚未处理）如实表达，而不是编一个 0 或谎报 good。
             return new PointDto(
                 device.Id,
                 point.Id,
                 point.Name,
                 DataValue.Number(point.DataType, 0),
-                "not_connected",
+                JsonEnum.ToWire(QualityType.None),
                 point.Unit,
                 null,
                 DateTimeOffset.UtcNow,

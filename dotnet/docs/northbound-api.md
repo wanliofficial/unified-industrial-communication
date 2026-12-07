@@ -236,7 +236,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
   "status": "degraded",
   "uptimeSeconds": 3821,
   "devices": { "total": 12, "collecting": 10, "degraded": 1, "faulted": 1 },
-  "points":  { "total": 486, "good": 470, "stale": 0, "bad": 16 },
+  "points":  { "total": 486, "good": 470, "bad": 16 },
   "outbox":  { "pending": 0, "droppedLastHour": 0 },
   "resources": {
     "status": "degraded",
@@ -263,11 +263,10 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 注意顶层 `degraded`/`faulted` 数的是**设备运行态**（`degraded`/`connecting` 与 `faulted`），与
 `resources` 那块独立——资源告急本身走的是 `resources.status` 与 `problems` 里的 `$resources`。
 
-> `points.stale` 自建 Snet 体系后**恒为 0**：南向统一到 Snet 的 6 态质量（None / Exception /
+> `points` 只有 `good` / `bad` 两桶：南向统一到 Snet 的 6 态质量（None / Exception /
 > Normal / DataTypeError / ParseUnknown / ParseError），其中没有「过期/陈旧」这一态。旧模型里
-> 由「订阅成功但长时间没有新报文」产生的 Stale，现在收敛到 `Exception` → 网关侧 `Bad`
-> （例如从未收到报文的 MQTT 点位计入 `bad`，不计入 `stale`）。字段暂时保留以稳定响应形状，
-> stale 桶在质量 9→6 收口时正式退役；消费方按 `good` / `bad` 两桶统计即可。
+> 由「订阅成功但长时间没有新报文」产生的 Stale 已收敛到 `Exception` → 网关侧 `Bad`
+> （例如从未收到报文的 MQTT 点位计入 `bad`）。`stale` 桶已随 9→6 收口退役，响应里不再出现。
 
 `outbox.droppedLastHour` 是**最近一小时**的丢弃数（按分钟分桶的滑动窗口，单调时钟），
 不是进程启动以来的累计值：累计值只会变大，一次磁盘打满之后接口会永久报同一个数，
@@ -336,7 +335,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 把「夹到 1000」「缺省 100」「落回 100」区分开）。
 
 设备列表另支持 `q`（按 id / 名称过滤）；点位列表支持 `device`、`quality`、`q`。
-`quality` 必须是契约里的九个质量码之一，未知值返回 `400 request.invalid_parameter`——
+`quality` 必须是契约里的六个质量码之一（`good` / `uncertain` / `bad` / `address_error` / `parse_unknown` / `parse_error`），未知值返回 `400 request.invalid_parameter`——
 静默返回空列表的话，`items: []` 与「这台设备确实没有点位」无法区分。
 这几个过滤参数由 `contract/list_filters_narrow_by_q_and_device` 逐条钉住（两台名称/点位都不同的设备，
 且都含同名 `temp` 才能把「按设备过滤」真正证出来）：设备列表 `q` 的 **id 分支**、**名称分支**是两行独立代码；
@@ -411,10 +410,10 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 `effectiveInterval` 是解析后的实际周期，始终存在。上位机用它决定「多久没更新算过期」，
 不必假设全设备同一个节奏。见 [configuration.md](configuration.md#点位周期)。
 
-「配置了但从没采到」返回 `quality: "not_connected"` 与按点位 `dataType` 的 0 占位值，不会编一个看起来正常的读数
-（由 `contract/uncollected_point_reports_not_connected_placeholder` 钉住：停用设备不采集，读到的 `temp` 是
-`quality="not_connected"` + `{"type":"float64","num":0}`、`flag` 是 `{"type":"bool",…}`——把质量码改成
-`disabled`、把类型写死成 float64、或把占位值编成 1，三条断言各自 FAIL。此前只有「quality != good」这一条
+「配置了但从没采到」返回 `quality: "uncertain"`（6 态的 None=尚未处理）与按点位 `dataType` 的 0 占位值，
+不会编一个看起来正常的读数（由 `contract/uncollected_point_reports_not_connected_placeholder` 钉住：停用设备不采集，
+读到的 `temp` 是 `quality="uncertain"` + `{"type":"float64","num":0}`、`flag` 是 `{"type":"bool",…}`——把质量码改成
+`bad`、把类型写死成 float64、或把占位值编成 1，三条断言各自 FAIL。此前只有「quality != good」这一条
 弱断言，现场看到的「停用设备报了个像模像样的 42℃」拦不住）。
 
 ### 写入
@@ -448,14 +447,14 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 {
   "results": [
     { "point": "setpoint", "ok": true,  "quality": "good",      "appliedAt": "2026-11-05T09:15:20.004Z", "verified": true },
-    { "point": "enable",   "ok": false, "quality": "disabled",  "appliedAt": "2026-11-05T09:15:20.004Z", "error": "point.not_writable" }
+    { "point": "enable",   "ok": false, "quality": "bad",       "appliedAt": "2026-11-05T09:15:20.004Z", "error": "point.not_writable" }
   ]
 }
 ```
 
 - 只读点位、类型不匹配、越界在网关层就被拒，不会发到设备上；`error` 是机器可读的码而不是散文：
-  - 点位在配置里写成 `writable: false`（或单点写选了只读点）→ `ok: false`、`quality: "disabled"`、
-    `error: "point.not_writable"`；
+  - 点位在配置里写成 `writable: false`（或单点写选了只读点）→ `ok: false`、`quality: "bad"`、
+    `error: "point.not_writable"`（6 态无 disabled，具体原因由 error 携带）；
   - 点位不存在 → `ok: false`、`quality: "bad"`、`error: "point.not_found: '<id>' is not configured"`；
   - 写入值的类型与点位 `dataType` 不符 → `ok: false`、`quality: "bad"`、
     `error: "value.type_mismatch: configured <期望类型>, got <实际类型>"`；
@@ -914,7 +913,7 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 | 参数 | 说明 |
 |---|---|
 | `points` | 逗号分隔的 `device/point` 模式；两段都支持 `*`（`meter-2/*`、`*/voltage`）；省略表示全部 |
-| `quality` | 只推送指定质量（`good` / `timeout` …）。未知值返回 400，见下 |
+| `quality` | 只推送指定质量（`good` / `bad` …，共 6 值）。未知值返回 400，见下 |
 | `heartbeat` | 心跳间隔秒数，1..300，默认 15 |
 
 分隔符是 `/` 而不是 `.`：设备与点位 id 都允许包含点（`^[a-z0-9][a-z0-9._-]{0,63}$`），
@@ -923,8 +922,7 @@ duration（如 `abc`）由端点把 `FormatException` 翻译成 400；时长为�
 所以客户端要拿 `hello` 里的 `filters` 回显核对订阅表达式是否被原样接受。
 
 `quality` 写错则相反：未知质量码在建流之前就返回 400 `request.invalid_parameter`，
-响应里列出全部合法值（`good` / `uncertain` / `stale` / `bad` / `timeout` / `comm_error` /
-`address_error` / `not_connected` / `disabled`）。允许它建流的话，得到的是一条
+响应里列出全部合法值（`good` / `uncertain` / `bad` / `address_error` / `parse_unknown` / `parse_error`）。允许它建流的话，得到的是一条
 hello 正常、心跳正常、永不出一帧的空流——客户端无法区分「过滤写错了」与「设备没数据」。
 
 事件类型：

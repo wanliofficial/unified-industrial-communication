@@ -81,7 +81,7 @@ internal static class FaultTests
                 }
 
                 return spans.SelectMany(s => s.Points)
-                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
 
@@ -347,7 +347,7 @@ internal static class FaultTests
                 UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
             cache.Publish(new Sample(
-                "d1", "p1", DataValue.Number(DataType.UInt16, 7), Quality.Good,
+                "d1", "p1", DataValue.Number(DataType.UInt16, 7), QualityType.Normal,
                 null, null, DateTimeOffset.UtcNow, 1), deadband: null);
         }
         finally
@@ -391,7 +391,7 @@ internal static class FaultTests
 
         // float32 寄存器里的 NaN（0x7FC00000）→ double.NaN，是「读数无效」的常见哨兵。
         cache.Publish(new Sample(
-            "d1", "p-nan", DataValue.Number(DataType.Float32, double.NaN), Quality.Good,
+            "d1", "p-nan", DataValue.Number(DataType.Float32, double.NaN), QualityType.Normal,
             null, null, DateTimeOffset.UtcNow, 1), deadband: null);
 
         t.Equal(1d, metrics.CounterValue("uic_sample_encode_errors_total"),
@@ -401,7 +401,7 @@ internal static class FaultTests
 
         // 正常样本必须照常流过去：证明计数只落在失败路径上。
         cache.Publish(new Sample(
-            "d1", "p-ok", DataValue.Number(DataType.UInt16, 7), Quality.Good,
+            "d1", "p-ok", DataValue.Number(DataType.UInt16, 7), QualityType.Normal,
             null, null, DateTimeOffset.UtcNow, 2), deadband: null);
 
         t.Equal(1d, metrics.CounterValue("uic_sample_encode_errors_total"),
@@ -574,7 +574,7 @@ internal static class FaultTests
 
                 return Task.FromResult<IReadOnlyList<RawSample>>(
                     spans.SelectMany(s => s.Points)
-                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray());
             }
 

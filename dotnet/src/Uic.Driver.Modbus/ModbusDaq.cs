@@ -57,7 +57,7 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
             var response = await RoundTripAsync(pdu, token).ConfigureAwait(false);
             var samples = _codec.DecodeRead(new[] { probe }, response);
 
-            if (samples.Count != 1 || samples[0].Quality != Quality.Good)
+            if (samples.Count != 1 || samples[0].Quality != QualityType.Normal)
             {
                 _connected = false;
                 return SnetData.OperateResult.CreateFailureResult("probe read returned no good sample");
@@ -334,9 +334,9 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
     {
         var quality = sample.Quality switch
         {
-            Quality.Good => SnetEnum.QualityType.Normal,
+            QualityType.Normal => SnetEnum.QualityType.Normal,
             // 地址/协议级坏值：上层据此把它折成 address_error，不参与熔断。
-            Quality.AddressError => SnetEnum.QualityType.DataTypeError,
+            QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
             _ => SnetEnum.QualityType.Exception,
         };
 

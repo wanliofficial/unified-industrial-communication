@@ -275,11 +275,11 @@ public sealed class ModbusCodec
         try
         {
             var v = ValueCodec.Decode(data, p.DataType, p.ByteOrder, p.Elements);
-            return new[] { new RawSample(p.Id, v, Quality.Good, null) };
+            return new[] { new RawSample(p.Id, v, QualityType.Normal, null) };
         }
         catch (Exception ex)
         {
-            return new[] { Bad(p.Id, Quality.Bad, ex.Message) };
+            return new[] { Bad(p.Id, QualityType.Exception, ex.Message) };
         }
     }
 
@@ -329,11 +329,11 @@ public sealed class ModbusCodec
             {
                 if (rel < 0 || rel / 8 >= data.Length)
                 {
-                    result.Add(Bad(p.Id, Quality.AddressError, "bit offset out of range"));
+                    result.Add(Bad(p.Id, QualityType.DataTypeError, "bit offset out of range"));
                     continue;
                 }
                 var v = (data[rel / 8] & (1 << (rel % 8))) != 0;
-                result.Add(new RawSample(p.Id, DataValue.Boolean(v), Quality.Good, null));
+                result.Add(new RawSample(p.Id, DataValue.Boolean(v), QualityType.Normal, null));
                 continue;
             }
 
@@ -341,7 +341,7 @@ public sealed class ModbusCodec
             var off = rel * 2;
             if (off < 0 || off + n > data.Length)
             {
-                result.Add(Bad(p.Id, Quality.AddressError, "register window out of range"));
+                result.Add(Bad(p.Id, QualityType.DataTypeError, "register window out of range"));
                 continue;
             }
 
@@ -352,18 +352,18 @@ public sealed class ModbusCodec
                 var v = p.Address.Bit is >= 0 and <= 15
                     ? (word & (1 << p.Address.Bit)) != 0
                     : word != 0;
-                result.Add(new RawSample(p.Id, DataValue.Boolean(v), Quality.Good, null));
+                result.Add(new RawSample(p.Id, DataValue.Boolean(v), QualityType.Normal, null));
                 continue;
             }
 
             try
             {
                 var v = ValueCodec.Decode(data.Slice(off, n), p.DataType, p.ByteOrder, p.Elements);
-                result.Add(new RawSample(p.Id, v, Quality.Good, null));
+                result.Add(new RawSample(p.Id, v, QualityType.Normal, null));
             }
             catch (Exception ex)
             {
-                result.Add(Bad(p.Id, Quality.Bad, ex.Message));
+                result.Add(Bad(p.Id, QualityType.Exception, ex.Message));
             }
         }
 
@@ -501,7 +501,7 @@ public sealed class ModbusCodec
             throw DriverException.ProtocolError("modbus", "decode-write",
                 $"file-record write echoed {response.Length} byte(s), the request was {sent.Length}");
 
-        return new WriteResult(cmd.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow);
+        return new WriteResult(cmd.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow);
     }
 
     private static DriverException ExceptionError(ReadOnlySpan<byte> response, string op)
@@ -526,6 +526,6 @@ public sealed class ModbusCodec
         };
     }
 
-    private static RawSample Bad(string point, Quality q, string msg)
+    private static RawSample Bad(string point, QualityType q, string msg)
         => new(point, null, q, null, msg);
 }

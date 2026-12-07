@@ -302,11 +302,11 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
         => value is DataValue dv ? dv : DaqSession.ToDataValue(value, type)
            ?? DataValue.Number(type, 0);
 
-    private static SnetEnum.QualityType ToQuality(Quality quality) => quality switch
+    private static SnetEnum.QualityType ToQuality(QualityType quality) => quality switch
     {
-        Quality.Good => SnetEnum.QualityType.Normal,
-        Quality.AddressError => SnetEnum.QualityType.DataTypeError,
-        Quality.Uncertain or Quality.NotConnected => SnetEnum.QualityType.None,
+        QualityType.Normal => SnetEnum.QualityType.Normal,
+        QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
+        QualityType.None or QualityType.Exception => SnetEnum.QualityType.None,
         _ => SnetEnum.QualityType.Exception,
     };
 }

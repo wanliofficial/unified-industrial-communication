@@ -14,5 +14,6 @@
   <ItemGroup>
     <!-- 测试装配用 DaqPool.ResetAll 清空单例池，隔离同一进程内的多个 Host。 -->
     <InternalsVisibleTo Include="Uic.Tests" />
+    <InternalsVisibleTo Include="Uic.Snet.Tests" />
   </ItemGroup>
 </Project>

@@ -409,7 +409,7 @@ internal static class GoldenTests
         var expectedQuality = JsonEnum.ParseQuality(e.Quality);
         t.Equal(expectedQuality, sample.Quality, $"{e.Point}: quality");
 
-        if (expectedQuality != Quality.Good)
+        if (expectedQuality != QualityType.Normal)
         {
             t.Ok(sample.Value is null, $"{e.Point}: bad samples carry no value");
             return;

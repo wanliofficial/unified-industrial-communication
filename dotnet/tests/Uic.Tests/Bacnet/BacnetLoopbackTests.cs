@@ -104,7 +104,7 @@ internal static class BacnetLoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample per point");
-            t.Equal(Quality.Good, samples[0].Quality, $"quality ({samples[0].Error})");
+            t.Equal(QualityType.Normal, samples[0].Quality, $"quality ({samples[0].Error})");
             t.Close(21.5, samples[0].Value!.AsNumber(), 1e-6, "present-value");
         });
     }
@@ -140,7 +140,7 @@ internal static class BacnetLoopbackTests
             t.Close(2.5, byId["ai1"].Value!.AsNumber(), 1e-6, "analog-input:1");
             t.Close(3.75, byId["av5"].Value!.AsNumber(), 1e-6, "analog-value:5");
 
-            foreach (var s in samples) t.Equal(Quality.Good, s.Quality, $"{s.PointId} quality");
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality");
         });
     }
 
@@ -198,7 +198,7 @@ internal static class BacnetLoopbackTests
 
             t.Equal(1, writes.Count, "one result");
             t.Ok(writes[0].Ok, $"write accepted ({writes[0].Error})");
-            t.Equal(Quality.Good, writes[0].Quality, "write quality");
+            t.Equal(QualityType.Normal, writes[0].Quality, "write quality");
 
             // 从站内存里必须真的是新值：对 62.5 的 IEEE754 编码逐字节核对，
             // 这样「驱动写对了」与「驱动以为写对了」才分得开。
@@ -217,7 +217,7 @@ internal static class BacnetLoopbackTests
     /// 数组点位需要「属性标识符 + 数组索引」两个要素，本实现不带索引；若这条守卫被删掉，
     /// 写下去会落在整个数组属性上，设备要么报错要么只改第一个元素——两种结果都不是调用方
     /// 想要的，而且「看起来写成功了」会让上层误以为一处故障已修复。所以这里钉住：数组写的
-    /// 结果是「逐点失败、Quality.Bad、消息说明不支持」，而不是抛异常中断整批或静默成功。
+    /// 结果是「逐点失败、QualityType.Exception、消息说明不支持」，而不是抛异常中断整批或静默成功。
     ///
     /// 这条检查在建立连接之前就发生（不需要 UDP 服务器），纯构造即可验证。
     /// </summary>
@@ -245,7 +245,7 @@ internal static class BacnetLoopbackTests
         t.Ok(!writes[0].Ok, "the array write is refused");
         // Snet 的 6 态 QualityType 没有「Disabled」；本条守卫真正要钉的是「明确拒绝 + 说清原因」，
         // !Ok 与消息已经覆盖。质量码在过渡期折成 Bad（1c 收口 9 态时成为唯一表述）。
-        t.Equal(Quality.Bad, writes[0].Quality, "unsupported array write is reported as a failed write");
+        t.Equal(QualityType.Exception, writes[0].Quality, "unsupported array write is reported as a failed write");
         t.Contains(writes[0].Error ?? string.Empty, "array",
             "the reason names the array limitation");
     }
@@ -270,7 +270,7 @@ internal static class BacnetLoopbackTests
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
             // 点表写错与链路故障必须分开：前者重试无意义，后者才该熔断。
-            t.Equal(Quality.AddressError, samples[0].Quality,
+            t.Equal(QualityType.DataTypeError, samples[0].Quality,
                 "an unknown object is a configuration problem, not a comm problem");
             t.Ok(samples[0].Value is null, "a bad sample carries no value");
             t.Contains(samples[0].Error ?? string.Empty, "unknown-object", "the device's reason is preserved");
@@ -296,7 +296,7 @@ internal static class BacnetLoopbackTests
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
-            t.Equal(Quality.AddressError, samples[0].Quality, "an unknown property is an address problem");
+            t.Equal(QualityType.DataTypeError, samples[0].Quality, "an unknown property is an address problem");
             t.Contains(samples[0].Error ?? string.Empty, "unknown-property", "the reason is preserved");
         });
     }
@@ -325,7 +325,7 @@ internal static class BacnetLoopbackTests
                 t.Equal(1, samples.Count, "one sample");
                 // 读请求超时是链路级失败：DaqSession 把 Status=false 统一折成 Bad，
                 // 而不是保留 9 态的 Timeout。
-                t.Equal(Quality.Bad, samples[0].Quality, "a silent device yields no value");
+                t.Equal(QualityType.Exception, samples[0].Quality, "a silent device yields no value");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returned in {clock.ElapsedMilliseconds}ms instead of hanging");
             }
@@ -409,7 +409,7 @@ internal static class BacnetLoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
-            t.Equal(Quality.Good, samples[0].Quality, $"the real response was used ({samples[0].Error})");
+            t.Equal(QualityType.Normal, samples[0].Quality, $"the real response was used ({samples[0].Error})");
             t.Close(77.5, samples[0].Value!.AsNumber(), 1e-6,
                 "the value came from the matching response, not the stray one");
             t.Equal(1, server.StraySent, "the stray response was actually sent");

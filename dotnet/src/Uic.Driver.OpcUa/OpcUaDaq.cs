@@ -776,14 +776,14 @@ public sealed class OpcUaDaq : DaqAbstract<OpcUaDaq, OpcUaBasics>
         };
 
     /// <summary>
-    /// 9 态 <see cref="Quality"/> → Snet 的 <c>QualityType</c>。地址/协议级的坏值落到
-    /// <c>DataTypeError</c>，再经 <c>DaqSession.ToQuality</c> 折回 <c>AddressError</c>，
-    /// 这样「点表配错」不会和「设备离线」一起参与熔断。
+    /// 引擎侧 6 态 <c>QualityType</c> → Snet 的 <c>QualityType</c>。Normal / DataTypeError
+    /// 原样保留，其余一律收敛到 <c>Exception</c>：这样「点表配错」不会和「设备离线」
+    /// 一起参与熔断，而 None/Parse* 这些南向没有的档不会漏进采集结果。
     /// </summary>
-    private static SnetEnum.QualityType ToSnetQuality(Quality quality) => quality switch
+    private static SnetEnum.QualityType ToSnetQuality(QualityType quality) => quality switch
     {
-        Quality.Good => SnetEnum.QualityType.Normal,
-        Quality.AddressError => SnetEnum.QualityType.DataTypeError,
+        QualityType.Normal => SnetEnum.QualityType.Normal,
+        QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
         _ => SnetEnum.QualityType.Exception,
     };
 
@@ -799,7 +799,7 @@ public sealed class OpcUaDaq : DaqAbstract<OpcUaDaq, OpcUaBasics>
         {
             var quality = OpcUaValues.FromStatus(sre.StatusCode);
             var kind = OpcUaValues.KindFromStatus(sre.StatusCode);
-            var temporary = quality is Quality.Timeout or Quality.CommError;
+            var temporary = quality is QualityType.Exception or QualityType.Exception;
 
             return new DriverException(kind, Protocol, op,
                 $"{OpcUaValues.DescribeStatus(sre.StatusCode)}: {sre.Message}", temporary, sre);

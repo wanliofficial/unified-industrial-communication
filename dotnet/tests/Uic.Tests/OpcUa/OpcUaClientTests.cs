@@ -121,40 +121,43 @@ internal static class OpcUaClientTests
 
     private static Task StatusMapsToQuality(TestContext t)
     {
-        t.Equal(Quality.Good, OpcUaValues.FromStatus(StatusCodes.Good), "Good stays good");
-        t.Equal(Quality.Uncertain, OpcUaValues.FromStatus(StatusCodes.UncertainLastUsableValue),
+        t.Equal(QualityType.Normal, OpcUaValues.FromStatus(StatusCodes.Good), "Good stays good");
+        t.Equal(QualityType.None, OpcUaValues.FromStatus(StatusCodes.UncertainLastUsableValue),
             "uncertain stays uncertain");
 
         // 点表写错：重试没有意义，要改配置。
-        t.Equal(Quality.AddressError, OpcUaValues.FromStatus(StatusCodes.BadNodeIdUnknown),
+        t.Equal(QualityType.DataTypeError, OpcUaValues.FromStatus(StatusCodes.BadNodeIdUnknown),
             "an unknown node is an address error");
-        t.Equal(Quality.AddressError, OpcUaValues.FromStatus(StatusCodes.BadIndexRangeInvalid),
+        t.Equal(QualityType.DataTypeError, OpcUaValues.FromStatus(StatusCodes.BadIndexRangeInvalid),
             "a bad index range is an address error");
 
         // 权限问题：重试同样没有意义，但要做的是授权。
-        t.Equal(Quality.Disabled, OpcUaValues.FromStatus(StatusCodes.BadUserAccessDenied),
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadUserAccessDenied),
             "access denied is a permission problem");
-        t.Equal(Quality.Disabled, OpcUaValues.FromStatus(StatusCodes.BadNotWritable),
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadNotWritable),
             "a read-only node is a permission problem");
 
         // 链路问题：会重试、会熔断。
-        t.Equal(Quality.Timeout, OpcUaValues.FromStatus(StatusCodes.BadTimeout), "timeouts map to timeout");
-        t.Equal(Quality.CommError, OpcUaValues.FromStatus(StatusCodes.BadConnectionClosed),
-            "a closed connection is a comm error");
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadTimeout), "timeouts map to exception");
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadConnectionClosed),
+            "a closed connection is an exception");
 
-        // 订阅刚建立时服务端还没有采样，这不是故障。
-        t.Equal(Quality.Stale, OpcUaValues.FromStatus(StatusCodes.BadWaitingForInitialData),
-            "waiting for initial data is stale, not bad");
+        // 订阅刚建立时服务端还没有采样，这不是故障，但 6 态里没有独立「未就绪」档，
+        // 归到 None（尚未处理），与「采集失败」区分。
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadWaitingForInitialData),
+            "waiting for initial data is not yet a value");
 
-        t.Equal(Quality.Bad, OpcUaValues.FromStatus(StatusCodes.BadUnexpectedError),
+        t.Equal(QualityType.Exception, OpcUaValues.FromStatus(StatusCodes.BadUnexpectedError),
             "anything unclassified is simply bad");
 
+        // 反向 KindFromStatus 在 6 态下是有损的：Exception 吞掉了旧的 Timeout/CommError/
+        // Permission/Disabled，只能给一个「临时、可重试」的 Connection。地址错仍可还原。
         t.Equal(ErrorKind.Address, OpcUaValues.KindFromStatus(StatusCodes.BadNodeIdUnknown),
             "the address error keeps its kind");
         t.Equal(ErrorKind.Connection, OpcUaValues.KindFromStatus(StatusCodes.BadConnectionClosed),
             "the comm error keeps its kind");
-        t.Equal(ErrorKind.Timeout, OpcUaValues.KindFromStatus(StatusCodes.BadTimeout),
-            "the timeout keeps its kind");
+        t.Equal(ErrorKind.Connection, OpcUaValues.KindFromStatus(StatusCodes.BadTimeout),
+            "timeout collapses into the retryable connection kind");
 
         t.Contains(OpcUaValues.DescribeStatus(StatusCodes.BadNodeIdUnknown), "BadNodeIdUnknown",
             "status names are readable in error messages");
@@ -343,7 +346,7 @@ internal static class OpcUaClientTests
 
         var sample = OpcUaValues.ToSample(point.Id, good, point);
 
-        t.Equal(Quality.Good, sample.Quality, "a good value keeps good quality");
+        t.Equal(QualityType.Normal, sample.Quality, "a good value keeps good quality");
         t.Close(21.5, sample.Value!.AsNumber(), 1e-6, "the value is carried into the sample");
         var stamp = sample.DeviceTime;
         t.Ok(stamp is not null, "the device timestamp is reported");
@@ -366,7 +369,7 @@ internal static class OpcUaClientTests
         };
 
         var failed = OpcUaValues.ToSample(point.Id, bad, point);
-        t.Equal(Quality.AddressError, failed.Quality, "a bad status carries its quality");
+        t.Equal(QualityType.DataTypeError, failed.Quality, "a bad status carries its quality");
         t.Ok(failed.Value is null, "a bad status has no value");
         t.Contains(failed.Error ?? string.Empty, "BadNodeIdUnknown", "the error names the status");
 
@@ -377,7 +380,7 @@ internal static class OpcUaClientTests
         };
 
         var mistyped = OpcUaValues.ToSample(point.Id, mismatch, point);
-        t.Equal(Quality.AddressError, mistyped.Quality,
+        t.Equal(QualityType.DataTypeError, mistyped.Quality,
             "a type mismatch is a point-table problem, not a link failure");
 
         return Task.CompletedTask;

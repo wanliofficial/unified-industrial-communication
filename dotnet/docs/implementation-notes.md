@@ -381,7 +381,7 @@
 - **未知质量码必须在建流之前拒绝，不能建一条永远空的流。** `quality` 拼错（`gud`）
   时旧实现会给 200、发 `hello`、按心跳一直跳，但一帧样本都没有——客户端看到的是
   「设备没数据」，而配置、设备、采集都可能完全正常，排查方向被彻底带偏。
-  现在按契约里的九个质量码校验，未知值 400 `request.invalid_parameter` 并列出合法值。
+  现在按契约里的六个质量码（`good`/`uncertain`/`bad`/`address_error`/`parse_unknown`/`parse_error`）校验，未知值 400 `request.invalid_parameter` 并列出合法值。
   不匹配的 `points` 模式仍然建流成功（那是合法用法：等一台还没上线的设备），
   但质量码不是「模式」，写错只能是笔误。用例仍是
   `contract/stream_filters_by_point_pattern`（去掉校验后 FAIL：

@@ -274,31 +274,28 @@ public static class JsonEnum
         _ => DataType.UInt16,
     };
 
-    public static string ToWire(Quality q) => q switch
+    public static string ToWire(QualityType q) => q switch
     {
-        Quality.Good => "good",
-        Quality.Uncertain => "uncertain",
-        Quality.Stale => "stale",
-        Quality.Bad => "bad",
-        Quality.Timeout => "timeout",
-        Quality.CommError => "comm_error",
-        Quality.AddressError => "address_error",
-        Quality.NotConnected => "not_connected",
-        Quality.Disabled => "disabled",
+        QualityType.Normal => "good",
+        QualityType.None => "uncertain",
+        QualityType.Exception => "bad",
+        QualityType.DataTypeError => "address_error",
+        QualityType.ParseUnknown => "parse_unknown",
+        QualityType.ParseError => "parse_error",
         _ => "bad",
     };
 
-    public static Quality ParseQuality(string s) => s switch
+    // 6 态双向映射。未知/历史字符串（旧模型的 stale/timeout/comm_error/not_connected/
+    // disabled）一律折到 Exception：9 态收口成 6 态后它们没有独立语义，读历史时按「坏」处理
+    // 比拒绝解析更稳（拒绝会让一条旧样本整段查询失败）。
+    public static QualityType ParseQuality(string s) => s.Trim().ToLowerInvariant() switch
     {
-        "good" => Quality.Good,
-        "uncertain" => Quality.Uncertain,
-        "stale" => Quality.Stale,
-        "timeout" => Quality.Timeout,
-        "comm_error" => Quality.CommError,
-        "address_error" => Quality.AddressError,
-        "not_connected" => Quality.NotConnected,
-        "disabled" => Quality.Disabled,
-        _ => Quality.Bad,
+        "good" => QualityType.Normal,
+        "uncertain" => QualityType.None,
+        "address_error" => QualityType.DataTypeError,
+        "parse_unknown" => QualityType.ParseUnknown,
+        "parse_error" => QualityType.ParseError,
+        _ => QualityType.Exception,
     };
 
     public static string ToWire(RuntimeState s) => s.ToString().ToLowerInvariant();

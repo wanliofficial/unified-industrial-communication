@@ -92,7 +92,7 @@ internal static class JsonTests
             t.Equal($"\"{wire}\"", json, $"{type}: serialized as a wire name, not a number");
         }
 
-        foreach (var quality in Enum.GetValues<Quality>())
+        foreach (var quality in Enum.GetValues<QualityType>())
         {
             var wire = JsonEnum.ToWire(quality);
             t.Equal(quality, JsonEnum.ParseQuality(wire), $"{quality}: wire name round-trips");
@@ -100,7 +100,7 @@ internal static class JsonTests
 
         // 数值枚举会诱使消费方写死序号；契约里明确禁止。
         t.Throws<JsonException>(
-            () => JsonSerializer.Deserialize<Quality>("1", JsonDefaults.Options),
+            () => JsonSerializer.Deserialize<QualityType>("1", JsonDefaults.Options),
             "integer enum values are rejected");
 
         return Task.CompletedTask;

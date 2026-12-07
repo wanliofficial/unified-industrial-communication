@@ -213,7 +213,7 @@ internal static class OutboxTests
             t.Equal(2, fanout.Targets.Count, "duplicate targets collapse into one");
 
             cache.Publish(new Sample(
-                "dev-1", "p1", DataValue.Number(DataType.UInt16, 42), Quality.Good,
+                "dev-1", "p1", DataValue.Number(DataType.UInt16, 42), QualityType.Normal,
                 null, null, DateTimeOffset.UtcNow, 1), deadband: null);
 
             t.Equal(2L, queue.Stats().Pending,
@@ -233,7 +233,7 @@ internal static class OutboxTests
             fanout.SetTargets(new[] { "mqtt" });
 
             cache.Publish(new Sample(
-                "dev-1", "p1", DataValue.Number(DataType.UInt16, 43), Quality.Good,
+                "dev-1", "p1", DataValue.Number(DataType.UInt16, 43), QualityType.Normal,
                 null, null, DateTimeOffset.UtcNow, 2), deadband: null);
 
             t.Equal(1L, queue.Stats().Pending,

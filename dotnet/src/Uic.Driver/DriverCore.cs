@@ -57,7 +57,7 @@ public sealed record WriteCommand(PointRef Point, DataValue Value, bool Confirm 
 public sealed record RawSample(
     string PointId,
     DataValue? Value,
-    Quality Quality,
+    QualityType Quality,
     DateTimeOffset? DeviceTime,
     string? Error = null);
 
@@ -125,13 +125,13 @@ public sealed class DriverException : Exception
 /// <summary>错误 → 质量码的统一映射。所有驱动共用一个实现，避免各自造词。</summary>
 public static class QualityMap
 {
-    public static Quality From(ErrorKind kind) => kind switch
+    public static QualityType From(ErrorKind kind) => kind switch
     {
-        ErrorKind.Timeout => Quality.Timeout,
-        ErrorKind.Connection => Quality.CommError,
-        ErrorKind.Address => Quality.AddressError,
-        ErrorKind.Unsupported or ErrorKind.Permission => Quality.Disabled,
-        ErrorKind.Canceled => Quality.NotConnected,
-        _ => Quality.Bad,
+        ErrorKind.Timeout => QualityType.Exception,
+        ErrorKind.Connection => QualityType.Exception,
+        ErrorKind.Address => QualityType.DataTypeError,
+        ErrorKind.Unsupported or ErrorKind.Permission => QualityType.Exception,
+        ErrorKind.Canceled => QualityType.Exception,
+        _ => QualityType.Exception,
     };
 }

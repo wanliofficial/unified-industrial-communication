@@ -11,7 +11,7 @@ public static class Pipeline
 {
     public static Sample Process(Device device, Point point, RawSample raw, ulong seq, DateTimeOffset now, long? monoAt = null)
     {
-        if (raw.Value is null || raw.Quality != Quality.Good)
+        if (raw.Value is null || raw.Quality != QualityType.Normal)
         {
             return new Sample(
                 device.Id,
@@ -37,7 +37,7 @@ public static class Pipeline
                 : DataValue.Number(point.DataType, Scale(point, value.AsNumber()));
         }
 
-        return new Sample(device.Id, raw.PointId, value, Quality.Good, point.Unit,
+        return new Sample(device.Id, raw.PointId, value, QualityType.Normal, point.Unit,
             raw.DeviceTime, now, seq, null, monoAt);
     }
 
@@ -104,7 +104,7 @@ public static class Pipeline
         // 质量变化必须上报，哪怕值没变——「good → timeout」本身就是事件。
         if (previous.Quality != next.Quality) return true;
 
-        if (next.Quality != Quality.Good) return false;
+        if (next.Quality != QualityType.Normal) return false;
 
         if (deadband is null or <= 0) return !SameValue(previous.Value, next.Value);
 

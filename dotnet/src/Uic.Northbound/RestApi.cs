@@ -347,7 +347,6 @@ public static partial class RestApi
             new PointsHealthDto(
                 engineHealth.PointsTotal,
                 engineHealth.PointsGood,
-                engineHealth.PointsStale,
                 engineHealth.PointsBad),
             new OutboxHealthDto(stats.Pending, stats.DroppedLastHour),
             problems,

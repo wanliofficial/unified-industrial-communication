@@ -181,7 +181,7 @@ internal static class S7CodecTests
         var items = S7Read.ParseResponse(pdu, 2);
         t.Ok(!items[0].Ok, "first item failed");
         t.Equal(S7Constants.ReturnAddressOutOfRange, items[0].ReturnCode, "return code 0x05 is preserved");
-        t.Equal(Quality.AddressError, S7Write.QualityFor(items[0].ReturnCode), "0x05 maps to address_error");
+        t.Equal(QualityType.DataTypeError, S7Write.QualityFor(items[0].ReturnCode), "0x05 maps to address_error");
         t.Ok(items[1].Ok, "second item still decoded");
         t.Equal("002A", Hex(items[1].Data), "second item's 2 bytes");
 
@@ -200,20 +200,20 @@ internal static class S7CodecTests
     /// </summary>
     private static Task ReturnCodeMapsToQuality(TestContext t)
     {
-        t.Equal(Quality.Good, S7Write.QualityFor(S7Constants.ReturnOk),
+        t.Equal(QualityType.Normal, S7Write.QualityFor(S7Constants.ReturnOk),
             "0xFF success is good");
 
-        t.Equal(Quality.AddressError, S7Write.QualityFor(S7Constants.ReturnAddressOutOfRange),
+        t.Equal(QualityType.DataTypeError, S7Write.QualityFor(S7Constants.ReturnAddressOutOfRange),
             "0x05 address out of range is address_error (a point-table mistake, not a comm fault)");
-        t.Equal(Quality.AddressError, S7Write.QualityFor(S7Constants.ReturnObjectNotExist),
+        t.Equal(QualityType.DataTypeError, S7Write.QualityFor(S7Constants.ReturnObjectNotExist),
             "0x0A object does not exist is address_error, not a generic bad");
 
-        t.Equal(Quality.Disabled, S7Write.QualityFor(S7Constants.ReturnNotAllowed),
+        t.Equal(QualityType.Exception, S7Write.QualityFor(S7Constants.ReturnNotAllowed),
             "0x03 accessing the object is not allowed (CPU protection) is disabled");
 
         // 兜底：任何没单独列出的返回码都落成 bad（链路/设备级故障，参与熔断判断）。
         // 0x01 是 S7 里一个真实存在的错误码（硬件错误），它不该被误判成 address_error 或 disabled。
-        t.Equal(Quality.Bad, S7Write.QualityFor(0x01),
+        t.Equal(QualityType.Exception, S7Write.QualityFor(0x01),
             "an unlisted return code falls back to bad (a comm/device-level fault)");
 
         return Task.CompletedTask;

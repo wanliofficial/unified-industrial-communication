@@ -73,50 +73,50 @@ internal static class MqttDriverTests
     private static Task PayloadDecodesFieldsAndTypes(TestContext t)
     {
         var number = Decode("""{"value":21.5}""", DataType.Float64);
-        t.Equal(Quality.Good, number.Quality, "a matching field is good");
+        t.Equal(QualityType.Normal, number.Quality, "a matching field is good");
         t.Close(21.5, number.Value!.AsNumber(), 1e-9, "the number survives");
 
         var nested = Decode("""{"data":{"temp":3}}""", DataType.Int16, field: "data.temp");
-        t.Equal(Quality.Good, nested.Quality, "a dotted field path descends into objects");
+        t.Equal(QualityType.Normal, nested.Quality, "a dotted field path descends into objects");
         t.Close(3, nested.Value!.AsNumber(), 1e-9, "the nested number survives");
 
         var pointer = Decode("""{"data":{"temp":4}}""", DataType.Int16, field: "/data/temp");
-        t.Equal(Quality.Good, pointer.Quality, "a JSON pointer selects the same node");
+        t.Equal(QualityType.Normal, pointer.Quality, "a JSON pointer selects the same node");
 
         var whole = Decode("42.25", DataType.Float64, field: string.Empty);
-        t.Equal(Quality.Good, whole.Quality, "an empty field path means the whole payload");
+        t.Equal(QualityType.Normal, whole.Quality, "an empty field path means the whole payload");
         t.Close(42.25, whole.Value!.AsNumber(), 1e-9, "a bare number payload decodes");
 
         // 级联网关的载荷就是北向 Sample JSON：值在 value 里，且是 {"type","num"} 信封。
         var envelope = Decode(
             """{"value":{"type":"float64","num":7.5},"quality":"good"}""", DataType.Float64);
-        t.Equal(Quality.Good, envelope.Quality, "the northbound value envelope is unwrapped");
+        t.Equal(QualityType.Normal, envelope.Quality, "the northbound value envelope is unwrapped");
         t.Close(7.5, envelope.Value!.AsNumber(), 1e-9, "the enveloped number survives");
 
         var boolean = Decode("""{"value":1}""", DataType.Bool);
-        t.Equal(Quality.Good, boolean.Quality, "0/1 is accepted as a boolean");
+        t.Equal(QualityType.Normal, boolean.Quality, "0/1 is accepted as a boolean");
         t.Ok(boolean.Value!.AsBool(), "1 becomes true");
 
         var text = Decode("""{"value":"hello"}""", DataType.String);
-        t.Equal(Quality.Good, text.Quality, "a string is accepted");
+        t.Equal(QualityType.Normal, text.Quality, "a string is accepted");
         t.Equal("hello", text.Value!.Text, "the text survives");
 
         var array = Decode("""{"value":[1,2,3]}""", DataType.Float64, count: 3);
-        t.Equal(Quality.Good, array.Quality, "an array payload decodes");
+        t.Equal(QualityType.Normal, array.Quality, "an array payload decodes");
         t.Equal(3, array.Value!.Array?.Count ?? 0, "all elements are present");
 
         var missing = Decode("""{"other":1}""", DataType.Float64);
-        t.Equal(Quality.AddressError, missing.Quality, "a missing field is an address error");
+        t.Equal(QualityType.DataTypeError, missing.Quality, "a missing field is an address error");
 
         var notJson = MqttValues.Decode(Encoding.UTF8.GetBytes("not json"), "value", DataType.Float64, 0);
-        t.Equal(Quality.Bad, notJson.Quality, "a non-JSON payload is a bad value");
+        t.Equal(QualityType.Exception, notJson.Quality, "a non-JSON payload is a bad value");
 
         var wrongType = Decode("""{"value":"abc"}""", DataType.Float64);
-        t.Equal(Quality.AddressError, wrongType.Quality,
+        t.Equal(QualityType.DataTypeError, wrongType.Quality,
             "a payload that cannot be a number is a contract error, not a link error");
 
         var wrongCount = Decode("""{"value":[1,2]}""", DataType.Float64, count: 3);
-        t.Equal(Quality.AddressError, wrongCount.Quality, "array length must match the point");
+        t.Equal(QualityType.DataTypeError, wrongCount.Quality, "array length must match the point");
 
         return Task.CompletedTask;
     }
@@ -276,7 +276,7 @@ internal static class MqttDriverTests
             await session.ProbeAsync(t.Ct);
 
             var sample = await ReadOneAsync(session, device, point);
-            t.Equal(Quality.Bad, sample.Quality,
+            t.Equal(QualityType.Exception, sample.Quality,
                 "no message yet is a data-side problem (Snet Exception), not a link fault");
             t.Ok(sample.Value is null, "a stale point carries no invented value");
             t.Ok(sample.Error is not null, "the reason is reported");
@@ -295,7 +295,7 @@ internal static class MqttDriverTests
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":21.5}""", qos: 1);
 
-            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            var sample = await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
             t.Close(21.5, sample.Value!.AsNumber(), 1e-9, "the published value reaches the point");
             t.Ok(sample.DeviceTime is not null, "the receive time is exposed as the device time");
         }
@@ -314,7 +314,7 @@ internal static class MqttDriverTests
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":8}""", qos: 0);
 
-            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            var sample = await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
             t.Close(8, sample.Value!.AsNumber(), 1e-9, "a QoS0 message is collected too");
         }
     }
@@ -334,7 +334,7 @@ internal static class MqttDriverTests
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1,"data":{"temp":9}}""", qos: 1);
 
-            var sample = await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            var sample = await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
             t.Close(9, sample.Value!.AsNumber(), 1e-9, "address.property overrides the device field");
         }
     }
@@ -350,18 +350,18 @@ internal static class MqttDriverTests
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", "not json", qos: 1);
-            // 不能只等 Quality.Bad：上线后还没收到报文时读到的也是 Bad，两者必须靠原因区分。
+            // 不能只等 QualityType.Exception：上线后还没收到报文时读到的也是 Bad，两者必须靠原因区分。
             var bad = await WaitForErrorAsync(t, session, device, point, "not valid JSON");
-            t.Equal(Quality.Bad, bad.Quality, "a broken payload is a data-side problem (Snet Exception)");
+            t.Equal(QualityType.Exception, bad.Quality, "a broken payload is a data-side problem (Snet Exception)");
             t.Ok(bad.Value is null, "a broken payload does not keep a made-up value");
 
             // 字段缺失是点表与发布方的契约问题（DataTypeError），与链路无关。
             await broker.PublishToClientAsync("plant/line1/temp", """{"other":2}""", qos: 1);
-            var address = await WaitForQualityAsync(t, session, device, point, Quality.AddressError);
+            var address = await WaitForQualityAsync(t, session, device, point, QualityType.DataTypeError);
             t.Ok(address.Error is not null, "the missing field is named in the error");
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":5}""", qos: 1);
-            var good = await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            var good = await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
             t.Close(5, good.Value!.AsNumber(), 1e-9, "a good payload recovers the point");
         }
     }
@@ -379,7 +379,7 @@ internal static class MqttDriverTests
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1}""", qos: 1);
-            await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
 
             broker.DropConnections();
 
@@ -406,11 +406,11 @@ internal static class MqttDriverTests
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
-            await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
 
             // 值本身不会消失，只是不再新鲜：过期后引擎侧报 Bad（旧 Stale 收敛到 Snet Exception），
             // 值仍保留以便界面显示最后读数。
-            var stale = await WaitForQualityAsync(t, session, device, point, Quality.Bad, timeoutMs: 10_000);
+            var stale = await WaitForQualityAsync(t, session, device, point, QualityType.Exception, timeoutMs: 10_000);
             t.Close(3, stale.Value!.AsNumber(), 1e-9, "the last value is kept when it turns stale");
             t.Ok(stale.Error is not null, "the reason says the message is too old");
         }
@@ -438,19 +438,19 @@ internal static class MqttDriverTests
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
-            await WaitForQualityAsync(t, session, device, point, Quality.Good);
+            await WaitForQualityAsync(t, session, device, point, QualityType.Normal);
 
             // 只拨墙钟一小时、单调时钟不动：真实上没过多久，值必须仍然新鲜。
             clock.Advance(TimeSpan.FromHours(1), TimeSpan.Zero);
             var afterJump = await ReadOneAsync(session, device, point);
-            t.Equal(Quality.Good, afterJump.Quality,
+            t.Equal(QualityType.Normal, afterJump.Quality,
                 "a wall-clock jump must not make a fresh value look stale");
 
             // 真实（单调）时间越过过期窗口，这时才过期：Snet 侧是 Exception，
             // 经 DaqSession 映回引擎侧的 Bad（旧模型的 Stale）。
             clock.Advance(TimeSpan.Zero, TimeSpan.FromSeconds(2));
             var stale = await ReadOneAsync(session, device, point);
-            t.Equal(Quality.Bad, stale.Quality,
+            t.Equal(QualityType.Exception, stale.Quality,
                 "the value turns stale only after the real window elapses");
         }
     }
@@ -474,7 +474,7 @@ internal static class MqttDriverTests
             await sessionA.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/a", """{"value":1}""", qos: 1);
-            var first = await WaitForQualityAsync(t, sessionA, deviceA, deviceA.Points[0], Quality.Good);
+            var first = await WaitForQualityAsync(t, sessionA, deviceA, deviceA.Points[0], QualityType.Normal);
             t.Close(1, first.Value!.AsNumber(), 1e-9, "the first point table reads its own topic");
 
             // 刻意不释放 sessionA：单例池把同一台设备的两次 Create 认成同一条连接，
@@ -488,11 +488,11 @@ internal static class MqttDriverTests
 
                 await broker.PublishToClientAsync("plant/a", """{"value":9}""", qos: 1);
                 var retired = await ReadOneAsync(sessionB, deviceB, deviceB.Points[0]);
-                t.Equal(Quality.Bad, retired.Quality,
+                t.Equal(QualityType.Exception, retired.Quality,
                     "the reused connection drops the retired topic");
 
                 await broker.PublishToClientAsync("plant/b", """{"value":2}""", qos: 1);
-                var second = await WaitForQualityAsync(t, sessionB, deviceB, deviceB.Points[0], Quality.Good);
+                var second = await WaitForQualityAsync(t, sessionB, deviceB, deviceB.Points[0], QualityType.Normal);
                 t.Close(2, second.Value!.AsNumber(), 1e-9, "the rebound instance reads the new topic");
             }
         }
@@ -587,7 +587,7 @@ internal static class MqttDriverTests
     }
 
     private static async Task<RawSample> WaitForQualityAsync(
-        TestContext t, IDeviceSession session, Device device, Point point, Quality quality, int timeoutMs = 8000)
+        TestContext t, IDeviceSession session, Device device, Point point, QualityType quality, int timeoutMs = 8000)
     {
         var clock = Stopwatch.StartNew();
         RawSample sample;
@@ -612,7 +612,7 @@ internal static class MqttDriverTests
         do
         {
             sample = await ReadOneAsync(session, device, point);
-            if (sample.Quality == Quality.Good &&
+            if (sample.Quality == QualityType.Normal &&
                 sample.Value is not null &&
                 Math.Abs(sample.Value.AsNumber() - expected) < 1e-9)
             {

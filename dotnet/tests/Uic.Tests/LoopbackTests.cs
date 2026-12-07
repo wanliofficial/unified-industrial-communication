@@ -156,7 +156,7 @@ internal static class LoopbackTests
 
             foreach (var sample in samples)
             {
-                t.Equal(Quality.Good, sample.Quality, $"{sample.PointId}: quality");
+                t.Equal(QualityType.Normal, sample.Quality, $"{sample.PointId}: quality");
             }
         });
     }
@@ -181,7 +181,7 @@ internal static class LoopbackTests
 
             // 单点失败不抛异常：驱动把错误折成质量码，整轮采集继续。
             t.Equal(1, samples.Count, "the failing point still yields a sample");
-            t.Equal(Quality.AddressError, samples[0].Quality, "an out-of-range window maps to address_error");
+            t.Equal(QualityType.DataTypeError, samples[0].Quality, "an out-of-range window maps to address_error");
             t.Ok(samples[0].Value is null, "a bad sample carries no value");
 
             // 越界在编码阶段就被拦住了（连一帧都不发）：这比让从站回异常码更安全。
@@ -209,7 +209,7 @@ internal static class LoopbackTests
 
             t.Equal(1, write.Count, "one write result");
             t.Ok(write[0].Ok, "write is accepted");
-            t.Equal(Quality.Good, write[0].Quality, "write quality");
+            t.Equal(QualityType.Normal, write[0].Quality, "write quality");
             t.Equal((ushort)42, model.Holding[20], "the slave actually holds the new value");
 
             // T7：写后回读必须一致。
@@ -237,7 +237,7 @@ internal static class LoopbackTests
 
             t.Equal(1, results.Count, "the point still gets a result");
             t.Ok(!results[0].Ok, "write is rejected");
-            t.Equal(Quality.Bad, results[0].Quality, "a rejected write surfaces as a bad value");
+            t.Equal(QualityType.Exception, results[0].Quality, "a rejected write surfaces as a bad value");
             t.Contains(results[0].Error ?? string.Empty, "read-only", "the reason names the read-only area");
         });
     }
@@ -285,7 +285,7 @@ internal static class LoopbackTests
                 var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
                 clock.Stop();
 
-                t.Equal(Quality.Bad, samples[0].Quality,
+                t.Equal(QualityType.Exception, samples[0].Quality,
                     "a silent slave fails the whole batch, so every point is bad");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
@@ -299,7 +299,7 @@ internal static class LoopbackTests
     }
 
     /// <summary>
-    /// 向一个只 accept、永不回包的从站写入 → 逐条结果里 <c>ok=false</c>、<c>Quality.Timeout</c>，
+    /// 向一个只 accept、永不回包的从站写入 → 逐条结果里 <c>ok=false</c>、<c>QualityType.Exception</c>，
     /// 而不是把 <c>DriverException.Timeout</c> 抛到调用方。
     ///
     /// 写入有三态：成功（<c>ok</c>）、不可写（<c>disabled</c>）、超时（<c>timeout</c>）。
@@ -357,7 +357,7 @@ internal static class LoopbackTests
 
                 t.Equal(1, results.Count, "the point still gets a per-point result");
                 t.Ok(!results[0].Ok, "a write that never gets a response is not ok");
-                t.Equal(Quality.Bad, results[0].Quality,
+                t.Equal(QualityType.Exception, results[0].Quality,
                     "a silent slave during a write maps to a bad value, not an exception");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the write returns near the configured timeout (took {clock.ElapsedMilliseconds} ms)");
@@ -509,7 +509,7 @@ internal static class LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
 
             t.Equal(1, samples.Count, "the unreachable point still yields a sample");
-            t.Equal(Quality.Bad, samples[0].Quality, "a refused connection fails the whole batch");
+            t.Equal(QualityType.Exception, samples[0].Quality, "a refused connection fails the whole batch");
             t.Ok(samples[0].Value is null, "no value is invented for an unreachable device");
             t.Contains(samples[0].Error ?? string.Empty, "connect",
                 "the reason says the connect attempt failed");
@@ -640,7 +640,7 @@ internal static class LoopbackTests
                 var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
 
                 t.Equal(2, samples.Count, "both points are decoded from the fragmented response");
-                t.Equal(Quality.Good, samples[0].Quality, "quality is good despite the split");
+                t.Equal(QualityType.Normal, samples[0].Quality, "quality is good despite the split");
                 t.Equal(10d, samples[0].Value!.AsNumber(), "p1");
                 t.Equal(11d, samples[1].Value!.AsNumber(), "p2");
             }
@@ -755,7 +755,7 @@ internal static class LoopbackTests
             // 先读：从站模型里预置的是 100/200。
             var read = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
             t.Equal(1, read.Count, "one sample for a file point");
-            t.Equal(Quality.Good, read[0].Quality, "file read quality");
+            t.Equal(QualityType.Normal, read[0].Quality, "file read quality");
             t.Equal(100d, read[0].Value!.NumberAt(0), "first register of the record");
             t.Equal(200d, read[0].Value!.NumberAt(1), "second register of the record");
 
@@ -767,7 +767,7 @@ internal static class LoopbackTests
 
             t.Equal(1, write.Count, "one write result");
             t.Ok(write[0].Ok, $"file write is accepted: {write[0].Error}");
-            t.Equal(Quality.Good, write[0].Quality, "file write quality");
+            t.Equal(QualityType.Normal, write[0].Quality, "file write quality");
             t.Equal((ushort)7, model.GetFileRecord(1, 0)![0], "the slave record holds the new first register");
             t.Equal((ushort)8, model.GetFileRecord(1, 0)![1], "the slave record holds the new second register");
             t.Equal((ushort)300, model.GetFileRecord(1, 0)![2], "the untouched third register is preserved");
@@ -816,7 +816,7 @@ internal static class LoopbackTests
             t.Ok(!write[0].Ok, $"a write past the record length is not ok: {write[0].Error}");
 
             // 02 是「非法数据地址」：走写路径的异常码映射，折成 address_error（不参与熔断）。
-            t.Equal(Quality.AddressError, write[0].Quality, "writing past the record length is an address error");
+            t.Equal(QualityType.DataTypeError, write[0].Quality, "writing past the record length is an address error");
 
             // 关键：被拒绝的写入既不能把记录「撑长」，也不能改掉已有寄存器的值。
             var record = model.GetFileRecord(1, 0)!;
@@ -843,7 +843,7 @@ internal static class LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
-            t.Equal(Quality.AddressError, samples[0].Quality, "a missing record maps to address_error");
+            t.Equal(QualityType.DataTypeError, samples[0].Quality, "a missing record maps to address_error");
             t.Ok(samples[0].Value is null, "a bad sample carries no value");
         });
     }
@@ -870,7 +870,7 @@ internal static class LoopbackTests
 
             t.Equal(1, samples.Count, "the rejected point still yields a sample");
             t.Ok(samples[0].Value is null, "no value is produced for a rejected offset");
-            t.Equal(Quality.AddressError, samples[0].Quality, "a non-zero file offset is an address error");
+            t.Equal(QualityType.DataTypeError, samples[0].Quality, "a non-zero file offset is an address error");
             t.Contains(samples[0].Error ?? string.Empty, "record-internal offset",
                 "the reason explains that file addressing has no offset");
         });
@@ -899,7 +899,7 @@ internal static class LoopbackTests
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { bcd16, bcd32 }), t.Ct);
 
-            t.Equal(Quality.Good, samples[0].Quality, "bcd16 quality");
+            t.Equal(QualityType.Normal, samples[0].Quality, "bcd16 quality");
             t.Equal(1234d, samples[0].Value!.AsNumber(), "bcd16 is decoded as BCD 1234, not binary 0x1234");
             t.Equal(12345678d, samples[1].Value!.AsNumber(), "bcd32 is decoded as BCD 12345678");
 
@@ -948,7 +948,7 @@ internal static class LoopbackTests
             // 回读同样按 CDAB 解释，必须得到 1.0。
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
             t.Equal(1, samples.Count, "one sample");
-            t.Equal(Quality.Good, samples[0].Quality, "read quality");
+            t.Equal(QualityType.Normal, samples[0].Quality, "read quality");
             t.Close(1.0, samples[0].Value!.AsNumber(), 1e-9, "the declared CDAB byte order is applied");
         });
     }

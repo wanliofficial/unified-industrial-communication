@@ -289,7 +289,7 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | 载荷 | JSON 标量/对象/数组；北向 Sample JSON 的 `{"type","num"}` 值信封会先解包再按本地点表类型转换，网关可级联 |
 | QoS | 0 / 1；QoS2 不支持 |
 | 重连 | 协议层自动重连并重发 SUBSCRIBE（clean session）；起始间隔可配（≥500 ms），指数退避上限 30 s（`MqttClient.NextReconnectDelay` 纯函数，`mqtt/reconnect_backoff_doubles_then_caps` 钉住翻倍与 30 s 封顶） |
-| 质量 | Snet 只有 6 态，按语义收敛：从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 / 非 JSON 载荷 → `Exception`（数据面问题，不参与熔断）；字段缺失或类型不符 → `DataTypeError`（点表与发布方契约的问题，映回引擎侧 `address_error`）。引擎侧映回 9 态临时模型（`DaqSession.ToQuality`），1c 删旧枚举后再收口 |
+| 质量 | Snet 只有 6 态，按语义收敛：从未收到报文 / 超过 `labels.staleAfterSeconds` 未更新 / 非 JSON 载荷 → `Exception`（线上 `bad`，数据面问题）；字段缺失或类型不符 → `DataTypeError`（线上 `address_error`，点表与发布方契约的问题，不参与熔断）。9 态旧模型已删除，引擎侧直接使用同一套 `QualityType`，不再有兼容映射 |
 | 写入 | 不支持（`WriteAsync` 逐点回 `Exception`，消息说明「南向是只读，请发命令主题」）；南向命令通道不在本版范围 |
 
 **边界必须说清**：

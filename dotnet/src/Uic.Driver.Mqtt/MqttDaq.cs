@@ -421,7 +421,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
             var error = entry.Error;
             var value = entry.Value;
 
-            if (entry.Quality == Quality.Good &&
+            if (entry.Quality == QualityType.Normal &&
                 _basics.StaleAfterSeconds > 0 &&
                 (MonoNow() - entry.MonoAt) / (double)TimeSpan.TicksPerSecond > _basics.StaleAfterSeconds)
             {
@@ -466,11 +466,11 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
     }
 
     /// <summary>9 态 Quality → Snet 的 <c>QualityType</c>。Stale/Bad 同归 Exception。</summary>
-    private static SnetEnum.QualityType ToSnetQuality(Quality quality) => quality switch
+    private static SnetEnum.QualityType ToSnetQuality(QualityType quality) => quality switch
     {
-        Quality.Good => SnetEnum.QualityType.Normal,
+        QualityType.Normal => SnetEnum.QualityType.Normal,
         // 地址/协议级坏值：上层据此把它折成 address_error，不参与熔断。
-        Quality.AddressError => SnetEnum.QualityType.DataTypeError,
+        QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
         // 旧模型的 Stale（未收到/过期）与 Bad（载荷坏）都不是链路故障：前者是发布方
         // 的问题，后者是数据面的问题，都不该把设备拖进熔断。与 Exception 同义。
         _ => SnetEnum.QualityType.Exception,
@@ -493,7 +493,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
         /// <summary>报文到达的单调时刻（归一化到 ticks），过期判定用它算「多久没收到」。</summary>
         public long MonoAt { get; set; }
 
-        public Quality Quality { get; set; } = Quality.Stale;
+        public QualityType Quality { get; set; } = QualityType.Exception;
         public string? Error { get; set; }
     }
 }

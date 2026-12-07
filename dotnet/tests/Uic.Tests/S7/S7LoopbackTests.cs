@@ -122,7 +122,7 @@ internal static class S7LoopbackTests
             t.Equal(4660d, byId["a"].Value!.AsNumber(), "DB1.DBW0 = 0x1234");
             t.Equal(65534d, byId["b"].Value!.AsNumber(), "DB1.DBW4 = 0xFFFE is unsigned");
             t.Equal(-1d, byId["c"].Value!.AsNumber(), "DB1.DBD8 is a signed 32-bit");
-            t.Equal(Quality.Good, byId["a"].Quality, "quality");
+            t.Equal(QualityType.Normal, byId["a"].Quality, "quality");
         });
     }
 
@@ -155,7 +155,7 @@ internal static class S7LoopbackTests
             t.Equal(258d, byId["q"].Value!.AsNumber(), "QB0/QB1 = 0x0102");
             t.Equal(99d, byId["m"].Value!.AsNumber(), "MB6/MB7");
 
-            foreach (var s in samples) t.Equal(Quality.Good, s.Quality, $"{s.PointId} quality");
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality");
         });
     }
 
@@ -202,7 +202,7 @@ internal static class S7LoopbackTests
 
             t.Equal(1, writes.Count, "one result");
             t.Ok(writes[0].Ok, $"write accepted ({writes[0].Error})");
-            t.Equal(Quality.Good, writes[0].Quality, "write quality");
+            t.Equal(QualityType.Normal, writes[0].Quality, "write quality");
 
             // 从站内存里必须真的改了：这是「驱动写对了」而不是「驱动以为写对了」。
             var block = model.DataBlock(3);
@@ -277,7 +277,7 @@ internal static class S7LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
-            t.Equal(Quality.AddressError, samples[0].Quality,
+            t.Equal(QualityType.DataTypeError, samples[0].Quality,
                 "an out-of-range address is a configuration problem, not a comm problem");
             t.Ok(samples[0].Value is null, "a bad sample carries no value");
             t.Contains(samples[0].Error ?? string.Empty, "out of range", "the PLC's reason is preserved");
@@ -300,7 +300,7 @@ internal static class S7LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
-            t.Equal(Quality.AddressError, samples[0].Quality, "a bool point needs address.bit");
+            t.Equal(QualityType.DataTypeError, samples[0].Quality, "a bool point needs address.bit");
             t.Contains(samples[0].Error ?? string.Empty, "address.bit", "the message says what is missing");
         });
     }
@@ -359,7 +359,7 @@ internal static class S7LoopbackTests
             t.Equal(points.Length, samples.Count, "every point yields a sample");
 
             foreach (var s in samples)
-                t.Equal(Quality.Good, s.Quality, $"{s.PointId}: quality ({s.Error})");
+                t.Equal(QualityType.Normal, s.Quality, $"{s.PointId}: quality ({s.Error})");
 
             t.Equal(39d, samples[^1].Value!.AsNumber(), "the last point is p39");
 
@@ -386,7 +386,7 @@ internal static class S7LoopbackTests
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
-            t.Equal(Quality.Bad, samples[0].Quality, "an unsplittable point fails");
+            t.Equal(QualityType.Exception, samples[0].Quality, "an unsplittable point fails");
             t.Contains(samples[0].Error ?? string.Empty, "240", "the error names the PLC's PDU limit");
         });
     }
@@ -436,7 +436,7 @@ internal static class S7LoopbackTests
                 t.Equal(1, samples.Count, "one sample");
                 // 会话建不起来（握手超时）是链路级失败：DaqSession 把 Status=false
                 // 统一折成 Bad，而不是保留 9 态的 Timeout。
-                t.Equal(Quality.Bad, samples[0].Quality, "a silent PLC yields no value");
+                t.Equal(QualityType.Exception, samples[0].Quality, "a silent PLC yields no value");
                 t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
                     $"the read returned in {clock.ElapsedMilliseconds}ms instead of hanging");
             }
@@ -480,13 +480,13 @@ internal static class S7LoopbackTests
                 for (var attempt = 0; attempt < 20; attempt++)
                 {
                     after = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
-                    if (after[0].Quality == Quality.Good) break;
+                    if (after[0].Quality == QualityType.Normal) break;
                     await Task.Delay(50, t.Ct);
                 }
 
                 clock.Stop();
 
-                t.Equal(Quality.Good, after[0].Quality,
+                t.Equal(QualityType.Normal, after[0].Quality,
                     $"the driver rebuilt the S7 session ({clock.ElapsedMilliseconds}ms, last error: {after[0].Error})");
                 t.Equal(42d, after[0].Value!.AsNumber(), "same value over the new session");
             }

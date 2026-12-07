@@ -19,8 +19,8 @@ public static class UiFormat
     public static string QualityColor(string quality) => quality switch
     {
         "good" => "#1E8E3E",
-        "uncertain" or "stale" => "#B26A00",
-        "disabled" => "#8A94A3",
+        // None/ParseUnknown 只是「未定/未知」，用琥珀色提示需关注，而非当失败染红。
+        "uncertain" or "parse_unknown" => "#B26A00",
         _ => "#C0392B",
     };
 

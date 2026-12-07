@@ -66,7 +66,7 @@ internal static class BacnetSimModeTests
             t.Equal(device.Points.Count, samples.Count, "one sample per demo point");
 
             foreach (var point in device.Points)
-                t.Equal(Quality.Good, byId[point.Id].Quality,
+                t.Equal(QualityType.Normal, byId[point.Id].Quality,
                     $"{point.Id} quality ({byId[point.Id].Error})");
 
             // 值必须来自从站种下的那份脉搏，而不是「读到了 0 也算 good」。

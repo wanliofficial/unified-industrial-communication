@@ -84,7 +84,7 @@ public sealed record ResourcesHealthDto(
 
 public sealed record DevicesHealthDto(int Total, int Collecting, int Degraded, int Faulted);
 
-public sealed record PointsHealthDto(int Total, int Good, int Stale, int Bad);
+public sealed record PointsHealthDto(int Total, int Good, int Bad);
 
 public sealed record OutboxHealthDto(long Pending, long DroppedLastHour);
 

@@ -803,7 +803,7 @@ internal static class LifecycleTests
                     await Task.Delay(40, ct).ConfigureAwait(false);
 
                     return spans.SelectMany(s => s.Points)
-                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
                 }
                 finally
@@ -889,7 +889,7 @@ internal static class LifecycleTests
                 }
 
                 return spans.SelectMany(s => s.Points)
-                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
 

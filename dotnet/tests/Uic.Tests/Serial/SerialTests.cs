@@ -108,7 +108,7 @@ internal static class SerialTests
             var samples = await Open(channel, device, ModbusLink.Rtu, t.Ct);
 
             t.Equal(2, samples.Count, "both registers come back over a real tty");
-            t.Equal(Quality.Good, samples[0].Quality,
+            t.Equal(QualityType.Normal, samples[0].Quality,
                 $"quality is good (error: {samples[0].Error ?? "none"})");
             t.Equal(10d, samples[0].Value!.AsNumber(), "p1");
             t.Equal(11d, samples[1].Value!.AsNumber(), "p2");
@@ -140,7 +140,7 @@ internal static class SerialTests
             var samples = await Open(channel, device, ModbusLink.Ascii, t.Ct);
 
             t.Equal(2, samples.Count, "both registers come back");
-            t.Equal(Quality.Good, samples[0].Quality,
+            t.Equal(QualityType.Normal, samples[0].Quality,
                 $"quality is good (error: {samples[0].Error ?? "none"})");
             t.Equal(42d, samples[0].Value!.AsNumber(), "p1");
             t.Equal(43d, samples[1].Value!.AsNumber(), "p2");
@@ -195,7 +195,7 @@ internal static class SerialTests
     /// 也不能是 timeout 的若干倍（说明在重试或读取长度估算错了）。
     ///
     /// 全窗口链路超时在驱动里折成 Status=false（链路故障，供上层重试/熔断），会话再把它
-    /// 摊成每点一个坏值样本——所以这里断言的是 Quality.Bad 而非旧的逐点 Timeout。
+    /// 摊成每点一个坏值样本——所以这里断言的是 QualityType.Exception 而非旧的逐点 Timeout。
     /// </summary>
     private static Task ReadReturnsNearDeadline(TestContext t)
     {
@@ -218,7 +218,7 @@ internal static class SerialTests
             clock.Stop();
 
             t.Equal(2, samples.Count, "a failed window still yields one sample per point");
-            t.Equal(Quality.Bad, samples[0].Quality,
+            t.Equal(QualityType.Exception, samples[0].Quality,
                 $"a dead link yields bad samples, not values (got {samples[0].Quality}: {samples[0].Error ?? "none"})");
 
             t.Ok(clock.Elapsed >= TimeSpan.FromMilliseconds(readTimeoutMs * 0.6),
@@ -320,7 +320,7 @@ internal static class SerialTests
                 var s2 = cache.Get(deviceId, "p2");
 
                 t.Ok(s1 is not null && s2 is not null, $"{deviceId} has samples");
-                t.Equal(Quality.Good, s1!.Quality, $"{deviceId}.p1 quality");
+                t.Equal(QualityType.Normal, s1!.Quality, $"{deviceId}.p1 quality");
 
                 t.Equal(want1, s1.Value!.AsNumber(),
                     $"{deviceId}.p1 comes from its own unit, not the other one");
@@ -359,8 +359,8 @@ internal static class SerialTests
             var first = await session.ReadAsync(spans, t.Ct);
             var second = await session.ReadAsync(spans, t.Ct);
 
-            t.Equal(Quality.Good, first[0].Quality, "the first transaction succeeds");
-            t.Equal(Quality.Good, second[0].Quality, "the second transaction succeeds");
+            t.Equal(QualityType.Normal, first[0].Quality, "the first transaction succeeds");
+            t.Equal(QualityType.Normal, second[0].Quality, "the second transaction succeeds");
 
             await WaitForAsync(() => slave.RequestCount >= 2, t);
 
@@ -457,7 +457,7 @@ internal static class SerialTests
             var samples = await session.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample over a real tty");
-            t.Equal(Quality.Good, samples[0].Quality,
+            t.Equal(QualityType.Normal, samples[0].Quality,
                 $"file record read is good (error: {samples[0].Error ?? "none"})");
             t.Equal(111d, samples[0].Value!.NumberAt(0), "first register");
             t.Equal(222d, samples[0].Value!.NumberAt(1), "second register");

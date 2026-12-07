@@ -37,20 +37,6 @@ public enum ByteOrder
     DCBA,
 }
 
-/// <summary>质量码。区分「值为 0」与「根本没读到」是排障的第一道分水岭。</summary>
-public enum Quality
-{
-    Good,
-    Uncertain,
-    Stale,
-    Bad,
-    Timeout,
-    CommError,
-    AddressError,
-    NotConnected,
-    Disabled,
-}
-
 /// <summary>设备的配置态。与运行态分离，是「配置了但没采」能被看见的前提。</summary>
 public enum ConfiguredState
 {

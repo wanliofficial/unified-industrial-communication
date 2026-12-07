@@ -629,7 +629,7 @@ internal static class CodecTests
         // 正常帧：14 | 06 | 06 | 04 | 0007 0008
         var good = Convert.FromHexString("1406060400070008");
         var samples = codec.DecodeRead(new[] { point }, good);
-        t.Equal(Quality.Good, samples[0].Quality, "a well-formed FC20 response decodes");
+        t.Equal(QualityType.Normal, samples[0].Quality, "a well-formed FC20 response decodes");
         t.Equal(7d, samples[0].Value!.NumberAt(0), "first register");
         t.Equal(8d, samples[0].Value!.NumberAt(1), "second register");
 

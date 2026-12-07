@@ -628,11 +628,11 @@ public static class S7Write
     }
 
     /// <summary>返回码 → 质量码。地址类错误不参与熔断，这一条与其它驱动保持一致。</summary>
-    public static Quality QualityFor(byte code) => code switch
+    public static QualityType QualityFor(byte code) => code switch
     {
-        S7Constants.ReturnOk => Quality.Good,
-        S7Constants.ReturnAddressOutOfRange or S7Constants.ReturnObjectNotExist => Quality.AddressError,
-        S7Constants.ReturnNotAllowed => Quality.Disabled,
-        _ => Quality.Bad,
+        S7Constants.ReturnOk => QualityType.Normal,
+        S7Constants.ReturnAddressOutOfRange or S7Constants.ReturnObjectNotExist => QualityType.DataTypeError,
+        S7Constants.ReturnNotAllowed => QualityType.Exception,
+        _ => QualityType.Exception,
     };
 }

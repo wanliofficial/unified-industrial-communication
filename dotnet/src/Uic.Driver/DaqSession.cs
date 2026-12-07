@@ -109,26 +109,26 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         if (!result.Status)
         {
             var reason = result.Message ?? "read failed";
-            return points.Select(p => new RawSample(p.Id, null, Quality.Bad, null, reason)).ToArray();
+            return points.Select(p => new RawSample(p.Id, null, QualityType.Exception, null, reason)).ToArray();
         }
 
         // 成功却没带逐点数据：我们拿不到任何值，只能全部标坏。
         if (!TryIndex(result.ResultData, out var byName))
-            return points.Select(p => new RawSample(p.Id, null, Quality.Bad, null, "read.no_value")).ToArray();
+            return points.Select(p => new RawSample(p.Id, null, QualityType.Exception, null, "read.no_value")).ToArray();
 
         var output = new List<RawSample>(points.Count);
         foreach (var p in points)
         {
             if (!byName.TryGetValue(p.Id, out var av))
             {
-                output.Add(new RawSample(p.Id, null, Quality.Bad, null, "read.no_value"));
+                output.Add(new RawSample(p.Id, null, QualityType.Exception, null, "read.no_value"));
                 continue;
             }
 
             output.Add(new RawSample(
                 p.Id,
                 ToDataValue(av.ResultValue, p.DataType),
-                ToQuality(av.Quality),
+                av.Quality,
                 ToTime(av.Time),
                 av.Message));
         }
@@ -151,25 +151,25 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         if (!result.Status)
         {
             var reason = result.Message ?? "write failed";
-            return commands.Select(c => new WriteResult(c.Point.Id, false, Quality.Bad, now, reason)).ToArray();
+            return commands.Select(c => new WriteResult(c.Point.Id, false, QualityType.Exception, now, reason)).ToArray();
         }
 
         // 写入的成功契约是「做完了」，逐点结果是可选的：驱动只回一个成功信封时不逐键判负。
         // 只有当回包确实带了一组逐点结果、却漏了某个键时，才把该键判成失败。
         if (!TryIndex(result.ResultData, out var byName))
-            return commands.Select(c => new WriteResult(c.Point.Id, true, Quality.Good, now)).ToArray();
+            return commands.Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, now)).ToArray();
 
         var output = new List<WriteResult>(commands.Count);
         foreach (var cmd in commands)
         {
             if (!byName.TryGetValue(cmd.Point.Id, out var av))
             {
-                output.Add(new WriteResult(cmd.Point.Id, false, Quality.Bad, now, "write.no_result"));
+                output.Add(new WriteResult(cmd.Point.Id, false, QualityType.Exception, now, "write.no_result"));
                 continue;
             }
 
             var ok = av.Quality == SnetEnum.QualityType.Normal;
-            output.Add(new WriteResult(cmd.Point.Id, ok, ToQuality(av.Quality), now, av.Message));
+            output.Add(new WriteResult(cmd.Point.Id, ok, av.Quality, now, av.Message));
         }
 
         return output;
@@ -237,7 +237,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
             var sample = new RawSample(
                 name,
                 ToDataValue(av.ResultValue, type),
-                ToQuality(av.Quality),
+                av.Quality,
                 ToTime(av.Time),
                 av.Message);
 
@@ -349,17 +349,6 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         Uic.Domain.DataType.Bytes => SnetEnum.DataType.ByteArray,
         Uic.Domain.DataType.DateTime => SnetEnum.DataType.DateTime,
         _ => SnetEnum.DataType.String,
-    };
-
-    /// <summary>6 态 <c>QualityType</c> → 9 态 <c>Quality</c> 的临时兼容映射（1c 真删 9 态）。</summary>
-    public static Quality ToQuality(SnetEnum.QualityType quality) => quality switch
-    {
-        SnetEnum.QualityType.Normal => Quality.Good,
-        SnetEnum.QualityType.None => Quality.Uncertain,
-        // 地址/数据类型错误是「这个点配错了」，不是「设备坏了」：必须单独保留，
-        // 否则它会和其它坏值一起参与熔断，把一个配错的点位放大成整台设备离线。
-        SnetEnum.QualityType.DataTypeError => Quality.AddressError,
-        _ => Quality.Bad,
     };
 
     /// <summary>

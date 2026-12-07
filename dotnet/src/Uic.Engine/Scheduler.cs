@@ -345,8 +345,8 @@ public sealed class Scheduler : IAsyncDisposable
         foreach (var actor in Actors)
         {
             var samples = _cache.ForDevice(actor.DeviceId);
-            var good = samples.Count(s => s.Quality == Quality.Good);
-            var bad = samples.Count(s => s.Quality != Quality.Good);
+            var good = samples.Count(s => s.Quality == QualityType.Normal);
+            var bad = samples.Count(s => s.Quality != QualityType.Normal);
             views.Add(actor.ToView(good, bad));
         }
 
@@ -373,9 +373,8 @@ public sealed class Scheduler : IAsyncDisposable
             degraded,
             faulted,
             samples.Count,
-            samples.Count(s => s.Quality == Quality.Good),
-            samples.Count(s => s.Quality == Quality.Stale),
-            samples.Count(s => s.Quality is not (Quality.Good or Quality.Stale)),
+            samples.Count(s => s.Quality == QualityType.Normal),
+            samples.Count(s => s.Quality != QualityType.Normal),
             outboxPending,
             outboxDropped);
     }

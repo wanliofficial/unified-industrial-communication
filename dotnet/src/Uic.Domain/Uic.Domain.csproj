@@ -2,4 +2,9 @@
   <PropertyGroup>
     <RootNamespace>Uic.Domain</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- 质量/数据类型等枚举统一用 Snet.Model 的定义，避免维护第二套并行模型。 -->
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+  </ItemGroup>
+
 </Project>

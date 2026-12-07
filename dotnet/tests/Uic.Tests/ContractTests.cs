@@ -63,7 +63,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/point_view_exposes_config_fields", PointViewExposesConfigFields));
         tests.Add(new TestCase("contract/health_state_buckets_split_by_runtime_state", HealthStateBucketsSplitByRuntimeState));
         tests.Add(new TestCase("contract/health_faulted_outranks_degraded", HealthFaultedOutranksDegraded));
-        tests.Add(new TestCase("contract/health_points_split_good_stale_bad", HealthPointsSplitByQuality));
+        tests.Add(new TestCase("contract/health_points_split_good_bad", HealthPointsSplitByQuality));
         tests.Add(new TestCase("contract/audit_query_filters_by_result_and_target", AuditQueryFiltersByResultAndTarget));
         tests.Add(new TestCase("contract/audit_query_filters_by_time_window", AuditQueryFiltersByTimeWindow));
         tests.Add(new TestCase("contract/audit_query_filters_by_actor", AuditQueryFiltersByActor));
@@ -1336,8 +1336,7 @@ internal static class ContractTests
         {
             // 该用例原以「订阅成功但一条报文都没有的 MQTT 南向设备」制造 Stale。
             // 1c 起南向统一走 Snet 的 6 态质量，其中没有 Stale：MQTT 未收到报文收敛到
-            // Exception → 网关侧 Bad（见 MqttDaq 质量语义，1b 已定稿）。所以这台设备现在
-            // 计入 bad 桶而非 stale 桶；stale 桶在 9 态收口成 6 态（后续任务）前恒为 0。
+            // Exception → 网关侧 Bad。因此健康响应只剩 good / bad 两桶，这台设备计入 bad。
             await using var broker = new FakeMqttBroker();
 
             var config = new ConfigDocument
@@ -1412,8 +1411,8 @@ internal static class ContractTests
 
             // 等三台设备都产出样本（按缓存判据轮询，而不是固定 sleep）。
             static bool AllCollected(IReadOnlyList<Sample> all)
-                => all.Any(s => s.Quality == Quality.Good)
-                   && all.Count(s => s.Quality != Quality.Good) >= 2;
+                => all.Any(s => s.Quality == QualityType.Normal)
+                   && all.Count(s => s.Quality != QualityType.Normal) >= 2;
 
             var deadline = Stopwatch.StartNew();
             while (!AllCollected(host.Runtime.Engine.Cache.All()))
@@ -1432,8 +1431,8 @@ internal static class ContractTests
                 "the healthy virtual point is counted as good");
             t.Equal(2, points.GetProperty("bad").GetInt32(),
                 "the fault=bad virtual point and the silent MQTT point both count as bad");
-            t.Equal(0, points.GetProperty("stale").GetInt32(),
-                "stale is unreachable through the Snet 6-state path until the 9-state维度收口");
+            t.Ok(!points.TryGetProperty("stale", out _),
+                "the stale bucket is retired: health only reports good / bad");
         });
     }
 
@@ -1903,13 +1902,13 @@ internal static class ContractTests
     }
 
     /// <summary>
-    /// 「配置了但从没采到」的点位必须如实返回 `quality: "not_connected"` 与按点位
-    /// `dataType` 的 0 占位值，而不是编一个看起来正常的读数
+    /// 「配置了但从没采到」的点位必须如实返回 `quality: "uncertain"`（6 态的 None=尚未处理）
+    /// 与按点位 `dataType` 的 0 占位值，而不是编一个看起来正常的读数
     /// （northbound-api.md §设备与点位 最后一句）。
     ///
     /// 为什么单独立一条：既有 `contract/disabled_device_shows_both_states` 只断言停用
-    /// 设备的点位「quality != good」，把 `not_connected` 改成 `disabled`/`bad`、或把占位值
-    /// 编成 42/1，那条断言都照样通过——而现场看到的正是「停用设备报了一个像模像样的 42℃」，
+    /// 设备的点位「quality != good」，把 `uncertain` 改成 `bad`、或把占位值编成 42/1，
+    /// 那条断言都照样通过——而现场看到的正是「停用设备报了一个像模像样的 42℃」，
     /// 运维据此去查设备而不是查配置。quality 的精确码与占位值（含按点位类型选类型）此前零断言。
     /// </summary>
     private static Task UncollectedPointReportsNotConnected(TestContext t)
@@ -1967,8 +1966,8 @@ internal static class ContractTests
             using var temp = await ReadJsonAsync(t,
                 await host.Client.SendAsync(Get("/api/v1/points/v1/temp"), t.Ct));
             var tempPoint = temp.RootElement;
-            t.Equal("not_connected", tempPoint.GetProperty("quality").GetString(),
-                "a configured-but-never-collected point reports not_connected, not a fabricated good value");
+            t.Equal("uncertain", tempPoint.GetProperty("quality").GetString(),
+                "a configured-but-never-collected point reports uncertain (None), not a fabricated good value");
 
             var tempValue = tempPoint.GetProperty("value");
             t.Equal("float64", tempValue.GetProperty("type").GetString(),
@@ -4481,9 +4480,9 @@ internal static class ContractTests
     }
 
     /// <summary>
-    /// 向不可写点位写入 → 逐条结果里 ok=false、quality="disabled"、error="point.not_writable"。
+    /// 向不可写点位写入 → 逐条结果里 ok=false、quality="bad"、error="point.not_writable"。
     /// 这是批量写入的 per-item 结果（HTTP 仍 200），不是 4xx：写端点把每个点位各自判一遍，
-    /// 不可写的点位不抛异常，只在它自己的结果里标 disabled。
+    /// 不可写的点位不抛异常，只在它自己的结果里标坏值（6 态无 disabled，原因由 error 携带）。
     /// 错误表 northbound-api.md 把 point.not_writable 列在端点专属段，但此前零断言——
     /// 既有写用例写的都是可写点位，从没有配置 writable=false 的点位来过这条路径。
     /// 这里用「序列化配置 → 加一个 writable=false 的点位 → 解析」的方式把可写性配置进来
@@ -4525,8 +4524,8 @@ internal static class ContractTests
             t.Equal("ro", result.GetProperty("point").GetString(), "the result names the point");
             t.Equal(false, result.GetProperty("ok").GetBoolean(),
                 "a write to a read-only point is not ok");
-            t.Equal("disabled", result.GetProperty("quality").GetString(),
-                "a read-only point is reported with the disabled quality");
+            t.Equal("bad", result.GetProperty("quality").GetString(),
+                "a read-only point is reported as a bad write, not a fabricated success");
             t.Equal("point.not_writable",
                 result.GetProperty("error").GetString(),
                 "the detail names point.not_writable");
@@ -4641,11 +4640,12 @@ internal static class ContractTests
     /// <summary>
     /// 驱动整体断连（VirtualDriver fault=disconnect）时，写请求在引擎层整体抛
     /// <c>DriverException.Connection</c>，REST 层 catch 块把每个 pending 点位标成
-    /// <c>comm_error</c>。这条此前零断言——引擎层有 <c>CommErrorBatchIsRetried</c> 钉住
-    /// 「返回坏质量批」路径，但 REST 逐点结果码的「整体抛异常」路径是另一条代码线。
+    /// <c>bad</c>（6 态里通信失败收敛到 Exception）。这条此前零断言——引擎层有
+    /// <c>CommErrorBatchIsRetried</c> 钉住「返回坏质量批」路径，但 REST 逐点结果码的
+    /// 「整体抛异常」路径是另一条代码线。
     ///
     /// 为什么单独立一条：断连是设备级故障，不应只靠采集路径的熔断来暴露；写端点必须
-    /// 把「连不上」明确翻译成逐点 <c>comm_error</c>，而不是让 <c>DriverException</c>
+    /// 把「连不上」明确翻译成逐点坏值，而不是让 <c>DriverException</c>
     /// 冒到最外层变成 500 <c>internal.error</c>。配置里给设备加 <c>fault:disconnect</c>
     /// 标签即可触发，无需改 <c>Host.StartAsync</c>。
     /// </summary>
@@ -4682,8 +4682,8 @@ internal static class ContractTests
             var result = results[0];
             t.Equal(false, result.GetProperty("ok").GetBoolean(),
                 "a write against a disconnected driver is not ok");
-            t.Equal("comm_error", result.GetProperty("quality").GetString(),
-                "a driver-level exception is reported as comm_error");
+            t.Equal("bad", result.GetProperty("quality").GetString(),
+                "a driver-level exception is reported as bad (the 6-state failure bucket)");
             t.Ok(result.GetProperty("error").GetString()!.Contains("Connection"),
                 "the error mentions the connection failure");
         });

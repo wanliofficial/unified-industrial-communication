@@ -19,17 +19,17 @@ namespace Uic.Driver.Mqtt;
 public static class MqttValues
 {
     /// <summary>取值结果。值与质量分离：坏值也带原因，界面与日志能直接定位。</summary>
-    public readonly record struct DecodeResult(DataValue? Value, Quality Quality, string? Error)
+    public readonly record struct DecodeResult(DataValue? Value, QualityType Quality, string? Error)
     {
-        public static DecodeResult Ok(DataValue value) => new(value, Quality.Good, null);
-        public static DecodeResult Bad(string error) => new(null, Quality.Bad, error);
-        public static DecodeResult Address(string error) => new(null, Quality.AddressError, error);
+        public static DecodeResult Ok(DataValue value) => new(value, QualityType.Normal, null);
+        public static DecodeResult Bad(string error) => new(null, QualityType.Exception, error);
+        public static DecodeResult Address(string error) => new(null, QualityType.DataTypeError, error);
     }
 
     /// <summary>
     /// 解析一条报文。失败原因分两类，对应不同的处置：
-    /// 报文不是 JSON 是 <see cref="Quality.Bad"/>（发布方或 Broker 的问题，重连/重试有意义）；
-    /// 字段缺失或类型对不上是 <see cref="Quality.AddressError"/>（点表与发布方契约的问题，
+    /// 报文不是 JSON 是 <see cref="QualityType.Exception"/>（发布方或 Broker 的问题，重连/重试有意义）；
+    /// 字段缺失或类型对不上是 <see cref="QualityType.DataTypeError"/>（点表与发布方契约的问题，
     /// 重试一百次也是同样的结果，不该把设备拖进熔断）。
     /// </summary>
     public static DecodeResult Decode(

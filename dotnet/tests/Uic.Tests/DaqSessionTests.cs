@@ -124,14 +124,19 @@ internal static class DaqSessionTests
 
     private static async Task MapsQualityTypes(TestContext t)
     {
-        t.Equal(Quality.Good, await QualityFor(t, SnetEnum.QualityType.Normal), "Normal→Good");
-        t.Equal(Quality.Uncertain, await QualityFor(t, SnetEnum.QualityType.None), "None→Uncertain");
-        t.Equal(Quality.Bad, await QualityFor(t, SnetEnum.QualityType.Exception), "Exception→Bad");
-        t.Equal(Quality.Bad, await QualityFor(t, SnetEnum.QualityType.ParseError), "ParseError→Bad");
-        // DataTypeError 是「配错了，不是设备坏了」：必须单独折成 address_error，
+        // 1c 收口后 DaqSession 不再折 9 态：Snet 的 6 态原样透传，否则 Parse* 会被
+        // 悄悄降级成 bad，历史里「解析失败」与「链路坏」就再也分不开。
+        t.Equal(QualityType.Normal, await QualityFor(t, SnetEnum.QualityType.Normal), "Normal→good");
+        t.Equal(QualityType.None, await QualityFor(t, SnetEnum.QualityType.None), "None→uncertain");
+        t.Equal(QualityType.Exception, await QualityFor(t, SnetEnum.QualityType.Exception), "Exception→bad");
+        t.Equal(QualityType.ParseUnknown, await QualityFor(t, SnetEnum.QualityType.ParseUnknown),
+            "ParseUnknown→parse_unknown（原样透传）");
+        t.Equal(QualityType.ParseError, await QualityFor(t, SnetEnum.QualityType.ParseError),
+            "ParseError→parse_error（原样透传）");
+        // DataTypeError 是「配错了，不是设备坏了」：必须单独保留成 address_error，
         // 否则一个地址错的点位会和链路故障一起把整台设备推进熔断。
-        t.Equal(Quality.AddressError, await QualityFor(t, SnetEnum.QualityType.DataTypeError),
-            "DataTypeError→AddressError（不参与熔断）");
+        t.Equal(QualityType.DataTypeError, await QualityFor(t, SnetEnum.QualityType.DataTypeError),
+            "DataTypeError→address_error（不参与熔断）");
     }
 
     private static async Task ReadFailureMarksAllBad(TestContext t)
@@ -145,7 +150,7 @@ internal static class DaqSessionTests
         var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
 
         t.Equal(1, samples.Count, "一个点一个结果");
-        t.Equal(Quality.Bad, samples[0].Quality, "整批失败 → 坏值");
+        t.Equal(QualityType.Exception, samples[0].Quality, "整批失败 → 坏值");
         t.Contains(samples[0].Error ?? "", "boom", "错误消息透传");
     }
 
@@ -160,7 +165,7 @@ internal static class DaqSessionTests
 
         var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
 
-        t.Equal(Quality.Bad, samples[0].Quality, "无数据成功 → 坏值");
+        t.Equal(QualityType.Exception, samples[0].Quality, "无数据成功 → 坏值");
         t.Contains(samples[0].Error ?? "", "read.no_value", "标明原因");
     }
 
@@ -175,7 +180,7 @@ internal static class DaqSessionTests
 
         var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
 
-        t.Equal(Quality.Bad, samples[0].Quality, "回包缺键 → 坏值");
+        t.Equal(QualityType.Exception, samples[0].Quality, "回包缺键 → 坏值");
     }
 
     private static async Task WriteSuccessWithoutDataMarksOk(TestContext t)
@@ -328,7 +333,7 @@ internal static class DaqSessionTests
 
         var sample = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), t.Ct);
         t.Equal("p1", sample.PointId, "推送样本带点位 Id");
-        t.Equal(Quality.Good, sample.Quality, "QualityType.Normal → Good");
+        t.Equal(QualityType.Normal, sample.Quality, "QualityType.Normal → Good");
         t.Equal(42.0, sample.Value!.AsNumber(), "推送值按点位声明类型归一");
 
         var cached = cache.Get("d1", "p1");
@@ -377,7 +382,7 @@ internal static class DaqSessionTests
         check(samples[0].Value!);
     }
 
-    private static async Task<Quality> QualityFor(TestContext t, SnetEnum.QualityType q)
+    private static async Task<QualityType> QualityFor(TestContext t, SnetEnum.QualityType q)
     {
         var daq = new FakeDaq
         {

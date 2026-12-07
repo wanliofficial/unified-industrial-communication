@@ -22,7 +22,7 @@ public sealed class SseHub
     private const int DefaultBufferPerConnection = 1000;
 
     /// <summary>
-    /// 契约里允许的质量码，与 <see cref="JsonEnum.ToWire(Quality)"/> 一一对应。
+    /// 契约里允许的质量码，与 <see cref="JsonEnum.ToWire(QualityType)"/> 一一对应。
     ///
     /// 未知值必须在建流之前拒绝：过滤器不匹配时流照样建立、`hello` 照样来、
     /// 心跳照样跳，只是永远没有样本——客户端没有任何线索，只能以为「设备没数据」。
@@ -30,8 +30,7 @@ public sealed class SseHub
     /// </summary>
     private static readonly string[] KnownQualities =
     {
-        "good", "uncertain", "stale", "bad", "timeout", "comm_error", "address_error",
-        "not_connected", "disabled",
+        "good", "uncertain", "bad", "address_error", "parse_unknown", "parse_error",
     };
 
     public static IReadOnlyList<string> Qualities => KnownQualities;
@@ -40,7 +39,7 @@ public sealed class SseHub
         => Array.Exists(KnownQualities, q => string.Equals(q, quality, StringComparison.OrdinalIgnoreCase));
 
     private readonly List<Subscriber> _subscribers = new();
-    private readonly ConcurrentDictionary<(string Device, string Point), Quality> _lastQuality = new();
+    private readonly ConcurrentDictionary<(string Device, string Point), QualityType> _lastQuality = new();
     private readonly object _lock = new();
 
     public int ConnectionCount

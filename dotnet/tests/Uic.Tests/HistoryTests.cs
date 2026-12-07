@@ -278,7 +278,7 @@ internal static class HistoryTests
             device,
             point,
             DataValue.Number(DataType.Float64, value),
-            Quality.Good,
+            QualityType.Normal,
             "°C",
             null,
             at,

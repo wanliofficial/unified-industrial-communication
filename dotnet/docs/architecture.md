@@ -97,7 +97,7 @@
 6. `PointCache.PublishConfigured` 按点位的死区模式（绝对值 / 量程百分比 / 变化率）判断是否越过阈值，只有「确实变化」才通知订阅者；
 7. `SampleFanout` 把变化序列化成一行 JSON，追加到每个 sink 的分区。
 
-失败路径同样是数据：驱动异常被折成质量码（`timeout` / `comm_error` / `address_error` …），
+失败路径同样是数据：驱动异常被折成质量码（`bad` / `address_error` …），
 整轮采集不中断；连续失败达到 `failureThreshold` 后设备转 `degraded`，再失败转 `faulted`
 并断开连接、停止采集，之后按退避重连继续探活（间隔「最快点位周期 × 2^n」，上限
 `recoverInterval`），恢复后自动回到 `collecting`。
@@ -146,12 +146,15 @@ OPC UA 不走队列：它是「读当前值 + 订阅变化」的拉模型，
 
 ### 3. 质量码贯穿全链路
 
-`Quality` 区分 `bad`（值不可信）、`timeout`、`comm_error`、`address_error`、`not_connected`、`disabled`。
-`timeout` 与 `comm_error` 都是**临时性**的（连不上、对端不回话：下一轮可能就好了），
+质量统一用 Snet 的 6 态 `QualityType`（线上名）：`good`（Normal）、`uncertain`（None）、
+`bad`（Exception）、`address_error`（DataTypeError）、`parse_unknown`、`parse_error`。
+`bad` 是**临时性**的（连不上、对端不回话、载荷解不出：下一轮可能就好了），
 `address_error` 是**永久**的（点表配错，再试一万次也一样）。区分它们不是分类癖：
 临时错误走重试，永久错误既不重试也不计入熔断——把「地址写错」当成「设备离线」，
 运维会去查一条根本没问题的链路，而真正要改的点表一直没人动。
-「配置了但从没采到」返回 `not_connected` 并附 0 占位值，而不是编一个看起来正常的 0。
+旧模型的 `stale` / `timeout` / `comm_error` / `not_connected` / `disabled` 在 9→6 收口时
+分别折到 `bad` 或 `uncertain`（原因由样本的 `message` / 写结果的 `error` 携带，不再占用质量码）。
+「配置了但从没采到」返回 `uncertain`（None=尚未处理）并附 0 占位值，而不是编一个看起来正常的 0。
 死区比较只在两侧都是 `good` 时按数值判断；质量跳变本身永远上报。
 阈值可以是绝对值、量程百分比或变化率（单位/秒），由点位配置决定，语义见
 [configuration.md](configuration.md#死区)。
@@ -161,7 +164,7 @@ OPC UA 不走队列：它是「读当前值 + 订阅变化」的拉模型，
 `Uic.Domain.JsonDefaults` 是唯一权威：
 
 - 时长写成 `"500ms"` / `"2m"` / `"1h30m"`，也接受纯数字（毫秒）与 `01:00:00`；
-- 枚举一律小写线上名（`uint16` / `comm_error`），数值枚举被明确拒绝；
+- 枚举一律小写线上名（`uint16` / `address_error`），数值枚举被明确拒绝；
 - 时间统一 UTC + 毫秒 + `Z`；
 - 未知字段忽略（前向兼容），未知数据类型名降级为 `uint16`（旧客户端不该被新类型炸掉）。
 

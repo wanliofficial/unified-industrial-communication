@@ -273,7 +273,7 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
                 var codes = S7Write.ParseResponse(S7Frame.Parse(response), 1);
 
                 var quality = S7Write.QualityFor(codes[0]);
-                var ok = quality == Quality.Good;
+                var ok = quality == QualityType.Normal;
 
                 result[name] = new SnetData.AddressValue(
                     ToSnetQuality(quality), write.Value, null,
@@ -362,7 +362,7 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
         {
             // 位读取的数据项固定 1 字节，bit0 有效；其余位是填充。
             var on = data.Length > 0 && (data[0] & 0x01) != 0;
-            return new RawSample(point.Id, DataValue.Boolean(on), Quality.Good, null);
+            return new RawSample(point.Id, DataValue.Boolean(on), QualityType.Normal, null);
         }
 
         var expected = Math.Max(1, point.ByteLength);
@@ -373,7 +373,7 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
         var value = ValueCodec.Decode(data.AsSpan(0, expected), point.DataType, point.ByteOrder,
             point.IsArray ? point.Elements : 1);
 
-        return new RawSample(point.Id, value, Quality.Good, null);
+        return new RawSample(point.Id, value, QualityType.Normal, null);
     }
 
     private static S7WriteItem ToWriteItem(WriteCommand cmd)
@@ -550,14 +550,14 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
         };
 
     /// <summary>
-    /// 9 态 <see cref="Quality"/> → Snet 的 <c>QualityType</c>。地址/协议级的坏值
-    /// 落到 <c>DataTypeError</c>，再经 <c>DaqSession.ToQuality</c> 折回 <c>AddressError</c>，
-    /// 这样「点表配错」不会和「设备离线」一起参与熔断。
+    /// 引擎侧 6 态 <c>QualityType</c> → Snet 的 <c>QualityType</c>。Normal / DataTypeError
+    /// 原样保留，其余一律收敛到 <c>Exception</c>：这样「点表配错」不会和「设备离线」
+    /// 一起参与熔断，而 None/Parse* 这些南向没有的档不会漏进采集结果。
     /// </summary>
-    private static SnetEnum.QualityType ToSnetQuality(Quality quality) => quality switch
+    private static SnetEnum.QualityType ToSnetQuality(QualityType quality) => quality switch
     {
-        Quality.Good => SnetEnum.QualityType.Normal,
-        Quality.AddressError => SnetEnum.QualityType.DataTypeError,
+        QualityType.Normal => SnetEnum.QualityType.Normal,
+        QualityType.DataTypeError => SnetEnum.QualityType.DataTypeError,
         _ => SnetEnum.QualityType.Exception,
     };
 

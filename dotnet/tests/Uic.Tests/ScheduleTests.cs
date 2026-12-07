@@ -302,7 +302,7 @@ internal static class ScheduleTests
                 IReadOnlyList<ReadSpan> spans, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<RawSample>>(
                     spans.SelectMany(s => s.Points)
-                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray());
 
             public Task<IReadOnlyList<WriteResult>> WriteAsync(

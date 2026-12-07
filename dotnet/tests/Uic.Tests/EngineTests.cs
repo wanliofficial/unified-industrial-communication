@@ -172,7 +172,7 @@ internal static class EngineTests
                 {
                     if (_owner.LieOnRead)
                     {
-                        return new RawSample(p.Id, DataValue.Number(p.DataType, 999), Quality.Good, null);
+                        return new RawSample(p.Id, DataValue.Number(p.DataType, 999), QualityType.Normal, null);
                     }
 
                     // 值保持正确，只把质量弄坏：验证「回读质量坏」这一裁决分支
@@ -182,14 +182,14 @@ internal static class EngineTests
                         var storedBadQ = _owner._stored.TryGetValue(p.Id, out var sBad)
                             ? sBad
                             : DataValue.Number(p.DataType, 1);
-                        return new RawSample(p.Id, storedBadQ, Quality.CommError, null, "readback reports link down");
+                        return new RawSample(p.Id, storedBadQ, QualityType.Exception, null, "readback reports link down");
                     }
 
                     var value = _owner._stored.TryGetValue(p.Id, out var stored)
                         ? stored
                         : DataValue.Number(p.DataType, 1);
 
-                    return new RawSample(p.Id, value, Quality.Good, null);
+                    return new RawSample(p.Id, value, QualityType.Normal, null);
                 }).ToArray();
 
                 return Task.FromResult<IReadOnlyList<RawSample>>(samples);
@@ -206,7 +206,7 @@ internal static class EngineTests
                 }
 
                 return Task.FromResult<IReadOnlyList<WriteResult>>(
-                    commands.Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    commands.Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                         .ToArray());
             }
 
@@ -262,7 +262,7 @@ internal static class EngineTests
             t.Equal(1, results.Count, "one result");
             t.Ok(!results[0].Ok, "a mismatch is not reported as success");
             t.Equal(false, results[0].Verified, "the mismatch is explicit");
-            t.Equal(Quality.Uncertain, results[0].Quality,
+            t.Equal(QualityType.None, results[0].Quality,
                 "the command was applied but could not be confirmed");
             t.Contains(results[0].Error ?? string.Empty, "verify.mismatch",
                 "the error says the readback did not match");
@@ -337,7 +337,7 @@ internal static class EngineTests
             t.Equal(false, results[0].Verified, "the write is not marked verified");
             // 质量是回读异常本身折出的 comm_error，而不是笼统的 Uncertain/Bad——
             // 现场据此判断「去查回读链路」，而不是「去查写命令」。
-            t.Equal(Quality.CommError, results[0].Quality,
+            t.Equal(QualityType.Exception, results[0].Quality,
                 "the readback link failure surfaces as comm_error, not a generic uncertain");
             // 错误消息必须明确是回读失败，而不是写成「写入失败」误导排查方向。
             t.Contains(results[0].Error ?? string.Empty, "verify.readback_failed",
@@ -378,7 +378,7 @@ internal static class EngineTests
             t.Ok(!results[0].Ok, "a bad-quality readback does not confirm the write");
             t.Equal(false, results[0].Verified, "the write is not marked verified");
             // 质量原样透出，而不是笼统的 Uncertain——现场据此判断是读侧链路问题。
-            t.Equal(Quality.CommError, results[0].Quality, "the readback quality is surfaced as-is");
+            t.Equal(QualityType.Exception, results[0].Quality, "the readback quality is surfaced as-is");
             t.Contains(results[0].Error ?? string.Empty, "verify.quality",
                 "the error is labeled as a readback-quality problem, not a mismatch");
             t.Ok(!(results[0].Error ?? string.Empty).Contains("mismatch", StringComparison.Ordinal),
@@ -419,7 +419,7 @@ internal static class EngineTests
             t.Ok(!results[0].Ok, "a missing readback value does not confirm the write");
             t.Equal(false, results[0].Verified, "the write is not marked verified");
             // 没有值可选：质量是 Uncertain（不确定设备侧当前值），不是 mismatch 的可比较结论。
-            t.Equal(Quality.Uncertain, results[0].Quality, "no readback value maps to uncertain");
+            t.Equal(QualityType.None, results[0].Quality, "no readback value maps to uncertain");
             t.Contains(results[0].Error ?? string.Empty, "verify.no_value",
                 "the error is labeled as a missing readback value");
 
@@ -587,7 +587,7 @@ internal static class EngineTests
                     await Task.Delay(8, ct).ConfigureAwait(false);
 
                     return spans.SelectMany(s => s.Points)
-                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
                 }
                 finally
@@ -606,7 +606,7 @@ internal static class EngineTests
                     await Task.Delay(8, ct).ConfigureAwait(false);
 
                     return commands
-                        .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                        .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                         .ToArray();
                 }
                 finally
@@ -734,7 +734,7 @@ internal static class EngineTests
                 IReadOnlyList<RawSample> samples = spans
                     .SelectMany(s => s.Points)
                     .Select(p => new RawSample(
-                        p.Id, DataValue.Number(p.DataType, value), Quality.Good, owner.DeviceStamp))
+                        p.Id, DataValue.Number(p.DataType, value), QualityType.Normal, owner.DeviceStamp))
                     .ToArray();
                 return Task.FromResult(samples);
             }
@@ -767,7 +767,7 @@ internal static class EngineTests
         }
 
         /// <summary>这一次读取「成功返回」但整批质量都是坏的。</summary>
-        public ScriptedDriver BadBatch(Quality quality)
+        public ScriptedDriver BadBatch(QualityType quality)
         {
             _steps.Add(spans => Samples(spans, quality, "injected failure"));
             return this;
@@ -783,7 +783,7 @@ internal static class EngineTests
         }
 
         /// <summary>每次「成功返回」但整批质量都是坏的（脚本之后也一直坏）。</summary>
-        public ScriptedDriver AlwaysBadBatch(Quality quality)
+        public ScriptedDriver AlwaysBadBatch(QualityType quality)
         {
             Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> always =
                 spans => Samples(spans, quality, "injected failure");
@@ -810,10 +810,10 @@ internal static class EngineTests
         public IConn Open(OpenContext context) => new Conn(this);
 
         private static IReadOnlyList<RawSample> Good(IReadOnlyList<ReadSpan> spans)
-            => Samples(spans, Quality.Good, null);
+            => Samples(spans, QualityType.Normal, null);
 
         private static IReadOnlyList<RawSample> Samples(
-            IReadOnlyList<ReadSpan> spans, Quality quality, string? error)
+            IReadOnlyList<ReadSpan> spans, QualityType quality, string? error)
             => spans.SelectMany(s => s.Points)
                 .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), quality, null, error))
                 .ToArray();
@@ -841,7 +841,7 @@ internal static class EngineTests
             public Task<IReadOnlyList<WriteResult>> WriteAsync(
                 IReadOnlyList<WriteCommand> commands, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<WriteResult>>(commands
-                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                     .ToArray());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -963,10 +963,10 @@ internal static class EngineTests
             await actor.StopAsync();
 
             t.Ok(driver.ReadsOf("fast") >= 2, "the fast bucket was attempted again after the failure");
-            t.Equal(Quality.CommError, cache.Get("dev-1", "fast")!.Quality,
+            t.Equal(QualityType.Exception, cache.Get("dev-1", "fast")!.Quality,
                 "the failing bucket reports the communication error");
 
-            t.Equal(Quality.Good, cache.Get("dev-1", "slow")!.Quality,
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "slow")!.Quality,
                 "the slow point keeps its last good value");
             t.Equal(1UL, cache.Get("dev-1", "slow")!.Seq,
                 "the slow point is not re-read by the fast bucket's schedule");
@@ -1109,7 +1109,7 @@ internal static class EngineTests
                     }
 
                     IReadOnlyList<RawSample> raw = spans.SelectMany(s => s.Points)
-                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                        .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
 
                     return Task.FromResult(raw);
@@ -1123,7 +1123,7 @@ internal static class EngineTests
             public Task<IReadOnlyList<WriteResult>> WriteAsync(
                 IReadOnlyList<WriteCommand> commands, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<WriteResult>>(commands
-                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                     .ToArray());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -1189,14 +1189,14 @@ internal static class EngineTests
                 }
 
                 return spans.SelectMany(s => s.Points)
-                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
 
             public Task<IReadOnlyList<WriteResult>> WriteAsync(
                 IReadOnlyList<WriteCommand> commands, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<WriteResult>>(commands
-                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                     .ToArray());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -1353,14 +1353,14 @@ internal static class EngineTests
 
                 return spans
                     .SelectMany(s => s.Points)
-                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), Quality.Good, null))
+                    .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
 
             public Task<IReadOnlyList<WriteResult>> WriteAsync(
                 IReadOnlyList<WriteCommand> commands, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<WriteResult>>(commands
-                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                     .ToArray());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -1430,7 +1430,7 @@ internal static class EngineTests
             t.Ok(results[0].Ok, "write succeeded");
 
             t.Ok(cache.Get("dev-1", "a") is not null, "collected values reached the cache");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "quality is good");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "quality is good");
         });
     }
 
@@ -1486,7 +1486,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(2, driver.Reads, "the timed-out read is retried exactly once");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the good value from the retry wins");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "the good value from the retry wins");
             t.Equal(RuntimeState.Collecting, actor.State, "a recovered retry does not leave the device degraded");
             t.Equal(0L, actor.Stats.ReadsFailed, "the failed attempt is not counted as a failed cycle");
             t.Ok(driver.Probes >= 2, $"the retry reconnects before reading again (probes={driver.Probes})");
@@ -1504,7 +1504,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ScriptedDriver()
-                .BadBatch(Quality.Timeout)
+                .BadBatch(QualityType.Exception)
                 .ThenSucceed();
 
             var cache = new PointCache();
@@ -1513,7 +1513,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(2, driver.Reads, "a bad-quality batch is retried");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the retry replaces the bad batch");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "the retry replaces the bad batch");
             t.Equal(1UL, cache.Get("dev-1", "a")!.Seq, "the discarded attempt never reached the cache");
 
             await actor.StopAsync();
@@ -1534,7 +1534,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ScriptedDriver()
-                .BadBatch(Quality.CommError)
+                .BadBatch(QualityType.Exception)
                 .ThenSucceed();
 
             var cache = new PointCache();
@@ -1543,7 +1543,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(2, driver.Reads, "a comm-error batch (returned, not thrown) is retried like a timeout batch");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the retry replaces the comm-error batch");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "the retry replaces the comm-error batch");
             t.Equal(1UL, cache.Get("dev-1", "a")!.Seq, "the discarded comm-error attempt never reached the cache");
 
             await actor.StopAsync();
@@ -1564,7 +1564,7 @@ internal static class EngineTests
     {
         return RunAsync(async () =>
         {
-            var driver = new ScriptedDriver().AlwaysBadBatch(Quality.AddressError);
+            var driver = new ScriptedDriver().AlwaysBadBatch(QualityType.DataTypeError);
 
             var device = new Device
             {
@@ -1592,7 +1592,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(1, driver.Reads, "retries=0 so the bad batch is not retried");
-            t.Equal(Quality.AddressError, cache.Get("dev-1", "a")!.Quality, "the point carries the address error");
+            t.Equal(QualityType.DataTypeError, cache.Get("dev-1", "a")!.Quality, "the point carries the address error");
             t.Equal(RuntimeState.Faulted, actor.State,
                 "an address-error batch counts toward the breaker; threshold=1 trips it");
             t.Equal(1L, actor.Stats.ReadsFailed, "the failed cycle is counted as a failed read");
@@ -1621,7 +1621,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(2, driver.Reads, "the deadline is retried like any other timeout");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the retry recovers the point");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "the retry recovers the point");
 
             await actor.StopAsync();
         });
@@ -1649,7 +1649,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(2, driver.Reads, "an address error is retried like any other failure (Retries decides, not the kind)");
-            t.Equal(Quality.Good, cache.Get("dev-1", "a")!.Quality, "the successful retry wins");
+            t.Equal(QualityType.Normal, cache.Get("dev-1", "a")!.Quality, "the successful retry wins");
             t.Equal(RuntimeState.Collecting, actor.State, "the recovered retry leaves the device collecting");
 
             await actor.StopAsync();
@@ -1673,7 +1673,7 @@ internal static class EngineTests
             await StartAndSettleAsync(actor, t);
 
             t.Equal(3, driver.Reads, "one attempt plus two retries, then stop");
-            t.Equal(Quality.CommError, cache.Get("dev-1", "a")!.Quality, "the point reports the comm error");
+            t.Equal(QualityType.Exception, cache.Get("dev-1", "a")!.Quality, "the point reports the comm error");
             t.Equal(RuntimeState.Degraded, actor.State, "the device is degraded after the attempts are used up");
             t.Equal(1L, actor.Stats.ReadsFailed, "the whole cycle counts as one failed read");
 
@@ -1869,7 +1869,7 @@ internal static class EngineTests
             public Task<IReadOnlyList<WriteResult>> WriteAsync(
                 IReadOnlyList<WriteCommand> commands, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<WriteResult>>(commands
-                    .Select(c => new WriteResult(c.Point.Id, true, Quality.Good, DateTimeOffset.UtcNow))
+                    .Select(c => new WriteResult(c.Point.Id, true, QualityType.Normal, DateTimeOffset.UtcNow))
                     .ToArray());
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;

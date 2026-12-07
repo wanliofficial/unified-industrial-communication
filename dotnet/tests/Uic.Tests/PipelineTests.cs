@@ -71,7 +71,7 @@ internal static class PipelineTests
     private static Task ScaleAndOffset(TestContext t)
     {
         var point = Point("temperature", DataType.Float64, scale: 0.1, offset: -5, unit: "°C");
-        var raw = new RawSample(point.Id, DataValue.Number(DataType.UInt16, 250), Quality.Good, null);
+        var raw = new RawSample(point.Id, DataValue.Number(DataType.UInt16, 250), QualityType.Normal, null);
 
         var sample = Pipeline.Process(Device(point), point, raw, 1, DateTimeOffset.UtcNow);
 
@@ -80,7 +80,7 @@ internal static class PipelineTests
         t.Equal(DataType.Float64, sample.Value.Type, "float point stays float after scaling");
         t.Equal("°C", sample.Unit, "unit is carried through");
         t.Equal(1UL, sample.Seq, "seq is carried through");
-        t.Equal(Quality.Good, sample.Quality, "quality");
+        t.Equal(QualityType.Normal, sample.Quality, "quality");
 
         return Task.CompletedTask;
     }
@@ -88,7 +88,7 @@ internal static class PipelineTests
     private static Task RoundingForIntegerTypes(TestContext t)
     {
         var point = Point("count", DataType.UInt16, scale: 0.5);
-        var raw = new RawSample(point.Id, DataValue.Number(DataType.UInt16, 7), Quality.Good, null);
+        var raw = new RawSample(point.Id, DataValue.Number(DataType.UInt16, 7), QualityType.Normal, null);
 
         var sample = Pipeline.Process(Device(point), point, raw, 1, DateTimeOffset.UtcNow);
 
@@ -102,13 +102,13 @@ internal static class PipelineTests
     private static Task BadQualitySkipsScaling(TestContext t)
     {
         var point = Point("flow", DataType.Float32, scale: 100);
-        var raw = new RawSample(point.Id, DataValue.Number(DataType.Float32, 1), Quality.Timeout, null, "read timed out");
+        var raw = new RawSample(point.Id, DataValue.Number(DataType.Float32, 1), QualityType.Exception, null, "read timed out");
 
         var sample = Pipeline.Process(Device(point), point, raw, 3, DateTimeOffset.UtcNow);
 
         // 坏值上的缩放没有意义，甚至会误导：把 1 变成 100 再报成坏值，现场只会更困惑。
         t.Close(1, sample.Value.AsNumber(), 1e-9, "value is passed through untouched");
-        t.Equal(Quality.Timeout, sample.Quality, "quality is preserved");
+        t.Equal(QualityType.Exception, sample.Quality, "quality is preserved");
         t.Equal("read timed out", sample.Error, "error text is preserved");
 
         return Task.CompletedTask;
@@ -117,13 +117,13 @@ internal static class PipelineTests
     private static Task BadQualityPreservesReason(TestContext t)
     {
         var point = Point("pressure", DataType.UInt16);
-        var raw = new RawSample(point.Id, null, Quality.AddressError, null, "illegal data address");
+        var raw = new RawSample(point.Id, null, QualityType.DataTypeError, null, "illegal data address");
 
         var sample = Pipeline.Process(Device(point), point, raw, 1, DateTimeOffset.UtcNow);
 
         // 没有值时也必须给一个占位值，否则 UI 与北向都要处理 null。
         t.Ok(sample.Value is not null, "a placeholder value is always present");
-        t.Equal(Quality.AddressError, sample.Quality, "quality");
+        t.Equal(QualityType.DataTypeError, sample.Quality, "quality");
         t.Equal("illegal data address", sample.Error, "error");
 
         return Task.CompletedTask;
@@ -140,28 +140,31 @@ internal static class PipelineTests
     private static Task ErrorKindMapsToQuality(TestContext t)
     {
         // 逐档点名，写清「为什么是这一档」，漂移时一眼看出改坏了哪条语义。
-        var expected = new (ErrorKind Kind, Quality Quality, string Why)[]
+        var expected = new (ErrorKind Kind, QualityType Quality, string Why)[]
         {
-            (ErrorKind.Timeout, Quality.Timeout, "超时可重试，质量单独成档"),
-            (ErrorKind.Connection, Quality.CommError, "连不上是通信错误，不冒充值坏"),
-            (ErrorKind.Address, Quality.AddressError, "点表/地址错是配置问题"),
-            (ErrorKind.Unsupported, Quality.Disabled, "本实现不做的能力是 disabled"),
-            (ErrorKind.Permission, Quality.Disabled, "权限不足与不支持同归 disabled（写不进去）"),
-            (ErrorKind.Canceled, Quality.NotConnected, "主动取消意味着会话已断"),
-            (ErrorKind.Protocol, Quality.Bad, "协议错是坏值，不归到可重试类"),
-            (ErrorKind.Internal, Quality.Bad, "网关内部错也是坏值"),
+            (ErrorKind.Timeout, QualityType.Exception, "超时可重试，质量单独成档"),
+            (ErrorKind.Connection, QualityType.Exception, "连不上是通信错误，不冒充值坏"),
+            (ErrorKind.Address, QualityType.DataTypeError, "点表/地址错是配置问题"),
+            (ErrorKind.Unsupported, QualityType.Exception, "本实现不做的能力是 disabled"),
+            (ErrorKind.Permission, QualityType.Exception, "权限不足与不支持同归 disabled（写不进去）"),
+            (ErrorKind.Canceled, QualityType.Exception, "主动取消意味着会话已断"),
+            (ErrorKind.Protocol, QualityType.Exception, "协议错是坏值，不归到可重试类"),
+            (ErrorKind.Internal, QualityType.Exception, "网关内部错也是坏值"),
         };
 
         foreach (var (kind, quality, why) in expected)
             t.Equal(quality, QualityMap.From(kind), $"{kind} → {quality}：{why}");
 
-        // 反向守卫：Good/Uncertain/Stale 不是由错误折出来的，任何 ErrorKind 都不该映射到它们，
-        // 否则「读成功但标记为 stale」这类合法质量会被错误路径污染。
+        // 反向守卫：错误路径只能落到 Exception（坏值）或 DataTypeError（配错的点）。
+        // Normal/None 是「采集成功 / 尚未处理」，绝不能被错误折出来，否则「读到了但标记坏」
+        // 会伪装成好点或没读。
         foreach (ErrorKind kind in Enum.GetValues<ErrorKind>())
         {
             var q = QualityMap.From(kind);
-            t.Ok(q is not (Quality.Good or Quality.Uncertain or Quality.Stale),
-                $"{kind} 不能折成成功类质量（{q}）");
+            t.Ok(q is QualityType.Exception or QualityType.DataTypeError,
+                $"{kind} 只能折成 Exception/DataTypeError，不能是 {q}");
+            t.Ok((q == QualityType.DataTypeError) == (kind == ErrorKind.Address),
+                $"{kind}：只有 Address 能成 DataTypeError，实际 {q}");
         }
 
         return Task.CompletedTask;
@@ -169,8 +172,8 @@ internal static class PipelineTests
 
     private static Task DeadbandReportsChange(TestContext t)
     {
-        var previous = SampleOf(10, Quality.Good);
-        var next = SampleOf(12, Quality.Good);
+        var previous = SampleOf(10, QualityType.Normal);
+        var next = SampleOf(12, QualityType.Normal);
 
         t.Ok(Pipeline.ExceedsDeadband(previous, next, deadband: 1), "a 2-unit move crosses a 1-unit deadband");
         t.Ok(Pipeline.ExceedsDeadband(null, next, deadband: 1), "the first sample always reports");
@@ -180,13 +183,13 @@ internal static class PipelineTests
 
     private static Task DeadbandIgnoresNoiseBelowThreshold(TestContext t)
     {
-        var previous = SampleOf(10, Quality.Good);
+        var previous = SampleOf(10, QualityType.Normal);
 
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(10.5, Quality.Good), deadband: 1),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(10.5, QualityType.Normal), deadband: 1),
             "0.5 of movement is inside a 1-unit deadband");
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(10, Quality.Good), deadband: 1),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(10, QualityType.Normal), deadband: 1),
             "an identical value does not report");
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(11.5, Quality.Good), deadband: 1),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(11.5, QualityType.Normal), deadband: 1),
             "1.5 of movement is outside a 1-unit deadband");
 
         return Task.CompletedTask;
@@ -196,11 +199,11 @@ internal static class PipelineTests
     {
         // good → timeout 必须上报：值可能没变，但「这个点失效了」本身是事件。
         // 反过来，坏值之间不应该反复上报——那不是新信息。
-        t.Ok(Pipeline.ExceedsDeadband(SampleOf(10, Quality.Good), SampleOf(10, Quality.Timeout), deadband: null),
+        t.Ok(Pipeline.ExceedsDeadband(SampleOf(10, QualityType.Normal), SampleOf(10, QualityType.Exception), deadband: null),
             "good -> timeout always reports");
-        t.Ok(Pipeline.ExceedsDeadband(SampleOf(10, Quality.Timeout), SampleOf(10, Quality.Good), deadband: null),
+        t.Ok(Pipeline.ExceedsDeadband(SampleOf(10, QualityType.Exception), SampleOf(10, QualityType.Normal), deadband: null),
             "timeout -> good always reports");
-        t.Ok(!Pipeline.ExceedsDeadband(SampleOf(10, Quality.Timeout), SampleOf(99, Quality.Timeout), deadband: 1),
+        t.Ok(!Pipeline.ExceedsDeadband(SampleOf(10, QualityType.Exception), SampleOf(99, QualityType.Exception), deadband: 1),
             "a different value under the same bad quality does not report");
 
         return Task.CompletedTask;
@@ -208,16 +211,16 @@ internal static class PipelineTests
 
     private static Task DeadbandComparesNonNumeric(TestContext t)
     {
-        var a = new Sample("d", "p", DataValue.String("run"), Quality.Good, null, null, DateTimeOffset.UtcNow, 1);
-        var b = new Sample("d", "p", DataValue.String("stop"), Quality.Good, null, null, DateTimeOffset.UtcNow, 2);
-        var c = new Sample("d", "p", DataValue.String("run"), Quality.Good, null, null, DateTimeOffset.UtcNow, 3);
+        var a = new Sample("d", "p", DataValue.String("run"), QualityType.Normal, null, null, DateTimeOffset.UtcNow, 1);
+        var b = new Sample("d", "p", DataValue.String("stop"), QualityType.Normal, null, null, DateTimeOffset.UtcNow, 2);
+        var c = new Sample("d", "p", DataValue.String("run"), QualityType.Normal, null, null, DateTimeOffset.UtcNow, 3);
 
         // 字符串点位没有「死区」的概念，只能整体比较。
         t.Ok(Pipeline.ExceedsDeadband(a, b, deadband: 5), "different text reports");
         t.Ok(!Pipeline.ExceedsDeadband(a, c, deadband: 5), "identical text does not report");
 
-        var latch = new Sample("d", "p", DataValue.Boolean(true), Quality.Good, null, null, DateTimeOffset.UtcNow, 1);
-        var latchOff = new Sample("d", "p", DataValue.Boolean(false), Quality.Good, null, null, DateTimeOffset.UtcNow, 2);
+        var latch = new Sample("d", "p", DataValue.Boolean(true), QualityType.Normal, null, null, DateTimeOffset.UtcNow, 1);
+        var latchOff = new Sample("d", "p", DataValue.Boolean(false), QualityType.Normal, null, null, DateTimeOffset.UtcNow, 2);
 
         t.Ok(Pipeline.ExceedsDeadband(latch, latchOff, deadband: 100), "bool changes always report");
 
@@ -232,18 +235,18 @@ internal static class PipelineTests
     {
         var point = Point("pct", DataType.Float64, deadband: 5,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 100);
-        var previous = SampleOf(10, Quality.Good);
+        var previous = SampleOf(10, QualityType.Normal);
 
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(14.9, Quality.Good), point),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(14.9, QualityType.Normal), point),
             "4.9 of a 100-unit span is inside 5%");
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(15, Quality.Good), point),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleOf(15, QualityType.Normal), point),
             "the threshold itself does not report (strict comparison)");
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(15.1, Quality.Good), point),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(15.1, QualityType.Normal), point),
             "5.1 of a 100-unit span crosses 5%");
 
         var narrow = Point("pct", DataType.Float64, deadband: 5,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 10);
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(10.6, Quality.Good), narrow),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(10.6, QualityType.Normal), narrow),
             "the same 5% on a 0-10 span is only 0.5 units");
 
         return Task.CompletedTask;
@@ -257,15 +260,15 @@ internal static class PipelineTests
     {
         var point = Point("rate", DataType.Float64, deadband: 2, deadbandMode: DeadbandMode.Rate);
         var t0 = new DateTimeOffset(2026, 11, 6, 8, 0, 0, TimeSpan.Zero);
-        var previous = SampleAt(10, Quality.Good, t0);
+        var previous = SampleAt(10, QualityType.Normal, t0);
 
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleAt(11.9, Quality.Good, t0.AddSeconds(1)), point),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleAt(11.9, QualityType.Normal, t0.AddSeconds(1)), point),
             "1.9/s is inside a 2/s threshold");
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleAt(12.1, Quality.Good, t0.AddSeconds(1)), point),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleAt(12.1, QualityType.Normal, t0.AddSeconds(1)), point),
             "2.1/s crosses a 2/s threshold");
-        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleAt(13.9, Quality.Good, t0.AddSeconds(2)), point),
+        t.Ok(!Pipeline.ExceedsDeadband(previous, SampleAt(13.9, QualityType.Normal, t0.AddSeconds(2)), point),
             "the same 3.9 units over 2s is only 1.95/s");
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleAt(10.5, Quality.Good, t0), point),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleAt(10.5, QualityType.Normal, t0), point),
             "zero elapsed time reports instead of hiding a change");
 
         return Task.CompletedTask;
@@ -308,7 +311,7 @@ internal static class PipelineTests
     {
         var integer = Point("batch", DataType.UInt16, scale: 0.5, count: 3);
         var raw = new RawSample(integer.Id,
-            DataValue.Numbers(DataType.UInt16, new double[] { 7, 9, 11 }), Quality.Good, null);
+            DataValue.Numbers(DataType.UInt16, new double[] { 7, 9, 11 }), QualityType.Normal, null);
 
         var sample = Pipeline.Process(Device(integer), integer, raw, 1, DateTimeOffset.UtcNow);
 
@@ -321,7 +324,7 @@ internal static class PipelineTests
 
         var floating = Point("profile", DataType.Float64, scale: 2, offset: -1, count: 2);
         var floatRaw = new RawSample(floating.Id,
-            DataValue.Numbers(DataType.Float64, new double[] { 1.5, -0.25 }), Quality.Good, null);
+            DataValue.Numbers(DataType.Float64, new double[] { 1.5, -0.25 }), QualityType.Normal, null);
 
         var floats = Pipeline.Process(Device(floating), floating, floatRaw, 2, DateTimeOffset.UtcNow);
 
@@ -333,7 +336,7 @@ internal static class PipelineTests
         var plain = Point("plain", DataType.UInt16, count: 2);
         var untouched = Pipeline.Process(Device(plain), plain,
             new RawSample(plain.Id, DataValue.Numbers(DataType.UInt16, new double[] { 3, 4 }),
-                Quality.Good, null), 3, DateTimeOffset.UtcNow);
+                QualityType.Normal, null), 3, DateTimeOffset.UtcNow);
 
         t.Close(3, untouched.Value.NumberAt(0), 1e-9, "unscaled element 0");
         t.Close(4, untouched.Value.NumberAt(1), 1e-9, "unscaled element 1");
@@ -368,7 +371,7 @@ internal static class PipelineTests
             "a changed element count always reports");
 
         // 标量与数组互相比同样视为变化：类型/维度变化本身就是事件。
-        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(10, Quality.Good), point),
+        t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(10, QualityType.Normal), point),
             "scalar vs array always reports");
 
         // 关闭死区（null）时数组按内容比较，相同内容不上报。
@@ -381,7 +384,7 @@ internal static class PipelineTests
     }
 
     private static Sample SampleArray(double[] values, ulong seq) => new(
-        "d", "p", DataValue.Numbers(DataType.UInt16, values), Quality.Good, null, null,
+        "d", "p", DataValue.Numbers(DataType.UInt16, values), QualityType.Normal, null, null,
         DateTimeOffset.UtcNow, seq);
 
     private static Task CachePublishConfiguredAppliesRule(TestContext t)
@@ -390,12 +393,12 @@ internal static class PipelineTests
         var point = Point("pct", DataType.Float64, deadband: 10,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 100);
 
-        t.Ok(cache.PublishConfigured(SampleOf(10, Quality.Good), point), "the first sample reports");
+        t.Ok(cache.PublishConfigured(SampleOf(10, QualityType.Normal), point), "the first sample reports");
         // 死区比较的是「相邻两次采集」，不是「上次上报」：15 距 10 只有 5，被吞掉；
         // 26 距 15 是 11，越过 10% 的阈值。
-        t.Ok(!cache.PublishConfigured(SampleOf(15, Quality.Good), point),
+        t.Ok(!cache.PublishConfigured(SampleOf(15, QualityType.Normal), point),
             "5 of a 100-unit span stays inside 10%");
-        t.Ok(cache.PublishConfigured(SampleOf(26, Quality.Good), point),
+        t.Ok(cache.PublishConfigured(SampleOf(26, QualityType.Normal), point),
             "11 of a 100-unit span crosses 10%");
 
         return Task.CompletedTask;
@@ -420,9 +423,9 @@ internal static class PipelineTests
 
         using var subscription = cache.Subscribe(s => seen.Add(s.Value.AsNumber()));
 
-        t.Ok(cache.Publish(SampleOf(10, Quality.Good), deadband: null), "first publish reports");
-        t.Ok(!cache.Publish(SampleOf(10, Quality.Good), deadband: null), "same value does not report");
-        t.Ok(cache.Publish(SampleOf(11, Quality.Good), deadband: null), "changed value reports");
+        t.Ok(cache.Publish(SampleOf(10, QualityType.Normal), deadband: null), "first publish reports");
+        t.Ok(!cache.Publish(SampleOf(10, QualityType.Normal), deadband: null), "same value does not report");
+        t.Ok(cache.Publish(SampleOf(11, QualityType.Normal), deadband: null), "changed value reports");
 
         // 不通知不代表不缓存：最后一个值仍必须是可读的。
         t.Equal(11d, cache.Get("d", "p")!.Value.AsNumber(), "cache always holds the latest value");
@@ -435,9 +438,9 @@ internal static class PipelineTests
     {
         var cache = new PointCache();
 
-        cache.Publish(new Sample("dev-a", "p", DataValue.Number(DataType.UInt16, 1), Quality.Good,
+        cache.Publish(new Sample("dev-a", "p", DataValue.Number(DataType.UInt16, 1), QualityType.Normal,
             null, null, DateTimeOffset.UtcNow, 1), null);
-        cache.Publish(new Sample("dev-b", "p", DataValue.Number(DataType.UInt16, 2), Quality.Good,
+        cache.Publish(new Sample("dev-b", "p", DataValue.Number(DataType.UInt16, 2), QualityType.Normal,
             null, null, DateTimeOffset.UtcNow, 1), null);
 
         cache.RemoveDevice("dev-a");
@@ -458,16 +461,16 @@ internal static class PipelineTests
         using var good = cache.Subscribe(_ => reached++);
 
         // 订阅者故障（北向推送挂了）绝不能影响采集主链路。
-        t.Ok(cache.Publish(SampleOf(1, Quality.Good), null), "publish still reports");
+        t.Ok(cache.Publish(SampleOf(1, QualityType.Normal), null), "publish still reports");
         t.Equal(1, reached, "the healthy subscriber still received the sample");
 
         return Task.CompletedTask;
     }
 
-    private static Sample SampleOf(double value, Quality quality)
+    private static Sample SampleOf(double value, QualityType quality)
         => SampleAt(value, quality, DateTimeOffset.UtcNow);
 
-    private static Sample SampleAt(double value, Quality quality, DateTimeOffset at) => new(
+    private static Sample SampleAt(double value, QualityType quality, DateTimeOffset at) => new(
         "d", "p", DataValue.Number(DataType.Float64, value), quality, null, null, at, 1);
 
     /// <summary>
@@ -476,6 +479,6 @@ internal static class PipelineTests
     /// 归一化到 ticks——与生产侧 <c>Sample.MonoAt</c> 的单位一致。
     /// </summary>
     private static Sample SampleAtMono(double value, DateTimeOffset wall, double monoSeconds) => new(
-        "d", "p", DataValue.Number(DataType.Float64, value), Quality.Good, null, null, wall, 1,
+        "d", "p", DataValue.Number(DataType.Float64, value), QualityType.Normal, null, null, wall, 1,
         null, (long)(monoSeconds * TimeSpan.TicksPerSecond));
 }

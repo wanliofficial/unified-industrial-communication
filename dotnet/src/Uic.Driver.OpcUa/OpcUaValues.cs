@@ -22,15 +22,15 @@ public static class OpcUaValues
     /// <summary>
     /// StatusCode → 平台质量码。
     ///
-    /// 分类的口径是「运维看到这个质量码该做什么」：<see cref="Quality.AddressError"/>
-    /// 表示点表写错了（改配置），<see cref="Quality.Disabled"/> 表示权限不够（要授权），
-    /// <see cref="Quality.Timeout"/> / <see cref="Quality.CommError"/> 表示链路问题
+    /// 分类的口径是「运维看到这个质量码该做什么」：<see cref="QualityType.DataTypeError"/>
+    /// 表示点表写错了（改配置），<see cref="QualityType.Exception"/> 表示权限不够（要授权），
+    /// <see cref="QualityType.Exception"/> / <see cref="QualityType.Exception"/> 表示链路问题
     /// （会重试、会熔断）。
     /// </summary>
-    public static Quality FromStatus(uint code)
+    public static QualityType FromStatus(uint code)
     {
-        if (StatusCode.IsGood(code)) return Quality.Good;
-        if (StatusCode.IsUncertain(code)) return Quality.Uncertain;
+        if (StatusCode.IsGood(code)) return QualityType.Normal;
+        if (StatusCode.IsUncertain(code)) return QualityType.None;
 
         return code switch
         {
@@ -44,7 +44,7 @@ public static class OpcUaValues
             StatusCodes.BadDataEncodingInvalid or
             StatusCodes.BadDataEncodingUnsupported or
             StatusCodes.BadNoMatch or
-            StatusCodes.BadNothingToDo => Quality.AddressError,
+            StatusCodes.BadNothingToDo => QualityType.DataTypeError,
 
             StatusCodes.BadUserAccessDenied or
             StatusCodes.BadSecurityChecksFailed or
@@ -58,10 +58,10 @@ public static class OpcUaValues
             StatusCodes.BadCertificateRevoked or
             StatusCodes.BadCertificateUseNotAllowed or
             StatusCodes.BadNotWritable or
-            StatusCodes.BadWriteNotSupported => Quality.Disabled,
+            StatusCodes.BadWriteNotSupported => QualityType.Exception,
 
             StatusCodes.BadTimeout or
-            StatusCodes.BadRequestTimeout => Quality.Timeout,
+            StatusCodes.BadRequestTimeout => QualityType.Exception,
 
             StatusCodes.BadNotConnected or
             StatusCodes.BadConnectionClosed or
@@ -73,27 +73,28 @@ public static class OpcUaValues
             StatusCodes.BadShutdown or
             StatusCodes.BadServerHalted or
             StatusCodes.BadCommunicationError or
-            StatusCodes.BadNoCommunication => Quality.CommError,
+            StatusCodes.BadNoCommunication => QualityType.Exception,
 
-            // "还没有数据"不等于"读失败"：订阅刚建立、服务端还没采样时就是它。
+            // "还没有数据"在旧 9 态里是 Stale；6 态没有独立「未就绪」档，行为上仍需
+            // 让引擎重试，因此归 Exception。None 保留给「从未进入处理」的点，不在此处。
             StatusCodes.BadWaitingForInitialData or
             StatusCodes.BadDataUnavailable or
-            StatusCodes.BadNoData => Quality.Stale,
+            StatusCodes.BadNoData => QualityType.Exception,
 
-            _ => Quality.Bad,
+            _ => QualityType.Exception,
         };
     }
 
     /// <summary>StatusCode → 错误分类。写结果与整段失败的上报都用它。</summary>
     public static ErrorKind KindFromStatus(uint code) => FromStatus(code) switch
     {
-        Quality.AddressError => ErrorKind.Address,
-        Quality.Disabled => ErrorKind.Permission,
-        Quality.Timeout => ErrorKind.Timeout,
-        Quality.CommError => ErrorKind.Connection,
-        Quality.Uncertain or Quality.Stale => ErrorKind.Protocol,
-        Quality.Good => ErrorKind.Internal,
-        _ => ErrorKind.Protocol,
+        // 6 态里 Exception 吞掉了旧的 Timeout/CommError/Permission/Disabled 之分，
+        // 反向只能给一个「临时性、可重试」的分类——用 Connection 最贴近「链路/读失败」。
+        QualityType.DataTypeError => ErrorKind.Address,
+        QualityType.None => ErrorKind.Protocol,
+        QualityType.Normal => ErrorKind.Internal,
+        QualityType.ParseUnknown or QualityType.ParseError => ErrorKind.Protocol,
+        _ => ErrorKind.Connection,
     };
 
     /// <summary>StatusCodes 的可读名字，写进样本的错误说明。</summary>
@@ -418,7 +419,7 @@ public static class OpcUaValues
         catch (FormatException ex)
         {
             // 类型对不上是点表问题：报 address_error，别让它算进熔断。
-            return new RawSample(pointId, null, Quality.AddressError, stamp, ex.Message);
+            return new RawSample(pointId, null, QualityType.DataTypeError, stamp, ex.Message);
         }
     }
 

@@ -416,7 +416,7 @@ public class DeviceActor : IAsyncDisposable
 
                 // 全部点位都坏 = 这一轮失败；只按「请求是否成功」统计会掩盖协议层问题。
                 // 先判断再发布：需要重试时就把这批坏值丢掉，否则界面会闪一下 Bad 再变回 Good。
-                var allBad = raw.Count > 0 && raw.All(r => r.Quality != Quality.Good);
+                var allBad = raw.Count > 0 && raw.All(r => r.Quality != QualityType.Normal);
 
                 if (allBad && attempt < attempts)
                 {
@@ -483,13 +483,13 @@ public class DeviceActor : IAsyncDisposable
                 Interlocked.Increment(ref _readsFailed);
                 RecordDuration(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
-                Fail(message, Quality.Timeout, spans);
+                Fail(message, QualityType.Exception, spans);
                 return;
             }
             catch (Exception ex)
             {
                 var driverError = ex as DriverException;
-                var quality = driverError is null ? Quality.Bad : QualityMap.From(driverError.Kind);
+                var quality = driverError is null ? QualityType.Exception : QualityMap.From(driverError.Kind);
 
                 if (attempt < attempts)
                 {
@@ -538,7 +538,7 @@ public class DeviceActor : IAsyncDisposable
     /// 只标本轮真正读过的点位：周期覆盖之后，一次失败可能只影响快变量的那个桶，
     /// 把慢变量也一起打成坏值会凭空制造一片「设备故障」。
     /// </summary>
-    private void Fail(string message, Quality quality, IReadOnlyList<ReadSpan> spans)
+    private void Fail(string message, QualityType quality, IReadOnlyList<ReadSpan> spans)
     {
         // 所有失败一律计入熔断：不再区分地址错/协议错。判据只有「这一轮是否全坏」——
         // 再按质量码豁免某一类，就等于在网关层二次猜测驱动语义，而 Snet 的 OperateResult
@@ -746,7 +746,7 @@ public class DeviceActor : IAsyncDisposable
             var id = accepted[cursor++].Point.Id;
             merged.Add(pending.TryGetValue(id, out var queue) && queue.Count > 0
                 ? queue.Dequeue()
-                : new WriteResult(id, false, Quality.Bad, DateTimeOffset.UtcNow,
+                : new WriteResult(id, false, QualityType.Exception, DateTimeOffset.UtcNow,
                     "write.driver_returned_nothing"));
         }
 
@@ -754,7 +754,7 @@ public class DeviceActor : IAsyncDisposable
     }
 
     private static WriteResult Rejected(string pointId, string error)
-        => new(pointId, false, Quality.Bad, DateTimeOffset.UtcNow, error);
+        => new(pointId, false, QualityType.Exception, DateTimeOffset.UtcNow, error);
 
     /// <summary>
     /// 写后回读。放在同一个通道租约里完成，回读与写入之间不会插进一轮采集，
@@ -777,7 +777,7 @@ public class DeviceActor : IAsyncDisposable
                 refs.Add(command.Point);
         }
 
-        var verdicts = new Dictionary<string, (bool Ok, Quality Quality, string? Error)>(StringComparer.Ordinal);
+        var verdicts = new Dictionary<string, (bool Ok, QualityType Quality, string? Error)>(StringComparer.Ordinal);
 
         try
         {
@@ -793,12 +793,12 @@ public class DeviceActor : IAsyncDisposable
 
                 if (!byId.TryGetValue(point.Id, out var sample))
                 {
-                    verdicts[point.Id] = (false, Quality.Uncertain,
+                    verdicts[point.Id] = (false, QualityType.None,
                         "verify.no_value: device returned no value");
                     continue;
                 }
 
-                if (sample.Quality != Quality.Good)
+                if (sample.Quality != QualityType.Normal)
                 {
                     verdicts[point.Id] = (false, sample.Quality,
                         $"verify.quality: readback quality is {sample.Quality.ToString().ToLowerInvariant()}");
@@ -807,12 +807,12 @@ public class DeviceActor : IAsyncDisposable
 
                 if (!sample.Value!.Matches(wanted))
                 {
-                    verdicts[point.Id] = (false, Quality.Uncertain,
+                    verdicts[point.Id] = (false, QualityType.None,
                         $"verify.mismatch: wrote {wanted}, read {sample.Value}");
                     continue;
                 }
 
-                verdicts[point.Id] = (true, Quality.Good, null);
+                verdicts[point.Id] = (true, QualityType.Normal, null);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -823,7 +823,7 @@ public class DeviceActor : IAsyncDisposable
         {
             // 写入已经下发，回读失败只能说明「不确定」，不能谎报成写入失败：
             // 现场处置完全不同——前者查回读链路，后者查写命令。
-            var quality = ex is DriverException driver ? QualityMap.From(driver.Kind) : Quality.Uncertain;
+            var quality = ex is DriverException driver ? QualityMap.From(driver.Kind) : QualityType.None;
             foreach (var point in refs)
             {
                 verdicts[point.Id] = (false, quality, $"verify.readback_failed: {ex.Message}");
@@ -843,7 +843,7 @@ public class DeviceActor : IAsyncDisposable
             output.Add(result with
             {
                 Ok = verdict.Ok,
-                Quality = verdict.Ok ? Quality.Good : verdict.Quality,
+                Quality = verdict.Ok ? QualityType.Normal : verdict.Quality,
                 Error = verdict.Error,
                 Verified = verdict.Ok,
             });

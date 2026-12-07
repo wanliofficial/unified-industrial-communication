@@ -59,13 +59,13 @@ internal static class OpcUaClientLoopbackTests
         var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
 
         t.Equal(4, samples.Count, "every point is reported back");
-        t.Equal(Quality.Good, byId["temp"].Quality, "temp reads good");
+        t.Equal(QualityType.Normal, byId["temp"].Quality, "temp reads good");
         t.Close(55, byId["temp"].Value!.AsNumber(), 1e-6, "temp comes from the const waveform");
-        t.Equal(Quality.Good, byId["flag"].Quality, "flag reads good");
-        t.Equal(Quality.Good, byId["count"].Quality, "count reads good");
+        t.Equal(QualityType.Normal, byId["flag"].Quality, "flag reads good");
+        t.Equal(QualityType.Normal, byId["count"].Quality, "count reads good");
         t.Ok(byId["temp"].DeviceTime is not null, "the server timestamp is carried into the sample");
 
-        t.Equal(Quality.AddressError, byId["missing"].Quality,
+        t.Equal(QualityType.DataTypeError, byId["missing"].Quality,
             "an unknown node is an address error, not a link failure");
         t.Ok(byId["missing"].Value is null, "an unknown node has no value");
         t.Contains(byId["missing"].Error ?? string.Empty, "BadNodeIdUnknown",
@@ -76,7 +76,7 @@ internal static class OpcUaClientLoopbackTests
         var written = await conn.WriteAsync(new[] { write }, t.Ct).ConfigureAwait(false);
 
         t.Ok(written[0].Ok, $"write temp = 77.5 ({written[0].Error})");
-        t.Equal(Quality.Good, written[0].Quality, "a successful write reports good quality");
+        t.Equal(QualityType.Normal, written[0].Quality, "a successful write reports good quality");
 
         // 服务端的点位缓存按设备周期刷新，写完立刻读到的可能还是上一轮的值；
         // 给一两轮采集的时间，而不是把「缓存还没刷新」当成写失败。
@@ -90,7 +90,7 @@ internal static class OpcUaClientLoopbackTests
             t.Ct).ConfigureAwait(false);
 
         t.Ok(!overflow[0].Ok, "an out-of-range write is refused");
-        t.Equal(Quality.AddressError, overflow[0].Quality, "an out-of-range write is a point-table problem");
+        t.Equal(QualityType.DataTypeError, overflow[0].Quality, "an out-of-range write is a point-table problem");
 
         // 写一个不存在的节点：失败要落在那个点位上，其余点位不受影响。
         var results = await conn.WriteAsync(new[]
@@ -112,7 +112,7 @@ internal static class OpcUaClientLoopbackTests
             sample =>
             {
                 // 回调在协议栈的发布线程上：这里只投递，不做任何阻塞。
-                if (sample.Quality == Quality.Good) received.TrySetResult(sample);
+                if (sample.Quality == QualityType.Normal) received.TrySetResult(sample);
                 return ValueTask.CompletedTask;
             },
             t.Ct).ConfigureAwait(false);
@@ -123,7 +123,7 @@ internal static class OpcUaClientLoopbackTests
             .ConfigureAwait(false);
 
         t.Ok(notified == received.Task, "a subscription notification arrives");
-        t.Equal(Quality.Good, received.Task.Result.Quality, "the pushed sample is good");
+        t.Equal(QualityType.Normal, received.Task.Result.Quality, "the pushed sample is good");
         t.Ok(received.Task.Result.Value is not null, "the pushed sample carries a value");
     }
 
@@ -214,7 +214,7 @@ internal static class OpcUaClientLoopbackTests
         for (var i = 0; i < 5; i++)
         {
             cache.Set(new Sample("d1", $"p{i}", DataValue.Number(DataType.UInt16, i + 10),
-                Quality.Good, null, null, DateTimeOffset.UtcNow, (ulong)(i + 1)));
+                QualityType.Normal, null, null, DateTimeOffset.UtcNow, (ulong)(i + 1)));
         }
 
         var options = OpcUaServerOptions.FromConfig(config.Northbound.OpcUa, t.TempDir, site);
@@ -244,7 +244,7 @@ internal static class OpcUaClientLoopbackTests
             string.Join(",", samples.Select(s => s.Value!.AsNumber().ToString("0"))),
             "each slice reads the node it was asked for");
         for (var i = 0; i < samples.Count; i++)
-            t.Equal(Quality.Good, samples[i].Quality, $"point p{i} keeps its quality across slices");
+            t.Equal(QualityType.Normal, samples[i].Quality, $"point p{i} keeps its quality across slices");
 
         var batches = daq.ReadBatchSizes;
         t.Equal("2,2,1", string.Join(",", batches),
@@ -281,7 +281,7 @@ internal static class OpcUaClientLoopbackTests
         var samples = await conn.ReadAsync(
             new[] { new ReadSpan("auth", new[] { temp }) }, t.Ct).ConfigureAwait(false);
 
-        t.Equal(Quality.Good, samples[0].Quality,
+        t.Equal(QualityType.Normal, samples[0].Quality,
             "configured credentials did not trigger a login attempt; the session stayed anonymous");
     }
 

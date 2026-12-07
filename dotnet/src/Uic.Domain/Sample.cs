@@ -5,7 +5,7 @@ public sealed record Sample(
     string DeviceId,
     string PointId,
     DataValue Value,
-    Quality Quality,
+    QualityType Quality,
     string? Unit,
     DateTimeOffset? DeviceTime,
     DateTimeOffset CollectedAt,
@@ -28,7 +28,7 @@ public sealed record WriteRequest(string PointId, DataValue Value, bool Confirm 
 public sealed record WriteResult(
     string PointId,
     bool Ok,
-    Quality Quality,
+    QualityType Quality,
     DateTimeOffset AppliedAt,
     string? Error = null,
     bool? Verified = null);
@@ -65,7 +65,7 @@ public sealed record PointView(
     string PointId,
     string? Name,
     DataValue Value,
-    Quality Quality,
+    QualityType Quality,
     string? Unit,
     DateTimeOffset? DeviceTime,
     DateTimeOffset CollectedAt,
@@ -82,7 +82,6 @@ public sealed record HealthView(
     int DevicesFaulted,
     int PointsTotal,
     int PointsGood,
-    int PointsStale,
     int PointsBad,
     long OutboxPending,
     long OutboxDroppedLastHour);
