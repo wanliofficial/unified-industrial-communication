@@ -84,13 +84,11 @@ internal static class LifecycleTests
     /// </summary>
     private static async Task RemovedDeviceIsForgotten(TestContext t)
     {
-        var registry = new DriverRegistry();
         var driver = new WedgeAfterFirstReadDriver();
-        registry.Register(driver);
+        var registry = WedgeRegistry(driver);
 
         var clock = new FakeClock();
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(ConfigWith("d1", "d2"));
@@ -143,12 +141,10 @@ internal static class LifecycleTests
     /// </summary>
     private static async Task HungReadDoesNotBlockShutdown(TestContext t)
     {
-        var registry = new DriverRegistry();
         var driver = new WedgeAfterFirstReadDriver();
-        registry.Register(driver);
+        var registry = WedgeRegistry(driver);
 
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(ConfigWith("d1"));
@@ -180,13 +176,11 @@ internal static class LifecycleTests
     /// </summary>
     private static async Task ReaddedDeviceRepublishesItsState(TestContext t)
     {
-        var registry = new DriverRegistry();
         var driver = new WedgeAfterFirstReadDriver();
-        registry.Register(driver);
+        var registry = WedgeRegistry(driver);
 
         var clock = new FakeClock();
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(ConfigWith("d1"));
@@ -225,11 +219,9 @@ internal static class LifecycleTests
     /// </summary>
     private static async Task FailedApplyLeavesRunningDevicesAlone(TestContext t)
     {
-        var registry = new DriverRegistry();
-        registry.Register(new VirtualDriver());
+        var registry = RuntimeDrivers();
 
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(ConfigOn("virtual", "d1", "d2"));
@@ -306,8 +298,8 @@ internal static class LifecycleTests
                 DataDir = t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = () => RuntimeConfig(baseline: "42"),
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            RuntimeDrivers(),
             logs,
             ring,
             t.Ct);
@@ -413,7 +405,21 @@ internal static class LifecycleTests
     private static DriverRegistry RuntimeDrivers()
     {
         var registry = new DriverRegistry();
-        registry.Register(new VirtualDriver());
+        registry.Register(new VirtualFactory());
+        return registry;
+    }
+
+    private static DriverRegistry WedgeRegistry(WedgeAfterFirstReadDriver driver)
+    {
+        var registry = new DriverRegistry();
+        registry.Register(driver);
+        return registry;
+    }
+
+    private static DriverRegistry OverlapRegistry(OverlapDriver driver)
+    {
+        var registry = new DriverRegistry();
+        registry.Register(driver);
         return registry;
     }
 
@@ -435,8 +441,8 @@ internal static class LifecycleTests
                 DataDir = t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = () => RuntimeConfig(baseline: "42"),
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            RuntimeDrivers(),
             logs,
             ring,
             t.Ct);
@@ -517,8 +523,8 @@ internal static class LifecycleTests
                 DataDir = t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = () => RuntimeConfig(baseline: "42"),
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            RuntimeDrivers(),
             logs,
             ring,
             t.Ct);
@@ -596,12 +602,9 @@ internal static class LifecycleTests
     private static async Task ChannelConcurrencyFollowsHotUpdate(TestContext t)
     {
         var driver = new OverlapDriver();
+        var registry = OverlapRegistry(driver);
 
-        var registry = new DriverRegistry();
-        registry.Register(driver);
-
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(TwoDeviceConfig(concurrency: 2));
@@ -633,12 +636,9 @@ internal static class LifecycleTests
     private static async Task HotUpdateOnlyRestartsAffectedDevices(TestContext t)
     {
         var driver = new OverlapDriver();
+        var registry = OverlapRegistry(driver);
 
-        var registry = new DriverRegistry();
-        registry.Register(driver);
-
-        await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
+        await using var engine = new Scheduler(registry, new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
         engine.Start(TwoDeviceConfig(concurrency: 1));

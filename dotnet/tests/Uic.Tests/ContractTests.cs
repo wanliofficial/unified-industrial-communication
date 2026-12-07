@@ -71,7 +71,7 @@ internal static class ContractTests
         tests.Add(new TestCase("contract/list_filters_narrow_by_q_and_device", ListFiltersNarrowByQAndDevice));
         tests.Add(new TestCase("contract/history_rejects_invalid_interval", HistoryRejectsInvalidInterval));
         tests.Add(new TestCase("contract/disabled_device_shows_both_states", DisabledDeviceShowsBothStates));
-        tests.Add(new TestCase("contract/drivers_expose_capability_states", DriversExposeCapabilityStates));
+        tests.Add(new TestCase("contract/drivers_expose_registered_protocols", DriversExposeRegisteredProtocols));
         tests.Add(new TestCase("contract/unknown_device_returns_error_envelope", UnknownDeviceReturnsEnvelope));
         tests.Add(new TestCase("contract/unknown_point_returns_error_envelope", UnknownPointReturnsErrorEnvelope));
         tests.Add(new TestCase("contract/unknown_user_returns_error_envelope", UnknownUserReturnsErrorEnvelope));
@@ -276,11 +276,12 @@ internal static class ContractTests
                 DataDir = dataDir ?? t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = config ?? BuildConfig,
+                Daqs = Daqs(),
                 SchedulerOptions = clock is null ? null : new SchedulerOptions { Time = clock },
                 Clock = clock,
             };
 
-            var runtime = await GatewayRuntime.CreateAsync(options, Drivers(), logs, ring, t.Ct);
+            var runtime = await GatewayRuntime.CreateAsync(options, logs, ring, t.Ct);
 
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -336,14 +337,7 @@ internal static class ContractTests
         }
     }
 
-    internal static DriverRegistry Drivers()
-    {
-        var registry = new DriverRegistry();
-        registry.Register(ModbusMasterDriver.Tcp(), ModbusMasterDriver.Rtu(), ModbusMasterDriver.Ascii());
-        registry.Register(new VirtualDriver());
-        registry.Register(new MqttClientDriver());
-        return registry;
-    }
+    internal static DaqRegistry Daqs() => Uic.Host.Program.CreateDaqs();
 
     /// <summary>最小配置：一台虚拟设备 + 一条启用了令牌的 REST 通道。</summary>
     private static ConfigDocument BuildConfig() => WithMode("const");
@@ -1340,7 +1334,10 @@ internal static class ContractTests
     {
         return RunAsync(async () =>
         {
-            // Stale 的真实来源：订阅成功但一条报文都没有的 MQTT 南向设备。
+            // 该用例原以「订阅成功但一条报文都没有的 MQTT 南向设备」制造 Stale。
+            // 1c 起南向统一走 Snet 的 6 态质量，其中没有 Stale：MQTT 未收到报文收敛到
+            // Exception → 网关侧 Bad（见 MqttDaq 质量语义，1b 已定稿）。所以这台设备现在
+            // 计入 bad 桶而非 stale 桶；stale 桶在 9 态收口成 6 态（后续任务）前恒为 0。
             await using var broker = new FakeMqttBroker();
 
             var config = new ConfigDocument
@@ -1353,7 +1350,7 @@ internal static class ContractTests
                     new() { Id = "virt-bus", Name = "虚拟总线", Protocol = "virtual", Transport = "none" },
                     new()
                     {
-                        Id = "broker", Name = "MQTT 订阅", Protocol = MqttClientDriver.Protocol,
+                        Id = "broker", Name = "MQTT 订阅", Protocol = MqttConnOptions.Protocol,
                         Transport = "tcp", Host = "127.0.0.1", Port = broker.Port,
                     },
                 },
@@ -1413,17 +1410,16 @@ internal static class ContractTests
 
             await using var host = await Host.StartAsync(t, () => config);
 
-            // 等三种质量都真实出现过（按缓存判据轮询，而不是固定 sleep）。
-            static bool HasAll(IReadOnlyList<Sample> all)
+            // 等三台设备都产出样本（按缓存判据轮询，而不是固定 sleep）。
+            static bool AllCollected(IReadOnlyList<Sample> all)
                 => all.Any(s => s.Quality == Quality.Good)
-                   && all.Any(s => s.Quality == Quality.Stale)
-                   && all.Any(s => s.Quality == Quality.Bad);
+                   && all.Count(s => s.Quality != Quality.Good) >= 2;
 
             var deadline = Stopwatch.StartNew();
-            while (!HasAll(host.Runtime.Engine.Cache.All()))
+            while (!AllCollected(host.Runtime.Engine.Cache.All()))
             {
                 if (deadline.Elapsed > TimeSpan.FromSeconds(15))
-                    t.Fail("the three devices never produced good/stale/bad samples");
+                    t.Fail("the three devices never produced samples");
                 await Task.Delay(50, t.Ct);
             }
 
@@ -1431,13 +1427,13 @@ internal static class ContractTests
                 Get("/api/v1/health"), t.Ct));
             var points = health.RootElement.GetProperty("points");
 
-            // 每台设备恰好一个点位，因此每个桶应恰好是 1。
+            // 每台设备恰好一个点位；健康虚拟点归 good，坏值虚拟点与沉默 MQTT 点都归 bad。
             t.Equal(1, points.GetProperty("good").GetInt32(),
                 "the healthy virtual point is counted as good");
-            t.Equal(1, points.GetProperty("stale").GetInt32(),
-                "the subscribed-but-silent MQTT point is counted as stale");
-            t.Equal(1, points.GetProperty("bad").GetInt32(),
-                "the fault=bad virtual point is counted as bad, not folded into stale");
+            t.Equal(2, points.GetProperty("bad").GetInt32(),
+                "the fault=bad virtual point and the silent MQTT point both count as bad");
+            t.Equal(0, points.GetProperty("stale").GetInt32(),
+                "stale is unreachable through the Snet 6-state path until the 9-state维度收口");
         });
     }
 
@@ -2088,10 +2084,11 @@ internal static class ContractTests
     }
 
     /// <summary>
-    /// 驱动能力是四态而不是布尔：把 unsupported 写成 false、把 runtimeDependent 写成 true
-    /// 都会让控制台给出错误结论。这条用例锁住线上名字，防止序列化悄悄变回数字。
+    /// /api/v1/drivers 现在只列网关实际注册的协议（Snet 的 IDaq 工厂表）——1c 删除了旧的
+    /// 能力四态/配置字段/SDK 版本自述元数据，端点相应收敛为「网关能连哪些协议」。
+    /// 数量与名字必须与实际工厂表一致，防止注册/取消注册悄悄漂移而不被察觉。
     /// </summary>
-    private static Task DriversExposeCapabilityStates(TestContext t)
+    private static Task DriversExposeRegisteredProtocols(TestContext t)
     {
         return RunAsync(async () =>
         {
@@ -2101,137 +2098,23 @@ internal static class ContractTests
                 t, await host.Client.SendAsync(Get("/api/v1/drivers"), t.Ct));
 
             var items = document.RootElement.GetProperty("items");
-            t.Equal(5, items.GetArrayLength(), "all registered drivers are listed");
+            var ids = items.EnumerateArray().Select(d => d.GetProperty("id").GetString()).ToArray();
 
-            var byId = items.EnumerateArray().ToDictionary(
-                d => d.GetProperty("id").GetString()!,
-                d => d.Clone(),
-                StringComparer.Ordinal);
+            t.Equal(8, ids.Length, "all registered protocols are listed");
+            t.Ok(ids.Contains("virtual") && ids.Contains("modbus-tcp") && ids.Contains("modbus-rtu") &&
+                 ids.Contains("modbus-ascii") && ids.Contains("s7") && ids.Contains("bacnet") &&
+                 ids.Contains("mqtt") && ids.Contains("opcua"),
+                "the built-in protocols are present");
 
-            t.Ok(byId.ContainsKey("modbus-tcp") && byId.ContainsKey("modbus-rtu") &&
-                 byId.ContainsKey("modbus-ascii") && byId.ContainsKey("virtual") &&
-                 byId.ContainsKey("mqtt"),
-                "the built-in drivers are present");
-
-            // modbus-rtu / modbus-ascii 与 modbus-tcp 同源（能力/寻址一致），但走串口：传输是 serial、
-            // 名字各异、配置字段是「串口 + 波特率」而非「主机 + 端口」。这三点此前只断言了「在场」，
-            // 可控制台「驱动」页正是按它们生成表单——传输或字段名漏一项，用户就填不对、点表里选了
-            // modbus-rtu 却拿到 TCP 的 host/port 表单。这里把差异点钉住。
-            foreach (var (id, name) in new[] { ("modbus-rtu", "Modbus RTU"), ("modbus-ascii", "Modbus ASCII") })
+            // 每条只有 id/name 两个字段，且 name 非空：这是端点收敛后的全部契约。
+            foreach (var item in items.EnumerateArray())
             {
-                var variant = byId[id];
-                t.Equal(name, variant.GetProperty("name").GetString(), $"{id} name is exposed");
-                t.Equal("serial", variant.GetProperty("transports")[0].GetString(),
-                    $"{id} runs over a serial line, not tcp");
-                t.Equal("master", variant.GetProperty("roles")[0].GetString(), $"{id} is a master");
-                t.Equal("register", variant.GetProperty("addressKinds")[0].GetString(),
-                    $"{id} uses register addressing");
-
-                // 串口变体与 tcp 同源，能力声明也必须逐项一致——上面那段注释声称的「能力/寻址一致」，
-                // 此前只验证了寻址与配置字段，能力四态没有。控制台「驱动」页照这份声明渲染能力，
-                // 若 rtu/ascii 的位访问或写能力悄悄漂移（误标成 Unsupported），没有用例会发现。
-                t.Equal("supported", Cap(variant, "read"), $"{id} can read");
-                t.Equal("supported", Cap(variant, "write"), $"{id} can write");
-                t.Equal("supported", Cap(variant, "multiRead"), $"{id} batches reads");
-                t.Equal("supported", Cap(variant, "bitAccess"), $"{id} supports bit access");
-                t.Equal("unsupported", Cap(variant, "subscribe"), $"{id} master has no subscriptions");
-                t.Equal("unsupported", Cap(variant, "browse"), $"{id} has no address space to browse");
-                t.Equal("unsupported", Cap(variant, "discovery"), $"{id} has no discovery");
-                t.Equal("unsupported", Cap(variant, "structTypes"), $"{id} has no structured types");
-
-                var fields = variant.GetProperty("configFields").EnumerateArray()
-                    .ToDictionary(f => f.GetProperty("key").GetString()!, f => f.Clone(), StringComparer.Ordinal);
-                t.Equal(2, fields.Count, $"{id} declares a serial port and a baud rate");
-                t.Equal("串口", fields["transport.port"].GetProperty("label").GetString(),
-                    $"{id} names the port field after a serial port");
-                t.Equal("string", fields["transport.port"].GetProperty("type").GetString(),
-                    $"{id} serial port is a device path, not a number");
-                t.Equal("int", fields["transport.baud"].GetProperty("type").GetString(),
-                    $"{id} declares the baud rate");
-                t.Ok(fields.ContainsKey("transport.host") is false,
-                    $"{id} has no tcp host field");
+                t.Ok(item.TryGetProperty("id", out _), "id is exposed");
+                t.Ok(item.TryGetProperty("name", out _), "name is exposed");
+                t.Ok(!item.TryGetProperty("capabilities", out _), "capabilities are no longer self-described");
+                t.Ok(!item.TryGetProperty("configFields", out _), "config fields are no longer self-described");
+                t.Ok(!item.TryGetProperty("sdkVersion", out _), "sdk version is no longer self-described");
             }
-
-            var modbus = byId["modbus-tcp"];
-            t.Equal("1.0", modbus.GetProperty("sdkVersion").GetString(), "sdk version is exposed");
-            t.Equal("supported", Cap(modbus, "read"), "modbus can read");
-            t.Equal("supported", Cap(modbus, "write"), "modbus can write");
-            t.Equal("supported", Cap(modbus, "multiRead"), "modbus batches reads");
-            t.Equal("supported", Cap(modbus, "bitAccess"), "modbus supports bit access");
-            t.Equal("unsupported", Cap(modbus, "subscribe"), "modbus master has no subscriptions");
-            t.Equal("unsupported", Cap(modbus, "browse"), "modbus has no address space to browse");
-            // FR-COL-08 要求 API 投影逐项断言全部能力四态；modbus-tcp 此前缺这两项。
-            t.Equal("unsupported", Cap(modbus, "discovery"), "modbus has no discovery");
-            t.Equal("unsupported", Cap(modbus, "structTypes"), "modbus has no structured types");
-
-            t.Equal("master", modbus.GetProperty("roles")[0].GetString(), "modbus is a master");
-            t.Equal("register", modbus.GetProperty("addressKinds")[0].GetString(), "modbus uses register addressing");
-
-            var virtualDriver = byId["virtual"];
-            t.Equal("supported", Cap(virtualDriver, "subscribe"), "the virtual device can push changes");
-            t.Equal("supported", Cap(virtualDriver, "browse"), "the virtual device exposes symbols");
-            t.Equal("unsupported", Cap(virtualDriver, "discovery"), "discovery stays unsupported");
-            // virtual 声明的读/写/批量/位访问此前也没有任何用例钉住——它和 tcp 一样是 Supported，
-            // 但 behavioral 用例（写后回读等）不读这份声明，所以声明若漂移到 Unsupported 无人发现。
-            t.Equal("supported", Cap(virtualDriver, "read"), "the virtual device can read");
-            t.Equal("supported", Cap(virtualDriver, "write"), "the virtual device accepts writes");
-            t.Equal("supported", Cap(virtualDriver, "multiRead"), "the virtual device batches reads");
-            t.Equal("supported", Cap(virtualDriver, "bitAccess"), "the virtual device supports bit access");
-            t.Equal("unsupported", Cap(virtualDriver, "structTypes"), "the virtual device has no structured types");
-
-            var mqtt = byId["mqtt"];
-            t.Equal("supported", Cap(mqtt, "read"), "mqtt can read from its subscription cache");
-            t.Equal("unsupported", Cap(mqtt, "write"), "the mqtt southbound driver is read-only");
-            t.Equal("supported", Cap(mqtt, "subscribe"), "mqtt is subscription based");
-            // 此前 mqtt 只断言了 read/write/subscribe 三项，而 FR-COL-08 声称 API 投影逐项断言
-            // 「读写/批量/位访问/订阅/浏览/发现」——剩下五项（尤其 multiRead 是 true）没有断言。
-            t.Equal("supported", Cap(mqtt, "multiRead"), "the mqtt driver batches reads from its cache");
-            t.Equal("unsupported", Cap(mqtt, "bitAccess"), "the mqtt southbound driver has no bit access");
-            t.Equal("unsupported", Cap(mqtt, "browse"), "the mqtt southbound driver has no address space to browse");
-            t.Equal("unsupported", Cap(mqtt, "discovery"), "the mqtt southbound driver has no discovery");
-            t.Equal("unsupported", Cap(mqtt, "structTypes"), "the mqtt southbound driver has no structured types");
-            t.Equal("symbol", mqtt.GetProperty("addressKinds")[0].GetString(),
-                "mqtt addresses points by topic (symbol addressing)");
-
-            // 表单元数据必须原样透出：控制台与接入方都靠它知道某个协议要填什么，
-            // 各自再抄一份协议手册迟早与驱动实现分叉。
-            var tcpFields = modbus.GetProperty("configFields").EnumerateArray()
-                .ToDictionary(f => f.GetProperty("key").GetString()!, f => f.Clone(), StringComparer.Ordinal);
-
-            t.Equal(2, tcpFields.Count, "modbus-tcp declares host and port");
-            t.Equal("主机", tcpFields["transport.host"].GetProperty("label").GetString(), "label is exposed");
-            t.Equal("string", tcpFields["transport.host"].GetProperty("type").GetString(), "type is exposed");
-            t.Ok(tcpFields["transport.host"].GetProperty("required").GetBoolean(), "host is required");
-            t.Equal("channel", tcpFields["transport.host"].GetProperty("scope").GetString(), "scope is exposed");
-            t.Equal(502, tcpFields["transport.port"].GetProperty("default").GetInt32(), "default is exposed");
-            t.Ok(!modbus.TryGetProperty("pointFields", out _),
-                "a driver that declares no point fields omits the list instead of sending an empty one");
-
-            var virtualFields = virtualDriver.GetProperty("configFields").EnumerateArray()
-                .ToDictionary(f => f.GetProperty("key").GetString()!, f => f.Clone(), StringComparer.Ordinal);
-            var fault = virtualFields["labels.fault"];
-            t.Equal("none", fault.GetProperty("default").GetString(), "virtual defaults to no fault");
-            t.Ok(fault.GetProperty("enum").EnumerateArray().Select(e => e.GetString()).Contains("timeout"),
-                "enum values are exposed, not flattened into help text");
-
-            var mqttPointFields = mqtt.GetProperty("pointFields").EnumerateArray()
-                .ToDictionary(f => f.GetProperty("key").GetString()!, f => f.Clone(), StringComparer.Ordinal);
-            t.Ok(mqttPointFields["address.path"].GetProperty("required").GetBoolean(),
-                "the topic filter is a required point field");
-            // address.property（取值字段）此前只有行为用例证明它生效（DriverUsesPointFieldOverride），
-            // 但「声明本身存在且标成可选」从未被钉住——它和 address.path 一样由前端按这份元数据生成输入项，
-            // 一旦这条声明被删或误标成 required，控制台表单就少填/多填一个框，没有用例会发现。
-            // 它必须保持 optional：留空时回退到设备级 payloadField，强制必填会把合法的「用默认字段」写法挡掉。
-            t.Ok(mqttPointFields.ContainsKey("address.property"),
-                "the value-field point is declared so the form renders an input for it");
-            t.Ok(!mqttPointFields["address.property"].TryGetProperty("required", out var propRequired)
-                     || !propRequired.GetBoolean(),
-                "the value field stays optional: blank falls back to the device payloadField");
-            t.Equal("point", mqttPointFields["address.property"].GetProperty("scope").GetString(),
-                "the value field is scoped to the point, not the device");
-
-            static string? Cap(JsonElement driver, string name)
-                => driver.GetProperty("capabilities").GetProperty(name).GetString();
         });
     }
 

@@ -221,7 +221,7 @@ internal static class OpcUaClientLoopbackTests
         // 一次最多 2 个节点；5 个点位 → 2/2/1。
         options.MaxNodesPerReadForTests = 2;
 
-        var scheduler = new Scheduler(new DriverRegistry(), cache, NullLoggerFactory.Instance);
+        var scheduler = new Scheduler(new DaqRegistry(), cache, NullLoggerFactory.Instance);
         await using var server = await UicOpcUaServer.StartAsync(
             options, cache, scheduler, config, NullLoggerFactory.Instance, t.Ct).ConfigureAwait(false);
 

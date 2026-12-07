@@ -5,6 +5,7 @@ using Opc.Ua.Client;
 using Opc.Ua.Configuration;
 using Uic.Domain;
 using Uic.Driver;
+using Uic.Host;
 using Uic.Driver.Modbus;
 using Uic.Driver.Virtual;
 using Uic.Obs;
@@ -52,8 +53,8 @@ internal static class OpcUaTests
                 DataDir = t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = () => BuildConfig(endpoint, site),
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            Drivers(),
             logs,
             ring,
             t.Ct);
@@ -388,13 +389,7 @@ internal static class OpcUaTests
         return all;
     }
 
-    private static DriverRegistry Drivers()
-    {
-        var registry = new DriverRegistry();
-        registry.Register(ModbusMasterDriver.Tcp(), ModbusMasterDriver.Rtu(), ModbusMasterDriver.Ascii());
-        registry.Register(new VirtualDriver());
-        return registry;
-    }
+    private static DaqRegistry Drivers() => Uic.Host.Program.CreateDaqs();
 
     private static ConfigDocument BuildConfig(string endpoint, string site) => new()
     {

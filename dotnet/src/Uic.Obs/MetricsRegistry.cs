@@ -11,7 +11,7 @@ namespace Uic.Obs;
 /// 只做三件事：计数器、分布（固定桶直方图）、可回调的瞬时值。
 /// 刻意不引入第三方指标库——边缘设备上，少一个依赖就少一类启动失败。
 /// </summary>
-public sealed class MetricsRegistry : IMetrics
+public sealed class MetricsRegistry
 {
     private static readonly double[] DefaultBuckets =
     {

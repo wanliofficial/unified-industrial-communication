@@ -258,6 +258,13 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 T1–T18 只约束驱动本身。重试次数、重试只针对临时性失败、重试耗尽后的降级
 这些属于调度层的决定，由 `DeviceActor` 的用例覆盖（见上表 `engine/*`）。
 
+> **探活错误的归一（1c）**：`loopback/probe_times_out` 仍断言链路层的 `ErrorKind.Timeout`，
+> 因为它直接驱动传输层。但南向统一走 `DaqSession` 后，`DaqSession.ProbeAsync` 对「沉默从站」
+> 的底层超时会折成 `ErrorKind.Connection`——探活在语义上回答的是「连不连得上」，不是
+> 「这一次读有没有超时」。`serial/silent_slave_times_out` 因此断言 `Connection` 而非 `Timeout`；
+> `serial/rtu_golden_frame_over_pty`、`serial/read_returns_near_deadline`、`serial/close_interrupts_blocked_read`
+> 也都**不先 probe**（旧 `IConn` 同样不发帧），避免探活的空读污染总线上的金报文。
+
 ### 串口用例怎么跑
 
 T15–T18 是串口链路专属：termios、内核 tty 的 deadline、半双工总线上的响应交错。
@@ -376,6 +383,24 @@ WebApplication.CreateBuilder → UseUrls("http://127.0.0.1:0")
 
 配置里的 `northbound.rest.listen` 填一个合法假值（`127.0.0.1:18080`），
 因为校验器不接受 0 号端口，而真实绑定地址由 `UseUrls` 决定。
+
+### 单例池与用例隔离
+
+协议驱动的实例由 `CoreUnify<O,D>.objList` 这个**进程级单例池**按配置值（深比较）复用——
+运行时这是正确的（一份配置一条会话、实例常驻）。但测试进程里会起多个 `Host`，
+而池键 `VirtualBasics` 只含设备标识、模式、故障、波形参数，**不含点位布局与写入态**：
+一个 Host 对 `const` 模式虚拟点写入的值（例如 `temp` = 77.5）会留在池里的实例上，
+漏进下一个读同一 `DeviceId` 的 Host，表现为「单独跑通过、全量跑得到 7.75」这类串味。
+
+因此测试运行器在**每条用例开始前**调用 `Snet.Core.extend.DaqPool.ResetAll()`，
+清空本进程里所有已登记封闭泛型的实例池，让每条用例拿到全新实例。挂在运行器上而不是某个
+`Host` 上，是因为有的用例自建 `GatewayRuntime`（例如 `--opcua` 的会话用例）根本不经 `Host`。
+`ResetAll` 是 `internal`，经 `Uic.Snet.Core` 的 `InternalsVisibleTo("Uic.Tests")` 暴露；
+生产路径**从不**清池。
+这条由扰动验证钉住：把 `ResetAll()` 注释掉、`--filter write_` 按注册顺序跑，
+`contract/write_values_are_engineering_units` 立即复现 `expected 4.2, got 7.75`；
+`--opcua` 全量跑时 `opcua/anonymous_session_read_write_subscribe` 复现
+`expected 55, got 66`（前一条用例写进同一虚拟点的值）。
 
 ## MQTT 用例怎么跑
 

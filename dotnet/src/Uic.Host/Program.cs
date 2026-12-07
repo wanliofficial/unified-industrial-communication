@@ -18,7 +18,7 @@ using Uic.Runtime;
 
 namespace Uic.Host;
 
-internal static class Program
+internal static partial class Program
 {
     private const string GatewayVersion = "0.1.0";
 
@@ -322,7 +322,7 @@ internal static class Program
 
             // 驱动引用同样要查：check 放过、启动却以「配置非法」退出，是最难查的一种不一致。
             // 用与调度器同一份判定（不含任何副作用），注册表则与真实启动同一组驱动。
-            var referenceProblems = Scheduler.CheckReferences(doc, CreateDrivers(), CreateDaqs());
+            var referenceProblems = Scheduler.CheckReferences(doc, CreateDaqs());
             if (referenceProblems.Count > 0)
             {
                 Console.Error.WriteLine($"invalid: {path}");
@@ -376,30 +376,15 @@ internal static class Program
     }
 
     /// <summary>
-    /// 真实启动注册的那一组驱动。<c>uic check</c> 也用它——静态检查与启动必须看到
-    /// 同一份注册表，否则「check 通过、启动失败」会变成一条永远查不出的沟。
-    /// </summary>
-    private static DriverRegistry CreateDrivers()
-    {
-        var drivers = new DriverRegistry();
-        drivers.Register(ModbusMasterDriver.Tcp(), ModbusMasterDriver.Rtu(), ModbusMasterDriver.Ascii());
-        drivers.Register(new S7MasterDriver());
-        drivers.Register(new BacnetMasterDriver());
-        drivers.Register(new OpcUaClientDriver());
-        drivers.Register(new MqttClientDriver());
-        drivers.Register(new VirtualDriver());
-        return drivers;
-    }
-
-    /// <summary>
-    /// 新形态协议工厂表（Snet <c>IDaq</c>）。1a 注册 virtual，1b 起逐协议搬入；
-    /// 其余协议仍在 <see cref="CreateDrivers"/> 的旧表里，1c 旧表删空。
+    /// 协议工厂表（Snet <c>IDaq</c>）。启动与 <c>uic check</c> 用同一份——
+    /// 静态检查与真实启动必须看到同一组协议，否则「check 通过、启动失败」
+    /// 会变成一条永远查不出的沟。
     ///
     /// <paramref name="dataDir"/> 只给 OPC UA 用：客户端证书默认放在数据目录下。
     /// <paramref name="logs"/> 给各协议注入 <c>uic.device.&lt;id&gt;</c> 分类日志；未注入时驱动
     /// 退回空实现。MQTT 的过期判定时钟由驱动自己用系统时钟，不依赖这里。
     /// </summary>
-    private static DaqRegistry CreateDaqs(string? dataDir = null, ILoggerFactory? logs = null)
+    internal static DaqRegistry CreateDaqs(string? dataDir = null, ILoggerFactory? logs = null)
     {
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
@@ -505,8 +490,6 @@ internal static class Program
         // 监听地址要等运行时读出配置（并应用 --listen 覆盖）后才定，
         // 因此 UseUrls 与证书都放到后面，这里只做准备。
 
-        var drivers = CreateDrivers();
-
         Simulator? simulator = null;
         if (simulate)
         {
@@ -529,7 +512,6 @@ internal static class Program
                     FileLog = fileLog,
                     Daqs = CreateDaqs(dataDir, loggerFactory),
                 },
-                drivers,
                 loggerFactory,
                 ring).ConfigureAwait(false);
         }

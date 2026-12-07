@@ -2,6 +2,13 @@ using Uic.Domain;
 
 namespace Uic.Driver.Modbus;
 
+public enum ModbusLink
+{
+    Tcp,
+    Rtu,
+    Ascii,
+}
+
 /// <summary>
 /// Modbus 运行时配置：从 <see cref="Device"/>/<see cref="Channel"/> 解析出来，
 /// 交给 <c>CoreUnify.InstanceAsync</c> 作单例键。

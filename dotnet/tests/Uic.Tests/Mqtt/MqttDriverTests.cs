@@ -272,7 +272,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             var sample = await ReadOneAsync(session, device, point);
@@ -290,7 +290,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":21.5}""", qos: 1);
@@ -309,7 +309,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":8}""", qos: 0);
@@ -329,7 +329,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1,"data":{"temp":9}}""", qos: 1);
@@ -346,7 +346,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", "not json", qos: 1);
@@ -375,7 +375,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":1}""", qos: 1);
@@ -402,7 +402,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
@@ -434,7 +434,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             await session.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/line1/temp", """{"value":3}""", qos: 1);
@@ -470,7 +470,7 @@ internal static class MqttDriverTests
         var daqA = (MqttDaq)factory.Create(deviceA, channelA);
         try
         {
-            var sessionA = new DaqSession(daqA, MqttClientDriver.Protocol);
+            var sessionA = new DaqSession(daqA, MqttConnOptions.Protocol);
             await sessionA.ProbeAsync(t.Ct);
 
             await broker.PublishToClientAsync("plant/a", """{"value":1}""", qos: 1);
@@ -483,7 +483,7 @@ internal static class MqttDriverTests
             var (channelB, deviceB) = Model("127.0.0.1", broker.Port, pointId: "tempB", topic: "plant/b");
             await using (var daqB = (MqttDaq)factory.Create(deviceB, channelB))
             {
-                var sessionB = new DaqSession(daqB, MqttClientDriver.Protocol);
+                var sessionB = new DaqSession(daqB, MqttConnOptions.Protocol);
                 await sessionB.ProbeAsync(t.Ct);
 
                 await broker.PublishToClientAsync("plant/a", """{"value":9}""", qos: 1);
@@ -508,7 +508,7 @@ internal static class MqttDriverTests
 
         await using (daq)
         {
-            var session = new DaqSession(daq, MqttClientDriver.Protocol);
+            var session = new DaqSession(daq, MqttConnOptions.Protocol);
             var ex = await t.ThrowsAsync<DriverException>(() => session.ProbeAsync(t.Ct),
                 "a rejected subscription fails the probe");
 
@@ -536,7 +536,7 @@ internal static class MqttDriverTests
         var channel = new Channel
         {
             Id = "broker",
-            Protocol = MqttClientDriver.Protocol,
+            Protocol = MqttConnOptions.Protocol,
             Transport = "tcp",
             Host = host,
             Port = port,

@@ -9,6 +9,8 @@ using Uic.Outbox;
 
 namespace Uic.Tests;
 
+using static Uic.Driver.Legacy;
+
 /// <summary>
 /// 环境级故障注入：磁盘满 / 时钟跳变 / 进程假死。
 ///
@@ -98,8 +100,8 @@ internal static class FaultTests
     private static async Task<(Scheduler Engine, DeviceActor Actor, WedgeDriver Driver, FakeClock Clock)> StartWedgeAsync(
         TestContext t, TimeSpan pointInterval)
     {
-        var registry = new DriverRegistry();
         var driver = new WedgeDriver();
+        var registry = new DriverRegistry();
         registry.Register(driver);
 
         var config = new ConfigDocument
@@ -142,8 +144,7 @@ internal static class FaultTests
         };
 
         var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
-            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+            registry, new PointCache(), NullLoggerFactory.Instance);
 
         engine.Start(config);
 
@@ -423,14 +424,13 @@ internal static class FaultTests
     /// </summary>
     private static async Task StateChangesAreCountedOnlyOnTransitions(TestContext t)
     {
-        var registry = new DriverRegistry();
         var driver = new ScriptedDriver();
+        var registry = new DriverRegistry();
         registry.Register(driver);
 
         var clock = new FakeClock();
         await using var engine = new Scheduler(
-            registry, new PointCache(), NullLoggerFactory.Instance,
-            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+            registry, new PointCache(), NullLoggerFactory.Instance);
 
         engine.Start(ScriptedConfig());
 

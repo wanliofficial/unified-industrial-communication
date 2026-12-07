@@ -27,10 +27,10 @@ public sealed record RuntimeOptions
     public SchedulerOptions? SchedulerOptions { get; init; }
 
     /// <summary>
-    /// 协议工厂表（Snet <c>IDaq</c>）。1a 起 virtual 走这里，其余协议仍在
-    /// <see cref="DriverRegistry"/>；1b 逐个搬迁、1c 旧表删空。为空时退回旧路径。
+    /// 协议工厂表（Snet <c>IDaq</c>）。运行时只从这里拿驱动：
+    /// 1c 起旧的 <c>DriverRegistry</c> 与 <c>IDriver</c> 路径已经删除。
     /// </summary>
-    public DaqRegistry? Daqs { get; init; }
+    public required DaqRegistry Daqs { get; init; }
 
     /// <summary>
     /// 上报队列的时间来源。只影响「时长类」判定（TTL、最近一小时丢弃窗口），
@@ -108,8 +108,7 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
         RingBufferLogProvider ring,
         JsonLineFileLogProvider? fileLog,
         ConfigStore store,
-        DriverRegistry drivers,
-        DaqRegistry? daqs,
+        DaqRegistry daqs,
         ConfigDocument config,
         SchedulerOptions? schedulerOptions,
         TimeProvider? clock)
@@ -129,8 +128,8 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
         _log = logs.CreateLogger("uic.runtime");
         _metrics = new MetricsRegistry();
 
-        _engine = new Scheduler(drivers, new PointCache(), logs,
-            (schedulerOptions ?? new SchedulerOptions()) with { DataDir = dataDir }, daqs);
+        _engine = new Scheduler(daqs, new PointCache(), logs,
+            (schedulerOptions ?? new SchedulerOptions()) with { DataDir = dataDir });
         _engine.Start(config);
 
         // 审计随数据目录走，默认开启：它是「谁改了什么」的唯一落盘记录。
@@ -206,7 +205,6 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
     /// <summary>启动顺序：先读配置（失败就别启动），再起采集，最后起北向 sink。</summary>
     public static async Task<GatewayRuntime> CreateAsync(
         RuntimeOptions options,
-        DriverRegistry drivers,
         ILoggerFactory logs,
         RingBufferLogProvider ring,
         CancellationToken ct = default)
@@ -225,7 +223,6 @@ public sealed class GatewayRuntime : IGatewayControl, IAsyncDisposable
             ring,
             options.FileLog,
             store,
-            drivers,
             options.Daqs,
             config,
             options.SchedulerOptions,

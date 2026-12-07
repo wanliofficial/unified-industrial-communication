@@ -185,6 +185,13 @@ internal static class TestRunner
             var ctx = new TestContext(cts.Token);
             var started = Stopwatch.StartNew();
 
+            // 每条用例开始前清空协议驱动的进程级单例池：同一进程承载所有用例，
+            // 池按配置值（VirtualBasics）深比较复用实例，而它不含点位布局与写入态。
+            // 不清池的话，前一条用例对 const 模式虚拟点的写入会漏进后一条读同一
+            // DeviceId 的用例（表现为单独跑通过、全量跑得到旧值）。这里统一兜底，
+            // 覆盖面比只挂在某个 Host 上更全（有用例自建 runtime，不经 Host）。
+            Snet.Core.extend.DaqPool.ResetAll();
+
             try
             {
                 var body = test.Body(ctx);

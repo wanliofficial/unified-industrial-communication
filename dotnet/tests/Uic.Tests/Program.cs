@@ -26,7 +26,6 @@ catch (Exception ex) when (ex is DirectoryNotFoundException or InvalidDataExcept
 CodecTests.Register(tests);
 PipelineTests.Register(tests);
 EngineTests.Register(tests);
-VirtualDriverTests.Register(tests);
 VirtualDaqTests.Register(tests);
 VirtualFactoryTests.Register(tests);
 DaqSchedulerTests.Register(tests);

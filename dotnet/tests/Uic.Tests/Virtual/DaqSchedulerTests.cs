@@ -26,15 +26,12 @@ internal static class DaqSchedulerTests
     private static Task CheckReferencesAcceptsDaqProtocol(TestContext t)
     {
         var doc = Config("virtual");
-        var drivers = new DriverRegistry(); // 旧表为空：virtual 只在 daq 表里
 
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
 
-        t.Equal(0, Scheduler.CheckReferences(doc, drivers, daqs).Count,
+        t.Equal(0, Scheduler.CheckReferences(doc, daqs).Count,
             "daq 表能解析 virtual，预检不报未注册");
-        t.Equal(1, Scheduler.CheckReferences(doc, drivers, null).Count,
-            "旧表为空且没有 daq 表时，virtual 仍被判为未注册");
         return Task.CompletedTask;
     }
 
@@ -46,11 +43,10 @@ internal static class DaqSchedulerTests
         var config = Config("virtual", mode: "const", baseline: "5");
 
         await using var scheduler = new Scheduler(
-            new DriverRegistry(), // 旧表为空，强制走新路径
+            daqs,
             new PointCache(),
             NullLoggerFactory.Instance,
-            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) },
-            daqs);
+            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
         scheduler.Start(config);
 

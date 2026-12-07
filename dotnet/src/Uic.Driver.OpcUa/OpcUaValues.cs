@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Opc.Ua;
 using Uic.Domain;
 using DomainType = Uic.Domain.DataType;
@@ -428,4 +429,29 @@ public static class OpcUaValues
         if (value.ServerTimestamp != DateTime.MinValue) return FromOpcUa(value.ServerTimestamp);
         return null;
     }
+}
+
+
+/// <summary>
+/// 协议栈的遥测上下文。协议栈只认 <see cref="ILoggerFactory"/>，而驱动手里只有
+/// 一个 <see cref="ILogger"/>；适配一层，协议栈的诊断才会和设备日志落在同一处。
+/// </summary>
+internal sealed class DriverTelemetryContext : TelemetryContextBase
+{
+    public DriverTelemetryContext(ILoggerFactory factory) : base(factory) { }
+}
+
+/// <summary>把单个 logger 适配成 factory：所有分类都写进同一条设备日志。</summary>
+internal sealed class SingleLoggerFactory : ILoggerFactory
+{
+    private readonly ILogger _log;
+
+    public SingleLoggerFactory(ILogger log) => _log = log;
+
+    public ILogger CreateLogger(string categoryName) => _log;
+
+    /// <summary>协议栈不注册额外 provider；空实现是为了满足接口。</summary>
+    public void AddProvider(ILoggerProvider provider) { }
+
+    public void Dispose() { }
 }

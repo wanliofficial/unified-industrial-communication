@@ -88,7 +88,7 @@ public sealed record SchedulerOptions
     public TimeSpan ReadTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// 数据目录。需要落本地文件的协议（证书库）通过 <see cref="OpenContext"/> 拿到它，
+    /// 数据目录。需要落本地文件的协议（证书库）由工厂在创建 <c>IDaq</c> 时显式传入，
     /// 而不是去读进程的当前目录——驱动的输入必须全部来自显式参数。
     /// </summary>
     public string? DataDir { get; init; }
@@ -105,7 +105,7 @@ public sealed record SchedulerOptions
 /// 每设备一个 actor：tick 驱动、永不并发采集、代次隔离。
 /// 协议会话有状态（事务号、半双工、PDU 协商），并发采集是最常见的「偶发错乱」来源。
 /// </summary>
-public sealed class DeviceActor : IAsyncDisposable
+public class DeviceActor : IAsyncDisposable
 {
     private readonly Device _device;
     private readonly Channel _channel;
@@ -179,35 +179,6 @@ public sealed class DeviceActor : IAsyncDisposable
         _buckets = buckets;
         _baseInterval = _buckets.Count == 0 ? device.Interval : _buckets[0].Interval;
         _slowestInterval = _buckets.Count == 0 ? device.Interval : _buckets[^1].Interval;
-    }
-
-    /// <summary>
-    /// 1a 过渡用：接受旧 <see cref="IDriver"/>，把它包成 <see cref="IDeviceSession"/> 源。
-    ///
-    /// 每次「建立连接」调一次 <c>Open</c> 拿到新的 <see cref="IConn"/>，再套一层
-    /// <see cref="DriverSession"/>——与旧实现「断开即丢弃连接、重连即重开」的生命周期完全一致。
-    /// 等 1b 把所有驱动迁到 <c>IDaq</c>、1c 删掉旧契约，这个重载随之消失。
-    /// </summary>
-    public DeviceActor(
-        Device device,
-        Channel channel,
-        IDriver driver,
-        PointCache cache,
-        ChannelGate gate,
-        ILogger log,
-        SchedulerOptions options,
-        TimeSpan? startPhase = null)
-        : this(
-            device,
-            channel,
-            () => new DriverSession(driver.Open(
-                new OpenContext(channel, device, log, NullMetrics.Instance, options.DataDir, options.Time))),
-            cache,
-            gate,
-            log,
-            options,
-            startPhase)
-    {
     }
 
     public string DeviceId => _device.Id;
@@ -974,11 +945,4 @@ public sealed class DeviceActor : IAsyncDisposable
         /// <summary>下一到期时刻（<see cref="Stopwatch"/> 时间戳）。</summary>
         public long NextDue { get; set; }
     }
-}
-
-internal sealed class NullMetrics : IMetrics
-{
-    public static readonly NullMetrics Instance = new();
-    public void Counter(string name, double delta, IReadOnlyDictionary<string, string>? labels = null) { }
-    public void Observe(string name, double value, IReadOnlyDictionary<string, string>? labels = null) { }
 }

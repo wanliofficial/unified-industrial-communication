@@ -42,12 +42,6 @@ public sealed record OpcUaClientOptions
     public TimeSpan PublishingInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// 从旧契约 <see cref="OpenContext"/> 解析。1c 删旧契约后只剩 <see cref="From"/>。
-    /// </summary>
-    public static OpcUaClientOptions FromContext(OpenContext ctx)
-        => From(ctx.Device, ctx.Channel, ctx.DataDir);
-
-    /// <summary>
     /// 从「设备 + 通道 + 数据目录」解析连接参数。
     ///
     /// 数据目录不进 <see cref="Channel"/>/<see cref="Device"/>，但它决定证书放哪；

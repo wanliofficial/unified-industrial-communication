@@ -219,7 +219,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -247,7 +247,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver { LieOnRead = true };
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -278,7 +278,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -315,7 +315,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver { ThrowOnRead = true };
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -361,7 +361,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver { BadQualityOnRead = true };
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -401,7 +401,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new ConfirmDriver { OmitOnRead = true };
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(), BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -456,7 +456,7 @@ internal static class EngineTests
                 },
             };
 
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device, BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
@@ -659,7 +659,7 @@ internal static class EngineTests
             };
 
             var cache = new PointCache();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device, channel, driver, cache, new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
@@ -883,7 +883,7 @@ internal static class EngineTests
                 },
             };
 
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device,
                 BuildChannel(),
                 driver,
@@ -949,7 +949,7 @@ internal static class EngineTests
             };
 
             var cache = new PointCache();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device,
                 BuildChannel(),
                 driver,
@@ -1019,7 +1019,7 @@ internal static class EngineTests
                 },
             };
 
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device,
                 BuildChannel(),
                 driver,
@@ -1246,7 +1246,7 @@ internal static class EngineTests
             registry.Register(driver);
 
             await using var engine = new Scheduler(
-                registry, new PointCache(), NullLoggerFactory.Instance,
+            registry, new PointCache(), NullLoggerFactory.Instance,
                 new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
             engine.Start(config);
@@ -1398,7 +1398,7 @@ internal static class EngineTests
         {
             var driver = new CountingDriver();
             var cache = new PointCache();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(),
                 BuildChannel(),
                 driver,
@@ -1439,7 +1439,7 @@ internal static class EngineTests
         return RunAsync(async () =>
         {
             var driver = new CountingDriver();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 BuildDevice(),
                 BuildChannel(),
                 driver,
@@ -1580,7 +1580,7 @@ internal static class EngineTests
             };
 
             var cache = new PointCache();
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device,
                 BuildChannel(),
                 driver,
@@ -1717,7 +1717,7 @@ internal static class EngineTests
                 },
             };
 
-            var actor = new DeviceActor(
+            var actor = Legacy.Actor(
                 device,
                 BuildChannel(),
                 driver,
@@ -1876,7 +1876,7 @@ internal static class EngineTests
         }
     }
 
-    private static DeviceActor BuildActor(ScriptedDriver driver, int retries, PointCache cache) => new(
+    private static DeviceActor BuildActor(ScriptedDriver driver, int retries, PointCache cache) => Legacy.Actor(
         BuildDevice(retries: retries, interval: TimeSpan.FromSeconds(10)),
         BuildChannel(),
         driver,

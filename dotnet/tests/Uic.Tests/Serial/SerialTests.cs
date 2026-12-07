@@ -67,16 +67,23 @@ internal static class SerialTests
         },
     };
 
-    private static IConn Open(Channel channel, Device device, ModbusLink link)
+    /// <summary>
+    /// 建会话并直接读一轮：不探活。探活是 actor 的生命周期职责，golden-frame /
+    /// deadline 用例要断言的是「读」这一帧在总线上的字节，先探活会往线上塞一帧
+    /// 偏移 0 的连通性读，把 golden frame 顶掉（旧的 <see cref="IDriver.Open"/> 也不发帧）。
+    /// </summary>
+    private static async Task<IReadOnlyList<RawSample>> Open(Channel channel, Device device, ModbusLink link, CancellationToken ct)
     {
-        var driver = link switch
+        var factory = link switch
         {
-            ModbusLink.Rtu => ModbusMasterDriver.Rtu(),
-            ModbusLink.Ascii => ModbusMasterDriver.Ascii(),
-            _ => ModbusMasterDriver.Tcp(),
+            ModbusLink.Rtu => ModbusFactory.Rtu(),
+            ModbusLink.Ascii => ModbusFactory.Ascii(),
+            _ => ModbusFactory.Tcp(),
         };
 
-        return driver.Open(new OpenContext(channel, device, NullLogger.Instance, new MetricsRegistry()));
+        var daq = factory.Create(device, channel);
+        var session = new DaqSession(daq, factory.Protocol);
+        return await session.ReadAsync(Plan(device), ct);
     }
 
     private static IReadOnlyList<ReadSpan> Plan(Device device) =>
@@ -98,9 +105,7 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu");
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Rtu);
-
-            var samples = await conn.ReadAsync(Plan(device).ToArray(), t.Ct);
+            var samples = await Open(channel, device, ModbusLink.Rtu, t.Ct);
 
             t.Equal(2, samples.Count, "both registers come back over a real tty");
             t.Equal(Quality.Good, samples[0].Quality,
@@ -132,9 +137,7 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-ascii");
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Ascii);
-
-            var samples = await conn.ReadAsync(Plan(device).ToArray(), t.Ct);
+            var samples = await Open(channel, device, ModbusLink.Ascii, t.Ct);
 
             t.Equal(2, samples.Count, "both registers come back");
             t.Equal(Quality.Good, samples[0].Quality,
@@ -152,7 +155,7 @@ internal static class SerialTests
         });
     }
 
-    /// <summary>T16：总线上没有这个站号时必须超时返回，不能挂死。</summary>
+    /// <summary>T16：总线上没有这个站号时探活必须超时返回，不能挂死。</summary>
     private static Task SilentSlaveTimesOut(TestContext t)
     {
         return RunAsync(async () =>
@@ -163,18 +166,22 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu", readTimeoutMs: 300);
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Rtu);
+            var factory = ModbusFactory.Rtu();
+            var daq = factory.Create(device, channel);
+            var session = new DaqSession(daq, factory.Protocol);
 
+            // 沉默从站：底层读超时（serial/read Timeout）在 OnAsync 里被折成失败结果，
+            // 会话边界统一报连接级故障——「没有这个站号」与「链路断了」在探活这一层无法区分，
+            // 都属链路级，交给上层按 Status 重试/熔断。这里只钉「抛错而不是挂死」。
             var clock = Stopwatch.StartNew();
             try
             {
-                await conn.ProbeAsync(t.Ct);
+                await session.ProbeAsync(t.Ct);
                 t.Fail("a silent slave must not answer");
             }
             catch (DriverException ex)
             {
-                t.Equal(ErrorKind.Timeout, ex.Kind, "a silent slave is a timeout");
-                t.Ok(ex.Temporary, "serial timeouts are temporary: the caller may retry");
+                t.Equal(ErrorKind.Connection, ex.Kind, "a silent slave is a link-level failure");
             }
 
             clock.Stop();
@@ -186,6 +193,9 @@ internal static class SerialTests
     /// <summary>
     /// T17：无数据时读必须在 deadline 附近返回——不能立刻返回（会把「没读到」当成「读到空」），
     /// 也不能是 timeout 的若干倍（说明在重试或读取长度估算错了）。
+    ///
+    /// 全窗口链路超时在驱动里折成 Status=false（链路故障，供上层重试/熔断），会话再把它
+    /// 摊成每点一个坏值样本——所以这里断言的是 Quality.Bad 而非旧的逐点 Timeout。
     /// </summary>
     private static Task ReadReturnsNearDeadline(TestContext t)
     {
@@ -199,15 +209,17 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu", readTimeoutMs);
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Rtu);
+            var factory = ModbusFactory.Rtu();
+            var daq = factory.Create(device, channel);
+            var session = new DaqSession(daq, factory.Protocol);
 
             var clock = Stopwatch.StartNew();
-            var samples = await conn.ReadAsync(Plan(device).ToArray(), t.Ct);
+            var samples = await session.ReadAsync(Plan(device), t.Ct);
             clock.Stop();
 
             t.Equal(2, samples.Count, "a failed window still yields one sample per point");
-            t.Equal(Quality.Timeout, samples[0].Quality,
-                $"silence maps to a timeout (got {samples[0].Quality}: {samples[0].Error ?? "none"})");
+            t.Equal(Quality.Bad, samples[0].Quality,
+                $"a dead link yields bad samples, not values (got {samples[0].Quality}: {samples[0].Error ?? "none"})");
 
             t.Ok(clock.Elapsed >= TimeSpan.FromMilliseconds(readTimeoutMs * 0.6),
                 $"the read does not return instantly (took {clock.ElapsedMilliseconds} ms, deadline {readTimeoutMs} ms)");
@@ -228,13 +240,15 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu", readTimeoutMs: 5000);
             var device = Unit("unit-1", 1);
-            var conn = Open(channel, device, ModbusLink.Rtu);
+            var factory = ModbusFactory.Rtu();
+            var daq = factory.Create(device, channel);
+            var session = new DaqSession(daq, factory.Protocol);
 
             var read = Task.Run(async () =>
             {
                 try
                 {
-                    await conn.ReadAsync(Plan(device).ToArray(), CancellationToken.None);
+                    await session.ReadAsync(Plan(device), CancellationToken.None);
                 }
                 catch
                 {
@@ -246,7 +260,7 @@ internal static class SerialTests
             t.Ok(!read.IsCompleted, "the read is genuinely blocked on the silent slave");
 
             var clock = Stopwatch.StartNew();
-            await conn.DisposeAsync();
+            await session.DisposeAsync();
 
             var finished = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(2), t.Ct));
             t.Ok(finished == read, "closing the port interrupts the blocked read");
@@ -279,14 +293,14 @@ internal static class SerialTests
             var channel = SerialChannel(pty, "modbus-rtu", readTimeoutMs: 500, maxConcurrency: 2);
             var cache = new PointCache();
             using var gate = new ChannelGate(2);
-            var driver = ModbusMasterDriver.Rtu();
+            var factory = ModbusFactory.Rtu();
             var options = new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) };
 
             var d1 = Unit("unit-1", 1);
             var d2 = Unit("unit-2", 2);
 
-            await using var actor1 = new DeviceActor(d1, channel, driver, cache, gate, NullLogger.Instance, options);
-            await using var actor2 = new DeviceActor(d2, channel, driver, cache, gate, NullLogger.Instance, options);
+            await using var actor1 = Legacy.Actor(d1, channel, factory, cache, gate, NullLogger.Instance, options);
+            await using var actor2 = Legacy.Actor(d2, channel, factory, cache, gate, NullLogger.Instance, options);
 
             actor1.Start();
             actor2.Start();
@@ -335,12 +349,15 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu", readTimeoutMs: 500, baud: 300);
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Rtu);
+            var factory = ModbusFactory.Rtu();
+            var daq = factory.Create(device, channel);
+            var session = new DaqSession(daq, factory.Protocol);
+            await session.ProbeAsync(t.Ct);
 
             var spans = Plan(device).ToArray();
 
-            var first = await conn.ReadAsync(spans, t.Ct);
-            var second = await conn.ReadAsync(spans, t.Ct);
+            var first = await session.ReadAsync(spans, t.Ct);
+            var second = await session.ReadAsync(spans, t.Ct);
 
             t.Equal(Quality.Good, first[0].Quality, "the first transaction succeeds");
             t.Equal(Quality.Good, second[0].Quality, "the second transaction succeeds");
@@ -430,12 +447,14 @@ internal static class SerialTests
 
             var channel = SerialChannel(pty, "modbus-rtu");
             var device = Unit("unit-1", 1);
-            await using var conn = Open(channel, device, ModbusLink.Rtu);
+            var factory = ModbusFactory.Rtu();
+            var daq = factory.Create(device, channel);
+            var session = new DaqSession(daq, factory.Protocol);
 
             var point = new PointRef("recipe", Address.File(1, 0), DataType.UInt16, ByteOrder.ABCD,
                 Length: 2, Count: 2);
 
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await session.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
 
             t.Equal(1, samples.Count, "one sample over a real tty");
             t.Equal(Quality.Good, samples[0].Quality,

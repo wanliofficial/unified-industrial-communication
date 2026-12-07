@@ -83,8 +83,7 @@ internal static class ScheduleTests
     private static async Task UptimeIgnoresClockJump(TestContext t)
     {
         var clock = new FakeClock();
-        var engine = new Scheduler(
-            new DriverRegistry(), new PointCache(), NullLoggerFactory.Instance,
+        var engine = new Scheduler(new DriverRegistry(), new PointCache(), NullLoggerFactory.Instance,
             new SchedulerOptions { Time = clock });
 
         await using (engine)
@@ -194,8 +193,8 @@ internal static class ScheduleTests
             }
 
             await using var scheduler = new Scheduler(
-                registry, new PointCache(), NullLoggerFactory.Instance,
-                new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+            registry, new PointCache(), NullLoggerFactory.Instance,
+            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
             scheduler.Start(config);
 
@@ -270,8 +269,8 @@ internal static class ScheduleTests
             }
 
             await using var scheduler = new Scheduler(
-                registry, new PointCache(), NullLoggerFactory.Instance,
-                new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
+            registry, new PointCache(), NullLoggerFactory.Instance,
+            new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(10) });
 
             scheduler.Start(config);
 

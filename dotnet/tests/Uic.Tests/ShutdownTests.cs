@@ -78,8 +78,8 @@ internal static class ShutdownTests
                         },
                     },
                 },
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            Drivers(),
             logs,
             ring,
             t.Ct);
@@ -148,8 +148,8 @@ internal static class ShutdownTests
                         },
                     },
                 },
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            Drivers(),
             logs,
             ring,
             t.Ct);
@@ -171,12 +171,7 @@ internal static class ShutdownTests
         t.Equal(1, runtime.Outbox.Stats().Pending, "undeliverable records stay on disk for the next boot");
     }
 
-    private static DriverRegistry Drivers()
-    {
-        var registry = new DriverRegistry();
-        registry.Register(new VirtualDriver());
-        return registry;
-    }
+
 
     /// <summary>可编程投递目标：按开关成功或失败，并记录收到的每一条。</summary>
     private sealed class ScriptedSink : IOutboxSink

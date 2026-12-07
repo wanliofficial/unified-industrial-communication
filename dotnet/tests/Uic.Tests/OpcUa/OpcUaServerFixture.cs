@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Uic.Domain;
 using Uic.Driver;
+using Uic.Host;
 using Uic.Driver.Modbus;
 using Uic.Driver.Virtual;
 using Uic.Obs;
@@ -56,8 +57,8 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
                 DataDir = t.TempDir,
                 GatewayVersion = "0.0.0-test",
                 Fallback = () => BuildConfig(port),
+                Daqs = Uic.Host.Program.CreateDaqs(),
             },
-            Drivers(),
             logs,
             ring,
             t.Ct).ConfigureAwait(false);
@@ -164,13 +165,7 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
         },
     };
 
-    private static DriverRegistry Drivers()
-    {
-        var registry = new DriverRegistry();
-        registry.Register(ModbusMasterDriver.Tcp(), ModbusMasterDriver.Rtu(), ModbusMasterDriver.Ascii());
-        registry.Register(new VirtualDriver());
-        return registry;
-    }
+    private static DaqRegistry Drivers() => Uic.Host.Program.CreateDaqs();
 
     /// <summary>端口分配：绑一次 0 号端口取到系统给的值，再让给服务端。</summary>
     private static int FreePort()

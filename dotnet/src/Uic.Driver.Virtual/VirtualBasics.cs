@@ -2,6 +2,24 @@ using Uic.Domain;
 
 namespace Uic.Driver.Virtual;
 
+public enum Waveform
+{
+    Sine,
+    Ramp,
+    Random,
+    Const,
+}
+
+public enum InjectedFault
+{
+    None,
+    Drop,
+    Timeout,
+    Bad,
+    Address,
+    Disconnect,
+}
+
 /// <summary>
 /// 虚拟设备的运行时配置：从设备 label 解析、装进一个可深比较的值对象，
 /// 交给 <c>CoreUnify.InstanceAsync</c> 作单例键。

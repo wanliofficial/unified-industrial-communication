@@ -2,6 +2,12 @@
 
 > 评估对象：`docs.snet.cn`（Snet 工业通信框架，MIT，47+ NuGet 包 / 35+ 协议 / 目标 .NET 10）。
 > 结论先行：**「直接集成」不可行，必须写适配器；只有在「需要 Snet 独有协议」时才划算。**
+>
+> **落地状态（1c）**：本评估促成的路线是「不复用 Snet NuGet，而是自建一套等价的 `IDaq` 体系」。
+> 子项目 1c 已删除 `Uic.Driver` 的旧抽象（`IDriver`/`IConn`/`ISubscriptionConn`/`OpenContext`/
+> `DriverRegistry`/`Capabilities`/`ConfigField` 等），引擎改为经 `IDaqFactory` 工厂表拿到 `IDaq`，
+> 由 `DaqSession` 适配到调度器。下文第 1 节描述的是**迁移前**的两套模型差异，保留作决策依据；
+> 当前形态见 `architecture.md` 与 `implementation-notes.md`。
 
 ## 1. 两套驱动模型对不上的地方
 

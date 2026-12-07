@@ -101,12 +101,6 @@ public sealed record MqttConnOptions
     }
 
     /// <summary>
-    /// 从旧契约 <see cref="OpenContext"/> 解析。1c 删旧契约后只剩 <see cref="From"/>。
-    /// </summary>
-    public static MqttConnOptions FromContext(OpenContext ctx)
-        => From(ctx.Device, ctx.Channel);
-
-    /// <summary>
     /// 把「整个载荷就是值」的写法归一成空串。用 <c>.</c> / <c>$</c> 做哨兵而不是空字符串，
     /// 是因为设备标签留空与「没配」在 <see cref="Device.Label"/> 里不可区分。
     /// </summary>

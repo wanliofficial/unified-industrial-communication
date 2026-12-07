@@ -10,4 +10,9 @@
     <!-- Core 只依赖 Model：底层数据结构与上层编排分开，避免 Core 反向把实现细节泄漏进 Model。 -->
     <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- 测试装配用 DaqPool.ResetAll 清空单例池，隔离同一进程内的多个 Host。 -->
+    <InternalsVisibleTo Include="Uic.Tests" />
+  </ItemGroup>
 </Project>

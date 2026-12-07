@@ -236,7 +236,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
   "status": "degraded",
   "uptimeSeconds": 3821,
   "devices": { "total": 12, "collecting": 10, "degraded": 1, "faulted": 1 },
-  "points":  { "total": 486, "good": 470, "stale": 8, "bad": 8 },
+  "points":  { "total": 486, "good": 470, "stale": 0, "bad": 16 },
   "outbox":  { "pending": 0, "droppedLastHour": 0 },
   "resources": {
     "status": "degraded",
@@ -263,6 +263,12 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 注意顶层 `degraded`/`faulted` 数的是**设备运行态**（`degraded`/`connecting` 与 `faulted`），与
 `resources` 那块独立——资源告急本身走的是 `resources.status` 与 `problems` 里的 `$resources`。
 
+> `points.stale` 自建 Snet 体系后**恒为 0**：南向统一到 Snet 的 6 态质量（None / Exception /
+> Normal / DataTypeError / ParseUnknown / ParseError），其中没有「过期/陈旧」这一态。旧模型里
+> 由「订阅成功但长时间没有新报文」产生的 Stale，现在收敛到 `Exception` → 网关侧 `Bad`
+> （例如从未收到报文的 MQTT 点位计入 `bad`，不计入 `stale`）。字段暂时保留以稳定响应形状，
+> stale 桶在质量 9→6 收口时正式退役；消费方按 `good` / `bad` 两桶统计即可。
+
 `outbox.droppedLastHour` 是**最近一小时**的丢弃数（按分钟分桶的滑动窗口，单调时钟），
 不是进程启动以来的累计值：累计值只会变大，一次磁盘打满之后接口会永久报同一个数，
 运维无法回答「现在还在丢吗」。窗口只在内存里，进程重启后从 0 重新累计——
@@ -272,207 +278,34 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/drivers` | 已注册驱动的能力、角色与寻址声明 |
+| GET | `/api/v1/drivers` | 已注册驱动协议的 id 与显示名 |
 
-能力是四态而不是布尔——「某协议支持符号寻址」在不同型号上含义不同，
-用 `true` / `false` 只会撒谎：
-
-| 值 | 含义 |
-|---|---|
-| `supported` | 确定支持 |
-| `unsupported` | 确定不支持 |
-| `runtimeDependent` | 视设备型号 / 固件而定，不能当成保证 |
-| `experimental` | 有实现，但还没有经过现场验证 |
-
-下面是节选：除 `modbus-tcp` 外，其余驱动只列了部分参数。接口返回每个驱动声明的
-**全部** `configFields` / `pointFields`；驱动没声明的那一项整体省略，不返回空数组
-——「没有参数」与「字段缺失」在契约里是同一件事，没必要让调用方分两种情况处理。
+响应只列协议本身，不带能力、角色、寻址或表单元数据。`name` 当前与 `id` 相同——
+协议没有独立的展示名，也没有理由为它另造一张表：
 
 ```json
 {
   "items": [
-    {
-      "id": "modbus-tcp",
-      "name": "Modbus TCP",
-      "version": "1.0.0",
-      "sdkVersion": "1.0",
-      "roles": ["master"],
-      "transports": ["tcp"],
-      "addressKinds": ["register", "file"],
-      "capabilities": {
-        "read": "supported",
-        "write": "supported",
-        "subscribe": "unsupported",
-        "browse": "unsupported",
-        "discovery": "unsupported",
-        "multiRead": "supported",
-        "bitAccess": "supported",
-        "structTypes": "unsupported"
-      },
-      "configFields": [
-        { "key": "transport.host", "label": "主机", "type": "string", "required": true,
-          "placeholder": "192.168.1.10", "scope": "channel" },
-        { "key": "transport.port", "label": "端口", "type": "int", "required": true,
-          "default": 502, "scope": "channel" }
-      ],
-      "description": "Modbus TCP 主站：FC1/2/3/4/5/6/15/16/20/21，位访问、文件记录与四种字序。"
-    },
-    {
-      "id": "s7",
-      "name": "S7comm 主站",
-      "version": "1.0.0",
-      "sdkVersion": "1.0",
-      "roles": ["master"],
-      "transports": ["tcp"],
-      "addressKinds": ["register"],
-      "capabilities": {
-        "read": "supported",
-        "write": "supported",
-        "subscribe": "unsupported",
-        "browse": "unsupported",
-        "discovery": "unsupported",
-        "multiRead": "supported",
-        "bitAccess": "supported",
-        "structTypes": "unsupported"
-      },
-      "configFields": [
-        { "key": "transport.port", "label": "端口", "type": "int", "required": true, "default": 102, "scope": "channel" },
-        { "key": "labels.rack", "label": "机架号", "type": "int", "default": 0, "scope": "device" },
-        { "key": "labels.slot", "label": "槽位号", "type": "int", "default": 1, "scope": "device" },
-        { "key": "labels.pduSize", "label": "请求的 PDU 长度", "type": "int", "default": 480, "scope": "device" }
-      ],
-      "pointFields": [
-        { "key": "address.area", "label": "区域", "type": "string", "required": true, "scope": "point",
-          "help": "db<N> 表示数据块，i/q/m 表示输入/输出/标志区" },
-        { "key": "address.offset", "label": "字节偏移", "type": "int", "required": true, "scope": "point" }
-      ],
-      "description": "S7comm 主站：DB/IB/QB/MB 区、位访问、PDU 自动协商（240/480/960）。"
-    },
-    {
-      "id": "bacnet",
-      "name": "BACnet/IP 主站",
-      "version": "1.0.0",
-      "sdkVersion": "1.0",
-      "roles": ["master"],
-      "transports": ["udp"],
-      "addressKinds": ["object"],
-      "capabilities": {
-        "read": "supported",
-        "write": "supported",
-        "subscribe": "unsupported",
-        "browse": "unsupported",
-        "discovery": "unsupported",
-        "multiRead": "unsupported",
-        "bitAccess": "unsupported",
-        "structTypes": "unsupported"
-      },
-      "configFields": [
-        { "key": "transport.host", "label": "主机", "type": "string", "required": true, "scope": "channel",
-          "placeholder": "192.168.1.20" },
-        { "key": "transport.port", "label": "端口", "type": "int", "required": true, "default": 47808, "scope": "channel",
-          "help": "BACnet/IP 的标准端口是 47808（0xBAC0）" }
-      ],
-      "pointFields": [
-        { "key": "address.objectType", "label": "对象类型", "type": "int", "required": true, "scope": "point",
-          "placeholder": "0",
-          "help": "BACnet 对象类型号：0=analog-input，1=analog-output，2=analog-value，3=binary-input，8=device" },
-        { "key": "address.instance", "label": "实例号", "type": "int", "required": true, "scope": "point",
-          "help": "对象实例号（0..4194303）" },
-        { "key": "address.property", "label": "属性", "type": "string", "required": true, "scope": "point",
-          "placeholder": "85",
-          "help": "属性标识符：85=present-value，77=object-name，111=status-flags" }
-      ],
-      "description": "BACnet/IP 主站：按对象类型 + 实例 + 属性读单个属性（ReadProperty），支持写（WriteProperty）。"
-    },
-    {
-      "id": "opcua",
-      "name": "OPC UA 客户端",
-      "version": "1.0.0",
-      "sdkVersion": "1.0",
-      "roles": ["master"],
-      "transports": ["tcp"],
-      "addressKinds": ["symbol"],
-      "capabilities": {
-        "read": "supported",
-        "write": "supported",
-        "subscribe": "supported",
-        "browse": "unsupported",
-        "discovery": "unsupported",
-        "multiRead": "supported",
-        "bitAccess": "unsupported",
-        "structTypes": "unsupported"
-      },
-      "configFields": [
-        { "key": "labels.securityPolicy", "label": "安全策略", "type": "string", "default": "None", "scope": "device",
-          "enum": ["None", "Basic256Sha256"] },
-        { "key": "labels.securityMode", "label": "安全模式", "type": "string", "scope": "device",
-          "enum": ["None", "Sign", "SignAndEncrypt"] },
-        { "key": "labels.pkiDir", "label": "证书目录", "type": "string", "scope": "device" }
-      ],
-      "pointFields": [
-        { "key": "address.path", "label": "NodeId", "type": "string", "required": true, "scope": "point",
-          "help": "ns=<n>;s=<文本> 或 ns=<n>;i=<数字>；省略 ns= 时用 address.index" },
-        { "key": "address.index", "label": "命名空间索引", "type": "int", "default": 0, "scope": "point" }
-      ],
-      "description": "OPC UA 客户端：NodeId 符号寻址、批量读、写、监控项订阅；None / Basic256Sha256。"
-    },
-    {
-      "id": "mqtt",
-      "name": "MQTT 订阅",
-      "version": "1.0.0",
-      "sdkVersion": "1.0",
-      "roles": ["master"],
-      "transports": ["tcp"],
-      "addressKinds": ["symbol"],
-      "capabilities": {
-        "read": "supported",
-        "write": "unsupported",
-        "subscribe": "supported",
-        "browse": "unsupported",
-        "discovery": "unsupported",
-        "multiRead": "supported",
-        "bitAccess": "unsupported",
-        "structTypes": "unsupported"
-      },
-      "configFields": [
-        { "key": "transport.host", "label": "主机", "type": "string", "required": true, "scope": "channel" },
-        { "key": "transport.port", "label": "端口", "type": "int", "required": true, "default": 1883, "scope": "channel" },
-        { "key": "labels.payloadField", "label": "默认取值字段", "type": "string", "default": "value", "scope": "device" },
-        { "key": "labels.qos", "label": "订阅 QoS", "type": "int", "default": 1, "scope": "device" },
-        { "key": "labels.staleAfterSeconds", "label": "过期秒数", "type": "int", "default": 0, "scope": "device" },
-        { "key": "labels.tlsEnabled", "label": "启用 TLS", "type": "bool", "default": false, "scope": "device" }
-      ],
-      "pointFields": [
-        { "key": "address.path", "label": "主题", "type": "string", "required": true, "scope": "point",
-          "help": "要订阅的主题或主题过滤器，可含 + 与 #" },
-        { "key": "address.property", "label": "取值字段", "type": "string", "scope": "point",
-          "help": "留空时用设备标签 payloadField；填 . 表示整个载荷就是值" }
-      ],
-      "description": "MQTT 3.1.1 订阅方：主题寻址、JSON 字段取值、QoS0/1、TLS；只读。"
-    }
+    { "id": "bacnet",       "name": "bacnet" },
+    { "id": "modbus-ascii", "name": "modbus-ascii" },
+    { "id": "modbus-rtu",   "name": "modbus-rtu" },
+    { "id": "modbus-tcp",   "name": "modbus-tcp" },
+    { "id": "mqtt",         "name": "mqtt" },
+    { "id": "opcua",        "name": "opcua" },
+    { "id": "s7",           "name": "s7" },
+    { "id": "virtual",      "name": "virtual" }
   ]
 }
 ```
 
-`subscribe: supported` 只表示**驱动能提供订阅**，不代表采集走订阅：调度器当前仍按周期
-轮询，与 Modbus / S7 一致。OPC UA 的订阅通过 `ISubscriptionConn` 提供；MQTT 的订阅由
-驱动内部维持，`ReadAsync` 读的是最近一条报文的缓存。`addressKinds: ["symbol"]` 说明
-两者只接受符号寻址——寄存器地址（`area` / `offset`）在 UA 与 MQTT 上没有对应物。
+`id` 就是配置里 `channels[].protocol` 的取值；`name` 是给人看的标签（当前与 `id` 相同）。
+这台网关是内建协议的完整实现（不是外挂 SDK 的装机清单），协议集合在编译期就固定，
+端点只是把 `DaqRegistry` 里已注册的协议按序原样列出（`Protocols`，序数排序），
+供接入方核对「配置里的 protocol 拼写对不对」。
 
-`addressKinds: ["object"]` 的 BACnet 也一样：点位只有「对象类型 + 实例 + 属性」三件套，
-`multiRead` 是 `unsupported`（一次 ReadProperty 只读一个属性），`subscribe` 是
-`unsupported`（COV 订阅本轮不做，绝不会谎报成功）。
-
-`configFields` / `pointFields` 是驱动自己声明的表单元数据：接入方拿 `key` 直接写配置
-（`transport.host`、`labels.rack`、`address.offset`），按 `required` / `default` / `enum`
-生成表单，不必各自抄一份协议手册再等它分叉。控制台本版只在「驱动」页渲染能力四态；
-「新建设备」表单用的是另一条更窄的路子（`ConfigDraft` 里固定了通道级的 host/port/
-串口/波特率），**不会**按这里的 `configFields` 动态长表单——所以新增协议参数时，
-两边要一起改，不要以为改了驱动声明界面就会自动跟上。
-S7 的 `address.offset` 是**字节**偏移（Modbus 是寄存器序号），
-`labels.rack` / `labels.slot` 是 COTP 建链参数（S7-1200/1500 通常 0/1）。
-BACnet 的 `address.property` 是**属性标识符**（85=present-value），不是属性名——
-对象模型里属性名是给人看的，线上只有编号。
+> 说明：`/api/v1/drivers` 曾在旧模型下自描述每个协议的能力四态、`configFields` /
+> `pointFields` 等表单元数据。自建 Snet 体系后这些元数据不再由驱动声明，端点收敛为
+> 协议列表；设备的可配置参数以 `dotnet/docs/configuration.md` 为准。
 
 ### 设备与点位
 

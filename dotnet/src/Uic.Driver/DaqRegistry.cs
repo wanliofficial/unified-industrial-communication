@@ -35,7 +35,7 @@ public interface IDaqFactory
 /// 键大小写不敏感：配置里写 <c>"Modbus-TCP"</c> 与 <c>"modbus-tcp"</c> 是同一协议，
 /// 让「改了大小写就找不到驱动」成为不可能。
 /// </summary>
-public sealed class DaqRegistry
+public class DaqRegistry
 {
     private readonly ConcurrentDictionary<string, IDaqFactory> _factories =
         new(StringComparer.OrdinalIgnoreCase);

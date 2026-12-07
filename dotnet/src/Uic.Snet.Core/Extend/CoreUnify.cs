@@ -31,6 +31,19 @@ public abstract class CoreUnify<O, D> : IArgs, IInstance, IEvent, ILog, ILanguag
     /// <summary>每个 (O,D) 组合最多登记的实例数。</summary>
     protected static readonly int maxInstanceCount = byte.MaxValue;
 
+    /// <summary>
+    /// 本进程里每个已触碰过的封闭泛型 <c>CoreUnify&lt;O,D&gt;</c> 的实例池清空委托，
+    /// 登记在非泛型的 <see cref="CoreUnifyPoolSync.Clearers"/> 上。
+    /// 运行时不变量是「一份配置一条会话、实例常驻」，所以生产不该清池；
+    /// 但测试进程里多个 Host 会复用同一进程，单例池就成了跨用例的共享状态——
+    /// 一个 Host 对 const 模式虚拟点写入的值，会漏进下一个读同一 DeviceId 的 Host。
+    /// 用例因此在每个 Host 启动前调用 <see cref="DaqPool.ResetAll"/> 拿回全新实例。
+    /// </summary>
+    static CoreUnify()
+    {
+        lock (CoreUnifyPoolSync.Gate) CoreUnifyPoolSync.Clearers.Add(static () => objList.Clear());
+    }
+
     /// <summary>串行化「查池-比较-创建-登记」，避免并发下开出重复实例。</summary>
     protected static readonly SemaphoreSlim sem = new(1, 1);
 
@@ -391,6 +404,36 @@ public abstract class CoreUnify<O, D> : IArgs, IInstance, IEvent, ILog, ILanguag
         Dispose();
         return ValueTask.CompletedTask;
     }
+}
+
+/// <summary>
+/// 测试隔离钩子：清空进程内所有 <c>CoreUnify</c> 封闭泛型的实例池。
+///
+/// 运行时不变量是「一份配置一条会话、实例常驻」，生产路径从不清池。
+/// 但测试进程承载多个 <c>Host</c>，单例池按 <c>VirtualBasics</c> 深比较键复用实例，
+/// 而 <c>VirtualBasics</c> 不含点位布局与写入态——于是一个 Host 对 const 模式虚拟点的写入
+/// 会漏进下一个读同一 DeviceId 的 Host。每个用例在 Host 启动前调用本方法，拿回全新实例。
+///
+/// 仅测试装配使用；<c>Uic.Snet.Core</c> 通过 <c>InternalsVisibleTo</c> 暴露给测试程序集。
+/// </summary>
+public static class DaqPool
+{
+    /// <summary>清空所有协议驱动的实例池。测试在每个 Host 启动前调用。</summary>
+    internal static void ResetAll()
+    {
+        // 持同一把锁清空：静态构造登记也要这把锁，保证遍历期间列表不被并发修改。
+        lock (CoreUnifyPoolSync.Gate)
+        {
+            foreach (var clear in CoreUnifyPoolSync.Clearers) clear();
+        }
+    }
+}
+
+/// <summary>池清空委托的进程级注册表（非泛型，跨封闭泛型统一）。</summary>
+internal static class CoreUnifyPoolSync
+{
+    public static readonly object Gate = new();
+    public static readonly List<Action> Clearers = new();
 }
 
 /// <summary>

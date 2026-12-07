@@ -516,12 +516,7 @@ public sealed record AuditEntryDto(long Seq, DateTimeOffset At, string Action, s
 
 public sealed record DriversDto(DriverDto[] Items);
 
-public sealed record DriverDto(string Id, string Name, string Version, string SdkVersion,
-    string[] Roles, string[] Transports, string[] AddressKinds, CapabilitiesDto Capabilities,
-    string? Description);
-
-public sealed record CapabilitiesDto(string Read, string Write, string Subscribe, string Browse,
-    string Discovery, string MultiRead, string BitAccess, string StructTypes);
+public sealed record DriverDto(string Id, string Name);
 
 public sealed record DeviceSummaryDto(string Id, string? Name, string Channel, string Protocol,
     string ConfiguredState, string RuntimeState, DateTimeOffset Since, int Generation,

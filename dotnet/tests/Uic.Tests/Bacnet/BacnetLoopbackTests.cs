@@ -31,7 +31,6 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/all_points_down_is_a_link_failure", AllPointsDownIsALinkFailure));
         tests.Add(new TestCase("bacnet/stray_response_is_not_taken_as_value", StrayResponseIsNotTaken));
         tests.Add(new TestCase("bacnet/probe_with_wrong_device_instance_times_out", ProbeWithWrongInstance));
-        tests.Add(new TestCase("bacnet/metadata_declares_object_addressing", MetadataDeclaresObjectAddressing));
         tests.Add(new TestCase("bacnet/device_instance_out_of_range_is_rejected", DeviceInstanceOutOfRangeIsRejected));
     }
 
@@ -441,60 +440,6 @@ internal static class BacnetLoopbackTests
         });
     }
 
-    private static Task MetadataDeclaresObjectAddressing(TestContext t)
-    {
-        var meta = new BacnetMasterDriver().Meta;
-
-        t.Equal("bacnet", meta.Id, "driver id");
-        t.Ok(meta.Accepts(AddressKind.Object), "the driver accepts object addressing");
-        t.Ok(!meta.Accepts(AddressKind.Register), "it does not accept register addressing");
-        t.Ok(meta.Transports.Contains("udp"), "BACnet/IP is carried over UDP");
-        t.Equal((int)CapState.Supported, (int)meta.Capabilities.Read, "read is supported");
-        t.Equal((int)CapState.Supported, (int)meta.Capabilities.Write, "write is supported");
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.MultiRead,
-            "each point needs its own request, so multi-read is not claimed");
-
-        // 其余五项也要逐一钉住：FR-COL-08 声称八个内置驱动「逐字段钉住」，而本用例此前只
-        // 断言了 Read/Write/MultiRead 三项。最危险的是 Subscribe——FR-COL-12 明确「BACnet 的
-        // COV 没做，Capabilities.Subscribe 声明为 unsupported，驱动不会假装订阅成功」，
-        // 这条边界此前没有任何断言，把它悄悄翻成 Supported 会让前端以为能接收推送。
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Subscribe,
-            "COV/订阅没做，必须声明 unsupported，不能让前端以为能订阅推送");
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Browse, "不做节点浏览");
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.Discovery, "不做对象/属性发现");
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.BitAccess, "BACnet 不按字节内位寻址");
-        t.Equal((int)CapState.Unsupported, (int)meta.Capabilities.StructTypes, "不做结构化类型");
-
-        // 三个点位字段必须与编解码层实际读取的字段一致，否则前端生成的表单填了不生效。
-        var fields = meta.PointFields.Select(f => f.Name).ToArray();
-        foreach (var required in new[] { "address.objectType", "address.instance", "address.property" })
-            t.Ok(fields.Contains(required), $"the point field {required} is declared");
-
-        // 角色与通道字段：控制台「驱动」页按它们生成表单。BACnet/IP 走 UDP、标准端口 47808，
-        // 这些此前没有用例守着，漂移了前端会填错（比如把端口默认值改没，用户连不上 BACnet 设备）。
-        t.Equal("BACnet/IP 主站", meta.Name, "driver name");
-        t.Ok(meta.Roles.Count == 1 && meta.Roles[0] == DriverRole.Master, "BACnet 只做主站");
-        var channelFields = meta.ConfigFields.Where(f => f.Scope == "channel")
-            .ToDictionary(f => f.Name, f => f, StringComparer.Ordinal);
-        t.Ok(channelFields.ContainsKey("transport.host") && channelFields["transport.host"].Required,
-            "the host field is declared and required");
-        t.Ok(channelFields.ContainsKey("transport.port") && channelFields["transport.port"].Required,
-            "the port field is declared and required");
-        t.Equal(47808, channelFields["transport.port"].Default, "the BACnet/IP default port is 47808");
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// deviceInstance 是设备级标签，取值必须是 22 位非负整数（0..4194303，BACnet 对象标识符
-    /// 的实例号在报文里只占 22 位）。越界（最常见：把十进制实例号敲成超出 22 位的数）或非数字
-    /// 必须由驱动明确拒绝，而不是被静默截断成另一个实例号——截断会让核对逻辑去对一台根本不存在的
-    /// 设备，现象是「Who-Is 发了但永远等不到我要的那台 I-Am」，比当场报错难查得多。
-    ///
-    /// 为什么此前没有对应用例：模型校验器不认驱动私有标签（见 configuration.md「驱动引用」一节），
-    /// 范围检查只在驱动 Open 时由 ParseInt 做，此前没有对应用例。deviceInstance=-1 是「没配、不核对实例号」
-    /// 的哨兵值，必须被接受。纯构造、不启 UDP 服务器，便宜。
-    /// </summary>
     private static Task DeviceInstanceOutOfRangeIsRejected(TestContext t)
     {
         const int maxInstance = 0x3FFFFF; // 与 BacnetObjectId.MaxInstance 一致：22 位
