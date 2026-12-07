@@ -206,7 +206,7 @@ MQTT 的 TLS 是独立开关（`northbound.mqtt.tls`），语义见
 
 ### 序列化
 
-- 枚举一律小写线上名：`uint16`、`comm_error`、`abcd`；
+- 枚举一律小写线上名：`uint16`、`address_error`、`abcd`；
 - 时间统一 UTC + 毫秒 + `Z`；
 - 时长写成 `"1s"` / `"500ms"`；
 - 值为 `null` 的字段不输出；

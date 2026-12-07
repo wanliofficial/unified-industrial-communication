@@ -51,7 +51,7 @@ public static class Pipeline
     private static double Scale(Point point, double raw)
     {
         var scaled = raw * point.Scale + point.Offset;
-        return point.DataType is DataType.Float32 or DataType.Float64
+        return point.DataType is DataType.Float or DataType.Double
             ? scaled
             : Math.Round(scaled, MidpointRounding.AwayFromZero);
     }
@@ -71,7 +71,7 @@ public static class Pipeline
         double Convert(double engineered)
         {
             var raw = (engineered - point.Offset) / point.Scale;
-            return point.DataType is DataType.Float32 or DataType.Float64
+            return point.DataType is DataType.Float or DataType.Double
                 ? raw
                 : Math.Round(raw, MidpointRounding.AwayFromZero);
         }

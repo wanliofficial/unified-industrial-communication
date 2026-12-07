@@ -72,7 +72,7 @@ internal static class MqttDriverTests
 
     private static Task PayloadDecodesFieldsAndTypes(TestContext t)
     {
-        var number = Decode("""{"value":21.5}""", DataType.Float64);
+        var number = Decode("""{"value":21.5}""", DataType.Double);
         t.Equal(QualityType.Normal, number.Quality, "a matching field is good");
         t.Close(21.5, number.Value!.AsNumber(), 1e-9, "the number survives");
 
@@ -83,13 +83,13 @@ internal static class MqttDriverTests
         var pointer = Decode("""{"data":{"temp":4}}""", DataType.Int16, field: "/data/temp");
         t.Equal(QualityType.Normal, pointer.Quality, "a JSON pointer selects the same node");
 
-        var whole = Decode("42.25", DataType.Float64, field: string.Empty);
+        var whole = Decode("42.25", DataType.Double, field: string.Empty);
         t.Equal(QualityType.Normal, whole.Quality, "an empty field path means the whole payload");
         t.Close(42.25, whole.Value!.AsNumber(), 1e-9, "a bare number payload decodes");
 
         // 级联网关的载荷就是北向 Sample JSON：值在 value 里，且是 {"type","num"} 信封。
         var envelope = Decode(
-            """{"value":{"type":"float64","num":7.5},"quality":"good"}""", DataType.Float64);
+            """{"value":{"type":"float64","num":7.5},"quality":"good"}""", DataType.Double);
         t.Equal(QualityType.Normal, envelope.Quality, "the northbound value envelope is unwrapped");
         t.Close(7.5, envelope.Value!.AsNumber(), 1e-9, "the enveloped number survives");
 
@@ -101,21 +101,21 @@ internal static class MqttDriverTests
         t.Equal(QualityType.Normal, text.Quality, "a string is accepted");
         t.Equal("hello", text.Value!.Text, "the text survives");
 
-        var array = Decode("""{"value":[1,2,3]}""", DataType.Float64, count: 3);
+        var array = Decode("""{"value":[1,2,3]}""", DataType.Double, count: 3);
         t.Equal(QualityType.Normal, array.Quality, "an array payload decodes");
         t.Equal(3, array.Value!.Array?.Count ?? 0, "all elements are present");
 
-        var missing = Decode("""{"other":1}""", DataType.Float64);
+        var missing = Decode("""{"other":1}""", DataType.Double);
         t.Equal(QualityType.DataTypeError, missing.Quality, "a missing field is an address error");
 
-        var notJson = MqttValues.Decode(Encoding.UTF8.GetBytes("not json"), "value", DataType.Float64, 0);
+        var notJson = MqttValues.Decode(Encoding.UTF8.GetBytes("not json"), "value", DataType.Double, 0);
         t.Equal(QualityType.Exception, notJson.Quality, "a non-JSON payload is a bad value");
 
-        var wrongType = Decode("""{"value":"abc"}""", DataType.Float64);
+        var wrongType = Decode("""{"value":"abc"}""", DataType.Double);
         t.Equal(QualityType.DataTypeError, wrongType.Quality,
             "a payload that cannot be a number is a contract error, not a link error");
 
-        var wrongCount = Decode("""{"value":[1,2]}""", DataType.Float64, count: 3);
+        var wrongCount = Decode("""{"value":[1,2]}""", DataType.Double, count: 3);
         t.Equal(QualityType.DataTypeError, wrongCount.Quality, "array length must match the point");
 
         return Task.CompletedTask;
@@ -554,7 +554,7 @@ internal static class MqttDriverTests
                 {
                     Id = pointId,
                     Address = Address.Symbol(topic) with { Property = field == "value" ? null : field },
-                    DataType = DataType.Float64,
+                    DataType = DataType.Double,
                 },
             },
         };

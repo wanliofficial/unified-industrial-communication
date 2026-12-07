@@ -397,7 +397,6 @@ public sealed class PointsPage : IPage, IDisposable
                     "yyyy-MM-ddTHH:mm:ss.fffZ", culture));
                 return true;
 
-            case "bcd16" or "bcd32":
             case "int16" or "uint16" or "int32" or "uint32" or "int64" or "uint64":
                 if (!long.TryParse(raw, System.Globalization.NumberStyles.Integer, culture, out var integer))
                 {
@@ -437,9 +436,9 @@ public sealed class PointsPage : IPage, IDisposable
         var (min, max) = type switch
         {
             "int16" => ((long)short.MinValue, (long)short.MaxValue),
-            "uint16" or "bcd16" => (0L, (long)ushort.MaxValue),
+            "uint16" => (0L, (long)ushort.MaxValue),
             "int32" => ((long)int.MinValue, (long)int.MaxValue),
-            "uint32" or "bcd32" => (0L, (long)uint.MaxValue),
+            "uint32" => (0L, (long)uint.MaxValue),
             "int64" => (long.MinValue, long.MaxValue),
             "uint64" => (0L, long.MaxValue),
             _ => (long.MinValue, long.MaxValue),

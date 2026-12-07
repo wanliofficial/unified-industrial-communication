@@ -380,7 +380,7 @@ internal static class S7LoopbackTests
 
             // 单个点位就要读 400 字节：切不动，只能明确失败并指出 PDU 上限。
             var point = new PointRef(
-                "big", Address.Register("db1", 0, 200), DataType.Bytes, ByteOrder.ABCD, 200);
+                "big", Address.Register("db1", 0, 200), DataType.ByteArray, ByteOrder.ABCD, 200);
 
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);

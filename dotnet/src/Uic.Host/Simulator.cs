@@ -111,9 +111,9 @@ public sealed class Simulator : IAsyncDisposable
         const int binaryInput = 3;
 
         _bacnetModel.Set(analogInput, 1, BacnetConstants.PropertyPresentValue,
-            DataValue.Number(DataType.Float32, 55.5), DataType.Float32);
+            DataValue.Number(DataType.Float, 55.5), DataType.Float);
         _bacnetModel.Set(analogInput, 2, BacnetConstants.PropertyPresentValue,
-            DataValue.Number(DataType.Float32, 101.25), DataType.Float32);
+            DataValue.Number(DataType.Float, 101.25), DataType.Float);
         _bacnetModel.Set(analogInput, 3, BacnetConstants.PropertyPresentValue,
             DataValue.Number(DataType.UInt32, 0), DataType.UInt32);
         _bacnetModel.Set(binaryInput, 1, BacnetConstants.PropertyPresentValue,
@@ -168,11 +168,11 @@ public sealed class Simulator : IAsyncDisposable
         const int binaryInput = 3;
 
         _bacnetModel.Set(analogInput, 1, BacnetConstants.PropertyPresentValue,
-            DataValue.Number(DataType.Float32, (float)(55.5 + 30 * Math.Sin(2 * Math.PI * t / 30))),
-            DataType.Float32);
+            DataValue.Number(DataType.Float, (float)(55.5 + 30 * Math.Sin(2 * Math.PI * t / 30))),
+            DataType.Float);
         _bacnetModel.Set(analogInput, 2, BacnetConstants.PropertyPresentValue,
-            DataValue.Number(DataType.Float32, (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45))),
-            DataType.Float32);
+            DataValue.Number(DataType.Float, (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45))),
+            DataType.Float);
         _bacnetModel.Set(analogInput, 3, BacnetConstants.PropertyPresentValue,
             DataValue.Number(DataType.UInt32, _counter), DataType.UInt32);
         _bacnetModel.Set(binaryInput, 1, BacnetConstants.PropertyPresentValue,

@@ -3,7 +3,7 @@ using Opc.Ua;
 using Opc.Ua.Server;
 using Uic.Domain;
 using Uic.Engine;
-using DomainType = Uic.Domain.DataType;
+using DomainType = global::Snet.Model.@enum.DataType;
 using DomainValue = Uic.Domain.DataValue;
 
 namespace Uic.OpcUa;
@@ -613,19 +613,18 @@ public sealed class UicNodeManager : CustomNodeManager2
     private static NodeId MapDataType(DomainType type) => type switch
     {
         DomainType.Bool => DataTypeIds.Boolean,
-        DomainType.Int16 => DataTypeIds.Int16,
-        DomainType.UInt16 => DataTypeIds.UInt16,
-        DomainType.Int32 => DataTypeIds.Int32,
-        DomainType.UInt32 => DataTypeIds.UInt32,
-        DomainType.Int64 => DataTypeIds.Int64,
-        DomainType.UInt64 => DataTypeIds.UInt64,
-        DomainType.Float32 => DataTypeIds.Float,
-        DomainType.Float64 => DataTypeIds.Double,
-        DomainType.String => DataTypeIds.String,
-        DomainType.Bcd16 => DataTypeIds.UInt16,
-        DomainType.Bcd32 => DataTypeIds.UInt32,
-        DomainType.Bytes => DataTypeIds.ByteString,
-        DomainType.DateTime => DataTypeIds.DateTime,
+        DomainType.Byte => DataTypeIds.Byte,
+        DomainType.Int16 or DomainType.Short => DataTypeIds.Int16,
+        DomainType.UInt16 or DomainType.Ushort => DataTypeIds.UInt16,
+        DomainType.Int32 or DomainType.Int => DataTypeIds.Int32,
+        DomainType.UInt32 or DomainType.Uint => DataTypeIds.UInt32,
+        DomainType.Int64 or DomainType.Long => DataTypeIds.Int64,
+        DomainType.UInt64 or DomainType.Ulong => DataTypeIds.UInt64,
+        DomainType.Float or DomainType.Single => DataTypeIds.Float,
+        DomainType.Double => DataTypeIds.Double,
+        DomainType.String or DomainType.Char => DataTypeIds.String,
+        DomainType.ByteArray => DataTypeIds.ByteString,
+        DomainType.DateTime or DomainType.Date or DomainType.Time => DataTypeIds.DateTime,
         _ => DataTypeIds.String,
     };
 
@@ -652,14 +651,14 @@ public sealed class UicNodeManager : CustomNodeManager2
 
         return type switch
         {
-            DomainType.Int16 => elements.Select(v => (short)v).ToArray(),
-            DomainType.UInt16 or DomainType.Bcd16 => elements.Select(v => (ushort)v).ToArray(),
-            DomainType.Int32 => elements.Select(v => (int)v).ToArray(),
-            DomainType.UInt32 or DomainType.Bcd32 => elements.Select(v => (uint)v).ToArray(),
-            DomainType.Int64 => elements.Select(v => (long)v).ToArray(),
-            DomainType.UInt64 => elements.Select(v => (ulong)v).ToArray(),
-            DomainType.Float32 => elements.Select(v => (float)v).ToArray(),
-            DomainType.Float64 => elements.ToArray(),
+            DomainType.Int16 or DomainType.Short => elements.Select(v => (short)v).ToArray(),
+            DomainType.UInt16 or DomainType.Ushort => elements.Select(v => (ushort)v).ToArray(),
+            DomainType.Int32 or DomainType.Int => elements.Select(v => (int)v).ToArray(),
+            DomainType.UInt32 or DomainType.Uint => elements.Select(v => (uint)v).ToArray(),
+            DomainType.Int64 or DomainType.Long => elements.Select(v => (long)v).ToArray(),
+            DomainType.UInt64 or DomainType.Ulong => elements.Select(v => (ulong)v).ToArray(),
+            DomainType.Float or DomainType.Single => elements.Select(v => (float)v).ToArray(),
+            DomainType.Double => elements.ToArray(),
             _ => throw new InvalidCastException($"type {type} cannot be an OPC UA array"),
         };
     }
@@ -667,18 +666,18 @@ public sealed class UicNodeManager : CustomNodeManager2
     private static object ToScalarClr(DomainValue value, DomainType type) => type switch
     {
         DomainType.Bool => value.Bool ?? value.AsBool(),
-        DomainType.Int16 => (short)value.AsNumber(),
-        DomainType.UInt16 => (ushort)value.AsNumber(),
-        DomainType.Int32 => (int)value.AsNumber(),
-        DomainType.UInt32 => (uint)value.AsNumber(),
-        DomainType.Int64 => (long)value.AsNumber(),
-        DomainType.UInt64 => (ulong)value.AsNumber(),
-        DomainType.Float32 => (float)value.AsNumber(),
-        DomainType.Float64 => value.AsNumber(),
+        DomainType.Byte => (byte)value.AsNumber(),
+        DomainType.Int16 or DomainType.Short => (short)value.AsNumber(),
+        DomainType.UInt16 or DomainType.Ushort => (ushort)value.AsNumber(),
+        DomainType.Char => (ushort)value.AsNumber(),
+        DomainType.Int32 or DomainType.Int => (int)value.AsNumber(),
+        DomainType.UInt32 or DomainType.Uint => (uint)value.AsNumber(),
+        DomainType.Int64 or DomainType.Long => (long)value.AsNumber(),
+        DomainType.UInt64 or DomainType.Ulong => (ulong)value.AsNumber(),
+        DomainType.Float or DomainType.Single => (float)value.AsNumber(),
+        DomainType.Double => value.AsNumber(),
         DomainType.String => value.Text ?? string.Empty,
-        DomainType.Bcd16 => (ushort)value.AsNumber(),
-        DomainType.Bcd32 => (uint)value.AsNumber(),
-        DomainType.Bytes => Convert.FromBase64String(value.Text ?? string.Empty),
+        DomainType.ByteArray => Convert.FromBase64String(value.Text ?? string.Empty),
         // OPC UA 的 DateTime 用 System.DateTime 表达，且规定为 UTC。
         DomainType.DateTime => value.TryGetDateTime(out var instant)
             ? instant.UtcDateTime
@@ -721,7 +720,7 @@ public sealed class UicNodeManager : CustomNodeManager2
                 : throw new InvalidCastException($"expected String, got {raw.GetType().Name}");
         }
 
-        if (type == DomainType.Bytes)
+        if (type == DomainType.ByteArray)
         {
             return raw is byte[] bytes
                 ? DomainValue.Bytes(bytes)
@@ -749,13 +748,13 @@ public sealed class UicNodeManager : CustomNodeManager2
         return type switch
         {
             DomainType.Int16 => DomainValue.Number(type, Checked(number, short.MinValue, short.MaxValue, "Int16")),
-            DomainType.UInt16 or DomainType.Bcd16 => DomainValue.Number(type, Checked(number, ushort.MinValue, ushort.MaxValue, "UInt16")),
-            DomainType.Int32 => DomainValue.Number(type, Checked(number, int.MinValue, int.MaxValue, "Int32")),
-            DomainType.UInt32 or DomainType.Bcd32 => DomainValue.Number(type, Checked(number, uint.MinValue, uint.MaxValue, "UInt32")),
+            DomainType.UInt16 or DomainType.Ushort or DomainType.Char => DomainValue.Number(type, Checked(number, ushort.MinValue, ushort.MaxValue, "UInt16")),
+            DomainType.Int32 or DomainType.Int => DomainValue.Number(type, Checked(number, int.MinValue, int.MaxValue, "Int32")),
+            DomainType.UInt32 or DomainType.Uint => DomainValue.Number(type, Checked(number, uint.MinValue, uint.MaxValue, "UInt32")),
             DomainType.Int64 => DomainValue.Number(type, Checked(number, long.MinValue, long.MaxValue, "Int64")),
             DomainType.UInt64 => DomainValue.Number(type, Checked(number, ulong.MinValue, ulong.MaxValue, "UInt64")),
-            DomainType.Float32 => DomainValue.Number(type, Checked(number, -float.MaxValue, float.MaxValue, "Float")),
-            DomainType.Float64 => DomainValue.Number(type, number),
+            DomainType.Float => DomainValue.Number(type, Checked(number, -float.MaxValue, float.MaxValue, "Float")),
+            DomainType.Double => DomainValue.Number(type, number),
             _ => throw new InvalidCastException($"unsupported type {type}"),
         };
     }

@@ -49,9 +49,9 @@ internal static class DaqSessionTests
         {
             new ReadSpan("s0", new[]
             {
-                Pr("p1", Uic.Domain.DataType.UInt16),
-                Pr("p2", Uic.Domain.DataType.Bool),
-                Pr("p3", Uic.Domain.DataType.Float64, count: 3),
+                Pr("p1", DataType.UInt16),
+                Pr("p2", DataType.Bool),
+                Pr("p3", DataType.Double, count: 3),
             }),
         };
 
@@ -83,38 +83,38 @@ internal static class DaqSessionTests
     /// </summary>
     private static async Task ConvertsResultValueTypes(TestContext t)
     {
-        await AssertValue(t, Uic.Domain.DataType.Int32, 42.0, dv =>
+        await AssertValue(t, DataType.Int32, 42.0, dv =>
         {
-            t.Equal(Uic.Domain.DataType.Int32, dv.Type, "int32 类型");
+            t.Equal(DataType.Int32, dv.Type, "int32 类型");
             t.Equal(42.0, dv.Num, "int32 数值");
         });
 
-        await AssertValue(t, Uic.Domain.DataType.Bool, true, dv =>
+        await AssertValue(t, DataType.Bool, true, dv =>
         {
             t.Ok(dv.Bool == true, "bool 值");
-            t.Equal(Uic.Domain.DataType.Bool, dv.Type, "bool 类型");
+            t.Equal(DataType.Bool, dv.Type, "bool 类型");
         });
 
-        await AssertValue(t, Uic.Domain.DataType.String, "hello", dv =>
+        await AssertValue(t, DataType.String, "hello", dv =>
         {
             t.Equal("hello", dv.Text, "string 文本");
         });
 
         var bytes = new byte[] { 1, 2, 3 };
-        await AssertValue(t, Uic.Domain.DataType.Bytes, bytes, dv =>
+        await AssertValue(t, DataType.ByteArray, bytes, dv =>
         {
-            t.Equal(Uic.Domain.DataType.Bytes, dv.Type, "bytes 类型");
+            t.Equal(DataType.ByteArray, dv.Type, "bytes 类型");
             t.Equal(Convert.ToBase64String(bytes), dv.Text, "bytes 存 base64");
         });
 
         var ts = new DateTimeOffset(2026, 12, 6, 1, 2, 3, TimeSpan.Zero);
-        await AssertValue(t, Uic.Domain.DataType.DateTime, ts, dv =>
+        await AssertValue(t, DataType.DateTime, ts, dv =>
         {
-            t.Equal(Uic.Domain.DataType.DateTime, dv.Type, "datetime 类型");
+            t.Equal(DataType.DateTime, dv.Type, "datetime 类型");
             t.Ok(dv.TryGetDateTime(out var parsed) && parsed == ts, "datetime 保真");
         });
 
-        await AssertValue(t, Uic.Domain.DataType.Float64, new double[] { 1.5, 2.5 }, dv =>
+        await AssertValue(t, DataType.Double, new double[] { 1.5, 2.5 }, dv =>
         {
             t.Ok(dv.Array is not null, "数组值");
             t.Equal(2, dv.Array!.Count, "数组元素数");
@@ -147,7 +147,7 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
 
         t.Equal(1, samples.Count, "一个点一个结果");
         t.Equal(QualityType.Exception, samples[0].Quality, "整批失败 → 坏值");
@@ -163,7 +163,7 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
 
         t.Equal(QualityType.Exception, samples[0].Quality, "无数据成功 → 坏值");
         t.Contains(samples[0].Error ?? "", "read.no_value", "标明原因");
@@ -178,7 +178,7 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
 
         t.Equal(QualityType.Exception, samples[0].Quality, "回包缺键 → 坏值");
     }
@@ -192,7 +192,7 @@ internal static class DaqSessionTests
         var session = new DaqSession(daq, "virtual");
 
         var results = await session.WriteAsync(
-            new[] { new WriteCommand(Pr("p1", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 5)) },
+            new[] { new WriteCommand(Pr("p1", DataType.UInt16), DataValue.Number(DataType.UInt16, 5)) },
             t.Ct);
 
         t.Equal(1, results.Count, "一个命令一个结果");
@@ -208,7 +208,7 @@ internal static class DaqSessionTests
         var session = new DaqSession(daq, "virtual");
 
         var results = await session.WriteAsync(
-            new[] { new WriteCommand(Pr("p1", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 5)) },
+            new[] { new WriteCommand(Pr("p1", DataType.UInt16), DataValue.Number(DataType.UInt16, 5)) },
             t.Ct);
 
         t.Ok(!results[0].Ok, "写入失败 → 非 Ok");
@@ -226,8 +226,8 @@ internal static class DaqSessionTests
         var results = await session.WriteAsync(
             new[]
             {
-                new WriteCommand(Pr("p1", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 1)),
-                new WriteCommand(Pr("p2", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 2)),
+                new WriteCommand(Pr("p1", DataType.UInt16), DataValue.Number(DataType.UInt16, 1)),
+                new WriteCommand(Pr("p2", DataType.UInt16), DataValue.Number(DataType.UInt16, 2)),
             },
             t.Ct);
 
@@ -238,8 +238,8 @@ internal static class DaqSessionTests
         var bad = await session.WriteAsync(
             new[]
             {
-                new WriteCommand(Pr("p1", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 1)),
-                new WriteCommand(Pr("p2", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 2)),
+                new WriteCommand(Pr("p1", DataType.UInt16), DataValue.Number(DataType.UInt16, 1)),
+                new WriteCommand(Pr("p2", DataType.UInt16), DataValue.Number(DataType.UInt16, 2)),
             },
             t.Ct);
         t.Ok(!bad[0].Ok && !bad[1].Ok, "逐键 Exception → 都非 Ok");
@@ -254,7 +254,7 @@ internal static class DaqSessionTests
         var session = new DaqSession(daq, "virtual");
 
         var results = await session.WriteAsync(
-            new[] { new WriteCommand(Pr("p1", Uic.Domain.DataType.UInt16), DataValue.Number(Uic.Domain.DataType.UInt16, 1)) },
+            new[] { new WriteCommand(Pr("p1", DataType.UInt16), DataValue.Number(DataType.UInt16, 1)) },
             t.Ct);
 
         t.Ok(!results[0].Ok, "回包带逐点结果却缺键 → 失败");
@@ -310,7 +310,7 @@ internal static class DaqSessionTests
         var callbacks = 0;
 
         var subscription = await ((ISubscriptionSession)session).SubscribeAsync(
-            new[] { Pr("p1", Uic.Domain.DataType.UInt16) },
+            new[] { Pr("p1", DataType.UInt16) },
             sample =>
             {
                 Interlocked.Increment(ref callbacks);
@@ -354,7 +354,7 @@ internal static class DaqSessionTests
 
         var failure = await t.ThrowsAsync<DriverException>(
             () => ((ISubscriptionSession)session).SubscribeAsync(
-                new[] { Pr("p1", Uic.Domain.DataType.UInt16) },
+                new[] { Pr("p1", DataType.UInt16) },
                 _ => { Interlocked.Increment(ref failedCallbacks); return ValueTask.CompletedTask; },
                 t.Ct),
             "订阅失败要抛");
@@ -369,7 +369,7 @@ internal static class DaqSessionTests
     // ── 辅助 ────────────────────────────────────────────────────────────
 
     private static async Task AssertValue(
-        TestContext t, Uic.Domain.DataType type, object value, Action<DataValue> check)
+        TestContext t, DataType type, object value, Action<DataValue> check)
     {
         var daq = new FakeDaq
         {
@@ -389,7 +389,7 @@ internal static class DaqSessionTests
             OnRead = _ => Dict(q, ("p1", 1.0)),
         };
         var session = new DaqSession(daq, "virtual");
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", Uic.Domain.DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
         return samples[0].Quality;
     }
 
@@ -413,7 +413,7 @@ internal static class DaqSessionTests
         return SnetData.OperateResult.CreateSuccessResult("ok", dict);
     }
 
-    private static PointRef Pr(string id, Uic.Domain.DataType type, int count = 0)
+    private static PointRef Pr(string id, DataType type, int count = 0)
         => new(id, Address.Register("holding", 0), type, ByteOrder.ABCD, 1, count);
 
     private static ReadSpan Span(params PointRef[] points) => new("s0", points);

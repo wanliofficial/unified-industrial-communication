@@ -105,7 +105,7 @@ internal static class BacnetCodecTests
     {
         // 从站回 ComplexAck：real 42.5 → 标签 0x44 + IEEE754 42.5 = 42A80000。
         var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
-        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 42.5), DataType.Float32);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 42.5), DataType.Float);
         t.Equal("44422A0000", Hex(value), "real 42.5 with its application tag");
 
         var ackApdu = BacnetApdu.BuildReadPropertyAck(7, id, BacnetConstants.PropertyPresentValue, value);
@@ -118,7 +118,7 @@ internal static class BacnetCodecTests
         t.Equal((int)BacnetConstants.TagReal, (int)tag, "the value is tagged real");
         t.Equal(value.Length, consumed, "the tag declares exactly the bytes it carries");
 
-        var decoded = BacnetTags.DecodeValue(tag, body, DataType.Float32);
+        var decoded = BacnetTags.DecodeValue(tag, body, DataType.Float);
         t.Equal(42.5d, decoded.AsNumber(), "the value round-trips");
 
         return Task.CompletedTask;
@@ -127,7 +127,7 @@ internal static class BacnetCodecTests
     private static Task AckRejectsWrongInvokeId(TestContext t)
     {
         var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
-        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 1), DataType.Float32);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1), DataType.Float);
         var ack = BacnetApdu.BuildReadPropertyAck(9, id, BacnetConstants.PropertyPresentValue, value);
 
         var parsed = BacnetApdu.ParseReadProperty(ack, expectedInvokeId: 7);
@@ -190,7 +190,7 @@ internal static class BacnetCodecTests
             invokeId: 1,
             new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1),
             BacnetConstants.PropertyPresentValue,
-            BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 1), DataType.Float32));
+            BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1), DataType.Float));
 
         ack[0] |= 0x08;
 
@@ -210,7 +210,7 @@ internal static class BacnetCodecTests
         //   19 55                 [1] 属性标识符 85
         //   3E 44 42C80000 3F     [3] 打开标签 + real 100.0 的应用标签 + 关闭标签
         var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogOutput, 7);
-        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 100), DataType.Float32);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 100), DataType.Float);
         t.Equal("4442C80000", Hex(value), "real 100.0");
 
         var apdu = BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue, value, invokeId: 2);
@@ -229,7 +229,7 @@ internal static class BacnetCodecTests
         // 会把 0x3F 误当关闭标签、把值从中间截断（声明 4 字节却只剩 0 字节）。
         // 关闭标签必须落在上下文 class（bit3=1）里。
         var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 0);
-        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 1.25), DataType.Float32);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1.25), DataType.Float);
         t.Equal("443FA00000", Hex(value), "real 1.25 carries a 0x3F byte in its payload");
 
         var ack = BacnetApdu.BuildReadPropertyAck(0, id, BacnetConstants.PropertyPresentValue, value);
@@ -242,7 +242,7 @@ internal static class BacnetCodecTests
         // 否则说明在 0x3F 字节处提前收尾、把值截断了。
         t.Equal(parsed.ValueWithTag!.Length, consumed, "the value is not truncated at the 0x3F byte");
         t.Equal(4, body.Length, "real payload is the full 4 bytes");
-        t.Close(1.25, BacnetTags.DecodeValue(tag, body, DataType.Float32).AsNumber(), 1e-6, "the value round-trips");
+        t.Close(1.25, BacnetTags.DecodeValue(tag, body, DataType.Float).AsNumber(), 1e-6, "the value round-trips");
 
         return Task.CompletedTask;
     }
@@ -343,7 +343,7 @@ internal static class BacnetCodecTests
             "11", "true is the tag header itself");
         AssertTag(t, DataValue.Boolean(false), DataType.Bool,
             "10", "false is the tag header itself");
-        AssertTag(t, DataValue.Number(DataType.Float32, 0.5), DataType.Float32,
+        AssertTag(t, DataValue.Number(DataType.Float, 0.5), DataType.Float,
             "443F000000", "real 0.5");
 
         // character-string：载荷 = 1 字节字符集 + 正文。4 个字符 → 5 字节载荷，
@@ -377,7 +377,7 @@ internal static class BacnetCodecTests
     private static Task TagsRejectInvalid(TestContext t)
     {
         // bool 点位读回 real：一定是读错了属性，不能硬转成 0/1。
-        var real = BacnetTags.EncodeValue(DataValue.Number(DataType.Float32, 1), DataType.Float32);
+        var real = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1), DataType.Float);
         var (tag, body, _) = BacnetTags.DecodeTag(real);
         t.Throws<DriverException>(() => BacnetTags.DecodeValue(tag, body, DataType.Bool),
             "a real value cannot be decoded into bool");
@@ -397,7 +397,7 @@ internal static class BacnetCodecTests
         // NaN / Infinity：BACnet 用它们表示无效值，映射成 0 会把「无效」变成「零度」。
         var nan = new byte[] { 0x44, 0x7F, 0xC0, 0x00, 0x00 };
         var (ntag, nbody, _) = BacnetTags.DecodeTag(nan);
-        t.Throws<DriverException>(() => BacnetTags.DecodeValue(ntag, nbody, DataType.Float32),
+        t.Throws<DriverException>(() => BacnetTags.DecodeValue(ntag, nbody, DataType.Float),
             "a NaN real is rejected");
 
         // 截断的标签：声明 4 字节但只剩 2 字节。

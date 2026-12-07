@@ -86,7 +86,7 @@ public static class BacnetTags
                 BacnetConstants.TagUnsigned, MinimalUnsigned(RequireUnsigned(value.AsNumber()))),
             DataType.Int16 or DataType.Int32 => ApplicationTag(
                 BacnetConstants.TagSigned, MinimalSigned(RequireSigned(value.AsNumber()))),
-            DataType.Float32 => ApplicationTag(BacnetConstants.TagReal, Real((float)value.AsNumber())),
+            DataType.Float => ApplicationTag(BacnetConstants.TagReal, Real((float)value.AsNumber())),
             DataType.String => ApplicationTag(
                 BacnetConstants.TagCharacterString, CharacterString(value.Text ?? string.Empty)),
             _ => throw DriverException.Unsupported("bacnet", "encode",
@@ -291,7 +291,7 @@ public static class BacnetTags
             throw DriverException.ProtocolError("bacnet", "decode",
                 $"device returned a real value but the point declares {dataType}");
 
-        return DataValue.Number(DataType.Float32, real);
+        return DataValue.Number(DataType.Float, real);
     }
 
     private static DataValue DecodeUnsignedInteger(ulong value, DataType dataType)
@@ -323,7 +323,7 @@ public static class BacnetTags
         DataType.Int32 => (int.MinValue, int.MaxValue),
         DataType.UInt32 => (0L, uint.MaxValue),
         DataType.Bool => (0L, 1L),
-        DataType.Float32 => (long.MinValue, long.MaxValue),
+        DataType.Float => (long.MinValue, long.MaxValue),
         _ => throw DriverException.ProtocolError("bacnet", "decode",
             $"integer value cannot be decoded into data type {dataType}"),
     };

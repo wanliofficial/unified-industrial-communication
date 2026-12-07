@@ -448,7 +448,7 @@
 
 分层照 S7 的三段走最省事：`Uic.Codec.<proto>`（纯编解码，能被黄金帧直接调用）+
 `Uic.Driver.<proto>`（会话与驱动）+ `Uic.Sim.<proto>`（进程内从站，供回环与
-`uic sim`）。值编解码（字节序/BCD/数组）直接复用 `Uic.Driver/ValueCodec.cs`，
+`uic sim`）。值编解码（字节序/数组/40 值类型）直接复用 `Uic.Driver/ValueCodec.cs`，
 不要再写第二份——两份实现在奇数字节偏移或数组边界上迟早分叉。
 
 不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到两个接口的目的。

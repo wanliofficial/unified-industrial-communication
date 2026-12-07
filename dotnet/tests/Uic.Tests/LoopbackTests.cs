@@ -44,7 +44,6 @@ internal static class LoopbackTests
         tests.Add(new TestCase("loopback/file_record_write_past_length_is_rejected", FileRecordWritePastLengthIsRejected));
         tests.Add(new TestCase("loopback/missing_file_record_maps_to_address_error", MissingFileRecordMapsToAddressError));
         tests.Add(new TestCase("loopback/file_offset_is_rejected", FileOffsetIsRejected));
-        tests.Add(new TestCase("loopback/bcd_round_trip", BcdRoundTrip));
         tests.Add(new TestCase("loopback/byte_order_cdab_round_trip", ByteOrderCdabRoundTrip));
     }
 
@@ -877,45 +876,6 @@ internal static class LoopbackTests
     }
 
     /// <summary>
-    /// BCD 走完整读写回环：从站里存的是 <b>十进制位</b> 的十六进制编码（0x1234 表示十进制 1234），
-    /// 驱动必须按 BCD 解释。这一条同时验证「点位声明的 Bcd16/Bcd32 直达驱动、没有被归一成 UInt16」——
-    /// 一旦被归一，1234 会被读成 0x1234=4660、写也会被写成二进制 5678，断言立刻 FAIL。
-    /// </summary>
-    private static Task BcdRoundTrip(TestContext t)
-    {
-        return RunAsync(async () =>
-        {
-            var model = new ModbusSlaveModel();
-            // BCD 的存储是「十进制位的十六进制」：1234 → 0x1234；12345678 → 0x1234/0x5678。
-            model.SeedHolding(0, 0x1234);
-            model.SeedHolding(10, 0x1234, 0x5678);
-
-            await using var server = await StartSlaveAsync(t, model);
-            var (channel, device) = Setup(server.Port);
-
-            var bcd16 = new PointRef("bcd16", Address.Register("holding", 0, 1), DataType.Bcd16, ByteOrder.ABCD, 1);
-            var bcd32 = new PointRef("bcd32", Address.Register("holding", 10, 2), DataType.Bcd32, ByteOrder.ABCD, 2);
-
-            await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { bcd16, bcd32 }), t.Ct);
-
-            t.Equal(QualityType.Normal, samples[0].Quality, "bcd16 quality");
-            t.Equal(1234d, samples[0].Value!.AsNumber(), "bcd16 is decoded as BCD 1234, not binary 0x1234");
-            t.Equal(12345678d, samples[1].Value!.AsNumber(), "bcd32 is decoded as BCD 12345678");
-
-            // 写方向同样按 BCD：5678 → 0x5678，而不是二进制 5678（0x162E）。
-            var write = await conn.WriteAsync(new[]
-            {
-                new WriteCommand(bcd16, DataValue.Number(DataType.Bcd16, 5678)),
-            }, t.Ct);
-
-            t.Equal(1, write.Count, "one write result");
-            t.Ok(write[0].Ok, $"BCD write is accepted: {write[0].Error}");
-            t.Equal((ushort)0x5678, model.Holding[0], "the BCD write stored decimal digits 5678, not binary");
-        });
-    }
-
-    /// <summary>
     /// 字节序必须来自点位声明（这里是 CDAB），而不是驱动里写死一个。
     ///
     /// 用「从站里存 0x0000/0x3F80、CDAB 解释成 1.0」钉住：若解码忽略了点位字节序（退化成 ABCD），
@@ -930,14 +890,14 @@ internal static class LoopbackTests
             await using var server = await StartSlaveAsync(t, model);
             var (channel, device) = Setup(server.Port);
 
-            var point = new PointRef("f32", Address.Register("holding", 0, 2), DataType.Float32, ByteOrder.CDAB, 2);
+            var point = new PointRef("f32", Address.Register("holding", 0, 2), DataType.Float, ByteOrder.CDAB, 2);
 
             await using var conn = Open(channel, device);
 
             // 写 1.0（big-endian 0x3F800000）：CDAB 下线上寄存器应是 0x0000、0x3F80。
             var write = await conn.WriteAsync(new[]
             {
-                new WriteCommand(point, DataValue.Number(DataType.Float32, 1.0)),
+                new WriteCommand(point, DataValue.Number(DataType.Float, 1.0)),
             }, t.Ct);
 
             t.Equal(1, write.Count, "one write result");

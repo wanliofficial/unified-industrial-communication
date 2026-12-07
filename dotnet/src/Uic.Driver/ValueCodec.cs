@@ -22,7 +22,7 @@ public static class ValueCodec
     /// "CDAB"），而且读回来仍然「像是有值」，比直接报错难发现得多；写方向则更危险，
     /// 错位的字节会真的下发给设备。
     /// </summary>
-    public static bool ReordersBytes(DataType type) => type is not (DataType.String or DataType.Bytes);
+    public static bool ReordersBytes(DataType type) => type.ElementType() is not (DataType.String or DataType.ByteArray);
 
     /// <summary>把线上寄存器顺序重排成大端连续字节。自反操作：编码方向再调一次即还原。</summary>
     public static void Normalize(Span<byte> raw, ByteOrder order)
@@ -89,42 +89,46 @@ public static class ValueCodec
             throw new FormatException(
                 $"array needs {unitBytes * elements} bytes, got {raw.Length}");
 
+        var scalar = type.ElementType();
         var values = new double[elements];
         for (var i = 0; i < elements; i++)
         {
             var slice = raw.Slice(i * unitBytes, unitBytes).ToArray();
             if (reorder) Normalize(slice, order);
-            values[i] = DecodeElement(slice, type).AsNumber();
+            values[i] = DecodeElement(slice, scalar).AsNumber();
         }
 
         return DataValue.Numbers(type, values);
     }
 
-    /// <summary>单个元素的线上字节宽度。</summary>
-    public static int ElementBytes(DataType type) => type switch
+    /// <summary>单个元素的线上字节宽度（数组取元素类型）。</summary>
+    public static int ElementBytes(DataType type) => type.ElementType() switch
     {
-        DataType.Bool or DataType.Int16 or DataType.UInt16 or DataType.Bcd16 => 2,
-        DataType.Int32 or DataType.UInt32 or DataType.Float32 or DataType.Bcd32 => 4,
-        DataType.Int64 or DataType.UInt64 or DataType.Float64 or DataType.DateTime => 8,
+        DataType.Bool or DataType.Int16 or DataType.Short or DataType.UInt16 or DataType.Ushort => 2,
+        DataType.Char => 2,
+        DataType.Byte => 1,
+        DataType.Int32 or DataType.Int or DataType.UInt32 or DataType.Uint or DataType.Float or DataType.Single => 4,
+        DataType.Int64 or DataType.Long or DataType.UInt64 or DataType.Ulong or DataType.Double => 8,
+        DataType.DateTime or DataType.Date or DataType.Time => 8,
         _ => throw new NotSupportedException($"type {type} has no fixed element width"),
     };
 
-    private static DataValue DecodeElement(byte[] buf, DataType type) => type switch
+    private static DataValue DecodeElement(byte[] buf, DataType type) => type.ElementType() switch
     {
         DataType.Bool => DataValue.Boolean(buf.Any(b => b != 0)),
-        DataType.Int16 => DataValue.Number(type, BinaryPrimitives.ReadInt16BigEndian(buf)),
-        DataType.UInt16 => DataValue.Number(type, BinaryPrimitives.ReadUInt16BigEndian(buf)),
-        DataType.Int32 => DataValue.Number(type, BinaryPrimitives.ReadInt32BigEndian(buf)),
-        DataType.UInt32 => DataValue.Number(type, BinaryPrimitives.ReadUInt32BigEndian(buf)),
-        DataType.Int64 => DataValue.Number(type, BinaryPrimitives.ReadInt64BigEndian(buf)),
-        DataType.UInt64 => DataValue.Number(type, BinaryPrimitives.ReadUInt64BigEndian(buf)),
-        DataType.Float32 => DataValue.Number(type, BinaryPrimitives.ReadSingleBigEndian(buf)),
-        DataType.Float64 => DataValue.Number(type, BinaryPrimitives.ReadDoubleBigEndian(buf)),
-        DataType.Bcd16 => DataValue.Number(type, DecodeBcd(buf.AsSpan(0, 2))),
-        DataType.Bcd32 => DataValue.Number(type, DecodeBcd(buf.AsSpan(0, 4))),
+        DataType.Byte => DataValue.Number(type, buf[0]),
+        DataType.Char => DataValue.Number(type, BinaryPrimitives.ReadUInt16BigEndian(buf)),
+        DataType.Int16 or DataType.Short => DataValue.Number(type, BinaryPrimitives.ReadInt16BigEndian(buf)),
+        DataType.UInt16 or DataType.Ushort => DataValue.Number(type, BinaryPrimitives.ReadUInt16BigEndian(buf)),
+        DataType.Int32 or DataType.Int => DataValue.Number(type, BinaryPrimitives.ReadInt32BigEndian(buf)),
+        DataType.UInt32 or DataType.Uint => DataValue.Number(type, BinaryPrimitives.ReadUInt32BigEndian(buf)),
+        DataType.Int64 or DataType.Long => DataValue.Number(type, BinaryPrimitives.ReadInt64BigEndian(buf)),
+        DataType.UInt64 or DataType.Ulong => DataValue.Number(type, BinaryPrimitives.ReadUInt64BigEndian(buf)),
+        DataType.Float or DataType.Single => DataValue.Number(type, BinaryPrimitives.ReadSingleBigEndian(buf)),
+        DataType.Double => DataValue.Number(type, BinaryPrimitives.ReadDoubleBigEndian(buf)),
         DataType.String => DataValue.String(
             System.Text.Encoding.ASCII.GetString(buf).TrimEnd('\0', ' ')),
-        DataType.Bytes => DataValue.Bytes(buf),
+        DataType.ByteArray => DataValue.Bytes(buf),
         // 现场常见的「时间寄存器」是 4 个寄存器里的 int64 Unix 毫秒（UTC）。
         DataType.DateTime => DataValue.DateTime(
             DateTimeOffset.FromUnixTimeMilliseconds(BinaryPrimitives.ReadInt64BigEndian(buf))),
@@ -142,7 +146,7 @@ public static class ValueCodec
         var n = type switch
         {
             DataType.Bool => 2,
-            DataType.String or DataType.Bytes => Math.Max(1, registers) * 2,
+            DataType.String or DataType.ByteArray => Math.Max(1, registers) * 2,
             _ => Math.Max(type.Registers(), Math.Max(1, registers)) * 2,
         };
 
@@ -161,7 +165,8 @@ public static class ValueCodec
         if (!type.SupportsArray())
             throw new NotSupportedException($"type {type} cannot be encoded as an array");
 
-        var unit = ElementBytes(type);
+        var scalar = type.ElementType();
+        var unit = ElementBytes(scalar);
         var n = values.Count * unit;
 
         // 请求里的元素个数必须与点位声明的寄存器数一致。不一致就报错：
@@ -174,7 +179,7 @@ public static class ValueCodec
         for (var i = 0; i < values.Count; i++)
         {
             var slice = buf.AsSpan(i * unit, unit);
-            EncodeElement(slice, DataValue.Number(type, values[i]), type);
+            EncodeElement(slice, DataValue.Number(scalar, values[i]), scalar);
             Normalize(slice, order);
         }
 
@@ -186,42 +191,47 @@ public static class ValueCodec
     {
         var number = value.AsNumber();
 
-        switch (type)
+        switch (type.ElementType())
         {
             case DataType.Bool:
                 BinaryPrimitives.WriteUInt16BigEndian(buf, value.AsBool() ? (ushort)1 : (ushort)0);
                 break;
+            case DataType.Byte:
+                buf[0] = (byte)Unsigned(type, number, byte.MaxValue);
+                break;
+            case DataType.Char:
+                BinaryPrimitives.WriteUInt16BigEndian(buf, (ushort)Unsigned(type, number, ushort.MaxValue));
+                break;
             case DataType.Int16:
+            case DataType.Short:
                 BinaryPrimitives.WriteInt16BigEndian(buf, (short)Signed(type, number, short.MinValue, short.MaxValue));
                 break;
             case DataType.UInt16:
+            case DataType.Ushort:
                 BinaryPrimitives.WriteUInt16BigEndian(buf, (ushort)Unsigned(type, number, ushort.MaxValue));
                 break;
             case DataType.Int32:
+            case DataType.Int:
                 BinaryPrimitives.WriteInt32BigEndian(buf, (int)Signed(type, number, int.MinValue, int.MaxValue));
                 break;
             case DataType.UInt32:
+            case DataType.Uint:
                 BinaryPrimitives.WriteUInt32BigEndian(buf, (uint)Unsigned(type, number, uint.MaxValue));
                 break;
             case DataType.Int64:
+            case DataType.Long:
                 BinaryPrimitives.WriteInt64BigEndian(buf, Signed(type, number, long.MinValue, long.MaxValue));
                 break;
             case DataType.UInt64:
+            case DataType.Ulong:
                 BinaryPrimitives.WriteUInt64BigEndian(buf, Unsigned(type, number, ulong.MaxValue));
                 break;
-            case DataType.Float32:
+            case DataType.Float:
+            case DataType.Single:
                 BinaryPrimitives.WriteSingleBigEndian(buf, (float)Real(type, number, float.MaxValue));
                 break;
-            case DataType.Float64:
+            case DataType.Double:
                 BinaryPrimitives.WriteDoubleBigEndian(buf, Real(type, number, double.MaxValue));
-                break;
-            case DataType.Bcd16:
-                // 先按 BCD 的十进制位宽校验再转换：(long)NaN 在 .NET 上得到 0，
-                // 会静默写一个「0000」出去，看起来就像一个合法的读数。
-                EncodeBcd(buf[..2], Signed(type, number, 0, 9_999));
-                break;
-            case DataType.Bcd32:
-                EncodeBcd(buf[..4], Signed(type, number, 0, 99_999_999));
                 break;
             case DataType.String:
                 var bytes = System.Text.Encoding.ASCII.GetBytes(value.Text ?? string.Empty);
@@ -230,7 +240,7 @@ public static class ValueCodec
                         $"text is {bytes.Length} bytes but the point holds {buf.Length}; shorten it or grow the point length");
                 bytes.CopyTo(buf);
                 break;
-            case DataType.Bytes:
+            case DataType.ByteArray:
                 var raw = Convert.FromBase64String(value.Text ?? string.Empty);
                 if (raw.Length > buf.Length)
                     throw new FormatException(
@@ -292,32 +302,5 @@ public static class ValueCodec
         if (!double.IsFinite(value) || Math.Abs(value) > max)
             throw new FormatException($"value {value:R} does not fit in {type}");
         return value;
-    }
-
-    private static double DecodeBcd(ReadOnlySpan<byte> raw)
-    {
-        long v = 0;
-        foreach (var b in raw)
-        {
-            var hi = b >> 4;
-            var lo = b & 0x0F;
-            if (hi > 9 || lo > 9) throw new FormatException($"invalid BCD byte 0x{b:x2}");
-            v = v * 100 + hi * 10 + lo;
-        }
-        return v;
-    }
-
-    private static void EncodeBcd(Span<byte> dst, long value)
-    {
-        if (value < 0) throw new ArgumentOutOfRangeException(nameof(value), "BCD cannot encode negatives");
-        for (var i = dst.Length - 1; i >= 0; i--)
-        {
-            var lo = (int)(value % 10);
-            value /= 10;
-            var hi = (int)(value % 10);
-            value /= 10;
-            dst[i] = (byte)((hi << 4) | lo);
-        }
-        if (value != 0) throw new ArgumentOutOfRangeException(nameof(value), "value does not fit in BCD width");
     }
 }

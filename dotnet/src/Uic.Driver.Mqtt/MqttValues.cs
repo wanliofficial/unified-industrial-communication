@@ -101,9 +101,9 @@ public static class MqttValues
                 DataType.Bool => ConvertBool(node),
                 DataType.Int16 or DataType.UInt16 or DataType.Int32 or DataType.UInt32
                     or DataType.Int64 or DataType.UInt64 => ConvertInteger(node, type),
-                DataType.Float32 or DataType.Float64 => ConvertFloat(node, type),
+                DataType.Float or DataType.Double => ConvertFloat(node, type),
                 DataType.String => ConvertString(node),
-                DataType.Bytes => ConvertBytes(node),
+                DataType.ByteArray => ConvertBytes(node),
                 DataType.DateTime => ConvertDateTime(node),
                 _ => throw new FormatException($"{type} cannot be read from a JSON payload"),
             };

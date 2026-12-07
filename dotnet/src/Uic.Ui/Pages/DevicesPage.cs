@@ -27,7 +27,7 @@ public sealed class DevicesPage : IPage, IDisposable
     private static readonly string[] PointTypes =
     {
         "uint16", "int16", "uint32", "int32", "uint64", "int64",
-        "float32", "float64", "bool", "bcd16", "bcd32",
+        "float32", "float64", "bool", "string", "datetime", "bytes",
     };
 
     private static readonly string[] ModbusAreas = { "holding", "input", "coil", "discrete" };

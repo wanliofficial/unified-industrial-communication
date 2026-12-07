@@ -152,7 +152,7 @@ internal static class HistoryTests
         // 跨缓冲区拼接和回车裁剪都必须正确，否则真实文件里每隔 256 KiB 就会丢一行。
         var unit = new string('x', 300_000);
         var sample = new SampleDto(
-            "dev", "p", DataValue.Number(DataType.Float64, 1.5), "good", unit,
+            "dev", "p", DataValue.Number(DataType.Double, 1.5), "good", unit,
             null, t0, 1, null);
 
         var path = JournalPath(dir);
@@ -277,7 +277,7 @@ internal static class HistoryTests
         => new(
             device,
             point,
-            DataValue.Number(DataType.Float64, value),
+            DataValue.Number(DataType.Double, value),
             QualityType.Normal,
             "°C",
             null,

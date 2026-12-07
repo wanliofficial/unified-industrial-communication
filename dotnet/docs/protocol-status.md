@@ -74,7 +74,7 @@
 | 异常码 | 01 非法功能 / 02 非法地址 / 03 非法值 / 04 从站故障 / 05 确认 / 06 从站忙 / 08 存储校验错 / 0A 网关路径不可用 / 0B 网关目标无响应，九码全部映射到质量码与错误文本、不把异常响应当成功；其中 04/05/06/08/0B 归为临时性失败、按 `retries` 重试，01/02/03/0A 为永久失败不重试（每码的 `ErrorKind` 由 `codec/exception_codes_map_to_kinds` 逐码钉住，`Temporary` 由 Kind 派生） |
 | 写回显 | FC05/06/16 的响应必须与请求逐字节一致（地址、值或数量）；不一致按协议错处理，不报「写入成功」 |
 | 字节序 | ABCD / CDAB / BADC / DCBA，点位级可覆盖设备级；只影响 32/64 位数值，`string`/`bytes` 按原样字节流读写 |
-| 数据类型 | bool、有/无符号 16/32/64、float32/64、string、BCD16/32、bytes、datetime（4 寄存器 int64 Unix 毫秒 UTC） |
+| 数据类型 | Snet 40 值（标量 23 + 数组 17）：bool/byte、有/无符号 16/32/64（含 `short`/`uint` 等别名）、float32/float64（`Float`/`Double`）、string、bytes（`ByteArray`）、datetime/date/time（8 字节 int64 Unix 毫秒 UTC）；BCD 已退出 |
 | 数组 | 定宽数值类型可配 `count`（元素个数）成定长数组；逐元素套字节序与缩放，单点位上限 125 寄存器 |
 | TCP | MBAP + 事务号校验；事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果） |
 | RTU | CRC16；帧边界按功能码/字节数推导；发送前清空输入缓冲；3.5 字符帧间静默；同一串口半双工串行 |
@@ -127,7 +127,7 @@
 | 寻址 | `address.offset` 是**字节偏移**（不是寄存器序号），上限 2 097 151（3 字节位偏移字段）；`address.bit` 限 0..7；bool 点位必须带 bit |
 | 读写 | Read Var / Write Var，位访问用 BIT 传输尺寸；响应里的长度字段按传输尺寸解释（0x03–0x07 是**位**，0x09 是字节）；写输入区由 PLC 拒绝 |
 | 返回码 | `0x05` 越界 / `0x0A` 对象不存在 → `address_error`（不参与熔断）；`0x03` → `disabled`；其余 `bad` |
-| 数据类型 | 与 Modbus 共用 `Uic.Driver/ValueCodec.cs`：字节序四位、有/无符号 16/32/64、float32/64、bool、BCD16/32、string、bytes、定长数组 |
+| 数据类型 | 与 Modbus 共用 `Uic.Driver/ValueCodec.cs`：字节序四位、Snet 40 值（含别名与定长数组）、bool/string/bytes/datetime；BCD 已退出 |
 | 探活 | 建会话 + 读 `MB0` 一个字节；只判「TCP 通」会把握手失败当成可用 |
 | 明确不支持 | 符号寻址（0xB2）、S7Plus、TPDU 分片重组、一条链路上的多连接并发；都明确报错，不静默降级 |
 
@@ -275,7 +275,7 @@ MQTT 3.1.1 的报文实现放在协议层 `Uic.Codec.Mqtt`：北向发布与南�
    证书信任链与加密会话**，别拿这套用例当加密已验收。
 
 **明确不支持并显式报错**：`nsu=` / `svr=`（服务端作用域命名空间）、
-Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD 类型。
+Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD 类型（网关侧已整体退出）。
 
 ### 3.5 MQTT 南向订阅（只读）
 

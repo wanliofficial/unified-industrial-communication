@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Opc.Ua;
 using Uic.Domain;
-using DomainType = Uic.Domain.DataType;
+using DomainType = global::Snet.Model.@enum.DataType;
 using DomainValue = Uic.Domain.DataValue;
 using UaValue = Opc.Ua.DataValue;
 
@@ -167,18 +167,13 @@ public static class OpcUaValues
             case DomainType.String:
                 return DomainValue.String(ToText(value));
 
-            case DomainType.Bytes:
+            case DomainType.ByteArray:
                 return value is byte[] bytes
                     ? DomainValue.Bytes(bytes)
                     : throw new FormatException($"expected a ByteString, got {TypeName(value)}");
 
             case DomainType.DateTime:
                 return DomainValue.DateTime(ToTimestamp(value));
-
-            case DomainType.Bcd16:
-            case DomainType.Bcd32:
-                throw new FormatException(
-                    $"{point.DataType} has no OPC UA representation; use an integer type instead");
 
             default:
                 return DomainValue.Number(point.DataType, Checked(ToNumber(value, point.DataType, 0), point.DataType));
@@ -187,7 +182,7 @@ public static class OpcUaValues
 
     /// <summary>数值类型是否支持数组读取。字符串/时间/字节串数组没有对应的领域形状。</summary>
     public static bool SupportsArray(DomainType type) => type is not
-        (DomainType.String or DomainType.Bytes or DomainType.DateTime or DomainType.Bcd16 or DomainType.Bcd32);
+        (DomainType.String or DomainType.ByteArray or DomainType.DateTime or DomainType.Date or DomainType.Time);
 
     private static double ToNumber(object? value, DomainType type, int index)
     {
@@ -208,7 +203,7 @@ public static class OpcUaValues
 
         if (double.IsNaN(raw))
         {
-            var where = type is DomainType.Float32 or DomainType.Float64 ? string.Empty : $", expected a number for {type}";
+            var where = type is DomainType.Float or DomainType.Double ? string.Empty : $", expected a number for {type}";
             throw new FormatException(
                 $"element {index} is {TypeName(value)}{where}");
         }
@@ -280,12 +275,6 @@ public static class OpcUaValues
     /// </summary>
     public static Variant Encode(DomainValue value, PointRef point)
     {
-        if (point.DataType is DomainType.Bcd16 or DomainType.Bcd32)
-        {
-            throw DriverException.Unsupported(Protocol, "encode",
-                $"{point.DataType} has no OPC UA representation; use an integer type instead");
-        }
-
         if (point.IsArray)
         {
             if (value.Array is not { } elements)
@@ -354,7 +343,7 @@ public static class OpcUaValues
         {
             DomainType.Bool => value.AsBool(),
             DomainType.String => value.Text ?? string.Empty,
-            DomainType.Bytes => Convert.FromBase64String(value.Text ?? string.Empty),
+            DomainType.ByteArray => Convert.FromBase64String(value.Text ?? string.Empty),
             DomainType.DateTime => value.TryGetDateTime(out var stamp)
                 ? ToOpcUa(stamp)
                 /* 写不出去的时间宁可报错也不写 0：1970-01-01 在趋势图上像一个合法读数。 */
@@ -365,8 +354,8 @@ public static class OpcUaValues
             DomainType.UInt32 => (uint)Integral(number, type),
             DomainType.Int64 => (long)Integral(number, type),
             DomainType.UInt64 => (ulong)Integral(number, type),
-            DomainType.Float32 => (float)number,
-            DomainType.Float64 => number,
+            DomainType.Float => (float)number,
+            DomainType.Double => number,
             _ => throw new FormatException($"type {type} is not writable over OPC UA"),
         };
     }
@@ -395,8 +384,8 @@ public static class OpcUaValues
         DomainType.UInt32 => typeof(uint),
         DomainType.Int64 => typeof(long),
         DomainType.UInt64 => typeof(ulong),
-        DomainType.Float32 => typeof(float),
-        DomainType.Float64 => typeof(double),
+        DomainType.Float => typeof(float),
+        DomainType.Double => typeof(double),
         _ => throw new FormatException($"type {type} has no array representation"),
     };
 

@@ -92,13 +92,13 @@ internal static class BacnetLoopbackTests
         {
             var model = new BacnetSlaveModel();
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 21.5), DataType.Float32);
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
 
             await using var server = BacnetUdpSlaveServer.Start(model);
 
             var (channel, device) = Setup(server.Port);
             var point = Point("supply-temp", BacnetConstants.ObjectTypeAnalogInput, 1,
-                BacnetConstants.PropertyPresentValue, DataType.Float32);
+                BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
@@ -115,20 +115,20 @@ internal static class BacnetLoopbackTests
         {
             var model = new BacnetSlaveModel();
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 0, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 1.25), DataType.Float32);
+                DataValue.Number(DataType.Float, 1.25), DataType.Float);
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 2.5), DataType.Float32);
+                DataValue.Number(DataType.Float, 2.5), DataType.Float);
             model.Set(BacnetConstants.ObjectTypeAnalogValue, 5, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 3.75), DataType.Float32);
+                DataValue.Number(DataType.Float, 3.75), DataType.Float);
 
             await using var server = BacnetUdpSlaveServer.Start(model);
 
             var (channel, device) = Setup(server.Port);
             var points = new[]
             {
-                Point("ai0", BacnetConstants.ObjectTypeAnalogInput, 0, BacnetConstants.PropertyPresentValue, DataType.Float32),
-                Point("ai1", BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue, DataType.Float32),
-                Point("av5", BacnetConstants.ObjectTypeAnalogValue, 5, BacnetConstants.PropertyPresentValue, DataType.Float32),
+                Point("ai0", BacnetConstants.ObjectTypeAnalogInput, 0, BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("ai1", BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("av5", BacnetConstants.ObjectTypeAnalogValue, 5, BacnetConstants.PropertyPresentValue, DataType.Float),
             };
 
             await using var conn = Open(channel, device);
@@ -181,19 +181,19 @@ internal static class BacnetLoopbackTests
             var model = new BacnetSlaveModel();
             // 先放一个不同的值：写进去的不一样，才能证明「写生效了」而不是「读到的是旧值」。
             model.Set(BacnetConstants.ObjectTypeAnalogOutput, 2, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 10), DataType.Float32);
+                DataValue.Number(DataType.Float, 10), DataType.Float);
 
             await using var server = BacnetUdpSlaveServer.Start(model);
 
             var (channel, device) = Setup(server.Port);
             var point = Point("damper", BacnetConstants.ObjectTypeAnalogOutput, 2,
-                BacnetConstants.PropertyPresentValue, DataType.Float32);
+                BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
 
             var writes = await conn.WriteAsync(new[]
             {
-                new WriteCommand(point, DataValue.Number(DataType.Float32, 62.5)),
+                new WriteCommand(point, DataValue.Number(DataType.Float, 62.5)),
             }, t.Ct);
 
             t.Equal(1, writes.Count, "one result");
@@ -232,13 +232,13 @@ internal static class BacnetLoopbackTests
             Address.Object(
                 BacnetConstants.ObjectTypeAnalogValue.ToString(), 3,
                 BacnetConstants.PropertyPresentValue.ToString()),
-            DataType.Float32, ByteOrder.ABCD, 1, Count: 2);
+            DataType.Float, ByteOrder.ABCD, 1, Count: 2);
 
         await using var conn = Open(channel, device);
 
         var writes = await conn.WriteAsync(new[]
         {
-            new WriteCommand(arrayPoint, DataValue.Numbers(DataType.Float32, new[] { 1d, 2d })),
+            new WriteCommand(arrayPoint, DataValue.Numbers(DataType.Float, new[] { 1d, 2d })),
         }, t.Ct);
 
         t.Equal(1, writes.Count, "one result per command");
@@ -257,13 +257,13 @@ internal static class BacnetLoopbackTests
             var model = new BacnetSlaveModel();
             // 只放 analog-input:1，点位却指向 99：从站回 unknown-object。
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 1), DataType.Float32);
+                DataValue.Number(DataType.Float, 1), DataType.Float);
 
             await using var server = BacnetUdpSlaveServer.Start(model);
 
             var (channel, device) = Setup(server.Port);
             var point = Point("typo", BacnetConstants.ObjectTypeAnalogInput, 99,
-                BacnetConstants.PropertyPresentValue, DataType.Float32);
+                BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
@@ -283,7 +283,7 @@ internal static class BacnetLoopbackTests
         {
             var model = new BacnetSlaveModel();
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 1), DataType.Float32);
+                DataValue.Number(DataType.Float, 1), DataType.Float);
 
             await using var server = BacnetUdpSlaveServer.Start(model);
 
@@ -316,7 +316,7 @@ internal static class BacnetLoopbackTests
                 await using var conn = Open(channel, device);
 
                 var point = Point("dead", BacnetConstants.ObjectTypeAnalogInput, 1,
-                    BacnetConstants.PropertyPresentValue, DataType.Float32);
+                    BacnetConstants.PropertyPresentValue, DataType.Float);
 
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
@@ -359,7 +359,7 @@ internal static class BacnetLoopbackTests
                     .GetAwaiter().GetResult();
 
                 var point = Point("dead", BacnetConstants.ObjectTypeAnalogInput, 1,
-                    BacnetConstants.PropertyPresentValue, DataType.Float32);
+                    BacnetConstants.PropertyPresentValue, DataType.Float);
                 var address = new SnetData.Address
                 {
                     AddressArray =
@@ -397,13 +397,13 @@ internal static class BacnetLoopbackTests
             // 而质量仍然是 good，现场极难发现。
             var model = new BacnetSlaveModel();
             model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
-                DataValue.Number(DataType.Float32, 77.5), DataType.Float32);
+                DataValue.Number(DataType.Float, 77.5), DataType.Float);
 
             await using var server = new StrayingServer(model, strayInvokeId: 200);
 
             var (channel, device) = Setup(server.Port);
             var point = Point("value", BacnetConstants.ObjectTypeAnalogInput, 1,
-                BacnetConstants.PropertyPresentValue, DataType.Float32);
+                BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
@@ -532,7 +532,7 @@ internal static class BacnetLoopbackTests
 
                         // 1) 一条值完全不同的「迟到响应」，invoke-id 故意不对。
                         var strayValue = BacnetTags.EncodeValue(
-                            DataValue.Number(DataType.Float32, -1), DataType.Float32);
+                            DataValue.Number(DataType.Float, -1), DataType.Float);
                         var stray = BacnetFrame.Build(
                             BacnetApdu.BuildReadPropertyAck(_strayInvokeId, id,
                                 BacnetConstants.PropertyPresentValue, strayValue),

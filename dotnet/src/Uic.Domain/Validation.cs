@@ -279,7 +279,7 @@ public static partial class ModelValidator
         if (!ItemRe().IsMatch(p.Id)) Add($"{pp}.id", "must match ^[a-z0-9][a-z0-9._-]{0,63}$");
         p.Address.Validate(problems, $"{pp}.address");
 
-        if (p.DataType is DataType.String or DataType.Bytes)
+        if (p.DataType is DataType.String or DataType.ByteArray)
         {
             if (p.Length <= 0) Add($"{pp}.length", "required for string/bytes");
             if (p.Length > 1024) Add($"{pp}.length", "must be <= 1024");
@@ -299,7 +299,7 @@ public static partial class ModelValidator
 
         // 寄存器长度必须与数据类型匹配，否则批量窗口会算错。
         var expected = p.RegisterCount();
-        if (p.Address.Kind == AddressKind.Register && p.DataType is not (DataType.String or DataType.Bytes))
+        if (p.Address.Kind == AddressKind.Register && p.DataType is not (DataType.String or DataType.ByteArray))
         {
             if (p.Address.Length > 0 && p.Address.Length < expected)
                 Add($"{pp}.address.length", $"{p.DataType} needs {expected} register(s), got {p.Address.Length}");

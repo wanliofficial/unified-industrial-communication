@@ -40,12 +40,12 @@ internal static class OpcUaClientLoopbackTests
         await conn.ProbeAsync(t.Ct).ConfigureAwait(false);
         t.Ok(true, "probe reads ServerStatus.CurrentTime");
 
-        var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Float64);
+        var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Double);
         var flag = Point("flag", server.NodeIdText("v1", "flag"), DataType.Bool);
         var count = Point("count", server.NodeIdText("v1", "count"), DataType.UInt16);
 
         // 一个不存在的节点：地址错误必须只影响它自己，不能拖垮同一轮里正确的点位。
-        var missing = Point("missing", "ns=2;s=does.not.exist", DataType.Float64);
+        var missing = Point("missing", "ns=2;s=does.not.exist", DataType.Double);
 
         var spans = new[]
         {
@@ -72,7 +72,7 @@ internal static class OpcUaClientLoopbackTests
             "the sample names the server status");
 
         // ---- 写 ----
-        var write = new WriteCommand(temp, DataValue.Number(DataType.Float64, 77.5));
+        var write = new WriteCommand(temp, DataValue.Number(DataType.Double, 77.5));
         var written = await conn.WriteAsync(new[] { write }, t.Ct).ConfigureAwait(false);
 
         t.Ok(written[0].Ok, $"write temp = 77.5 ({written[0].Error})");
@@ -95,15 +95,15 @@ internal static class OpcUaClientLoopbackTests
         // 写一个不存在的节点：失败要落在那个点位上，其余点位不受影响。
         var results = await conn.WriteAsync(new[]
         {
-            new WriteCommand(missing, DataValue.Number(DataType.Float64, 1)),
-            new WriteCommand(temp, DataValue.Number(DataType.Float64, 66)),
+            new WriteCommand(missing, DataValue.Number(DataType.Double, 1)),
+            new WriteCommand(temp, DataValue.Number(DataType.Double, 66)),
         }, t.Ct).ConfigureAwait(false);
 
         t.Ok(!results[0].Ok, "writing an unknown node fails");
         t.Ok(results[1].Ok, "the other write in the same batch still succeeds");
 
         // ---- 订阅 ----
-        var wave = Point("wave", server.NodeIdText("v2", "wave"), DataType.Float64);
+        var wave = Point("wave", server.NodeIdText("v2", "wave"), DataType.Double);
 
         var received = new TaskCompletionSource<RawSample>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -277,7 +277,7 @@ internal static class OpcUaClientLoopbackTests
         // 探活会真的建会话：若带着用户名/口令去登录，服务端只有匿名档位，这里就会抛。
         await conn.ProbeAsync(t.Ct).ConfigureAwait(false);
 
-        var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Float64);
+        var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Double);
         var samples = await conn.ReadAsync(
             new[] { new ReadSpan("auth", new[] { temp }) }, t.Ct).ConfigureAwait(false);
 
@@ -373,5 +373,5 @@ internal static class OpcUaClientLoopbackTests
         Address.Symbol(nodeIdText),
         type,
         ByteOrder.ABCD,
-        type == DataType.Float64 ? 4 : 2);
+        type == DataType.Double ? 4 : 2);
 }

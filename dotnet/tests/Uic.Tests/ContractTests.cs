@@ -378,7 +378,7 @@ internal static class ContractTests
                         Id = "temp",
                         Name = "温度",
                         Address = Address.Register("holding", 0),
-                        DataType = DataType.Float64,
+                        DataType = DataType.Double,
                         Unit = "°C",
                     },
                     new()
@@ -1387,7 +1387,7 @@ internal static class ContractTests
                         FailureThreshold = 1000,
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Symbol("plant/line1/temp"), DataType = DataType.Float64 },
+                            new() { Id = "p", Name = "p", Address = Address.Symbol("plant/line1/temp"), DataType = DataType.Double },
                         },
                     },
                 },
@@ -1698,7 +1698,7 @@ internal static class ContractTests
                     Id = p.Id,
                     Name = p.Name,
                     Address = Address.Register("holding", p.Addr),
-                    DataType = DataType.Float64,
+                    DataType = DataType.Double,
                 }).ToList(),
             };
 
@@ -1937,7 +1937,7 @@ internal static class ContractTests
                             new()
                             {
                                 Id = "temp", Name = "温度", Address = Address.Register("holding", 0),
-                                DataType = DataType.Float64, Unit = "°C",
+                                DataType = DataType.Double, Unit = "°C",
                             },
                             new()
                             {

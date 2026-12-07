@@ -293,7 +293,7 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
         {
             if (details.AddressExtendParam is PointRef point) points.Add(point);
             else if (details.AddressName is { } name)
-                points.Add(new PointRef(name, Address.Symbol(name), DataType.Float64, ByteOrder.ABCD, 1));
+                points.Add(new PointRef(name, Address.Symbol(name), DataType.Double, ByteOrder.ABCD, 1));
         }
         return points;
     }

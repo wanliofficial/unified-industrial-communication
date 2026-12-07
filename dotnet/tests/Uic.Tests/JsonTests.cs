@@ -92,6 +92,29 @@ internal static class JsonTests
             t.Equal($"\"{wire}\"", json, $"{type}: serialized as a wire name, not a number");
         }
 
+        // 旧线名必须原样可读：历史 Parquet 与旧配置写的就是这些名字，1c 不做数据迁移。
+        // bcd16/bcd32 已退出（Snet 无 BCD），历史样本按已解码的整数还原成 uint16/uint32。
+        t.Equal(DataType.Float, JsonEnum.ParseDataType("float32"), "legacy float32 keeps its meaning");
+        t.Equal(DataType.Double, JsonEnum.ParseDataType("float64"), "legacy float64 keeps its meaning");
+        t.Equal(DataType.ByteArray, JsonEnum.ParseDataType("bytes"), "legacy bytes maps to ByteArray");
+        t.Equal(DataType.UInt16, JsonEnum.ParseDataType("bcd16"), "legacy bcd16 reads back as uint16");
+        t.Equal(DataType.UInt32, JsonEnum.ParseDataType("bcd32"), "legacy bcd32 reads back as uint32");
+
+        // 写出去的名字也必须是这三个字面量，而不是「随便什么能自己读回来的名字」：
+        // 历史 Parquet 的 type 列、导出的配置、现场脚本里写死的就是 float32/float64/bytes。
+        // 若把它改成 double/bytearray，网关自己仍然自洽（往返通过），存量消费方却读不懂。
+        // 同理，别名在 Snet 里是不同枚举值，线名不能合并（Float 与 Single 各有一个）。
+        t.Equal("float32", JsonEnum.ToWire(DataType.Float), "Float still writes as float32");
+        t.Equal("float64", JsonEnum.ToWire(DataType.Double), "Double still writes as float64");
+        t.Equal("bytes", JsonEnum.ToWire(DataType.ByteArray), "ByteArray still writes as bytes");
+        t.Equal("single", JsonEnum.ToWire(DataType.Single), "the Single alias keeps its own wire name");
+        t.Equal("uint16", JsonEnum.ToWire(DataType.UInt16), "unaligned integer names stay lowercase");
+        t.Equal(DataType.Single, JsonEnum.ParseDataType("single"), "Single is not folded into Float");
+
+        t.Ok(!JsonEnum.TryParseDataType("no-such-type", out _), "unknown wire names are a parse failure");
+        t.Ok(JsonEnum.TryParseDataType("UInt16", out var u16) && u16 == DataType.UInt16,
+            "parsing is case-insensitive");
+
         foreach (var quality in Enum.GetValues<QualityType>())
         {
             var wire = JsonEnum.ToWire(quality);
@@ -111,7 +134,7 @@ internal static class JsonTests
         foreach (var value in new[]
                  {
                      DataValue.Number(DataType.UInt16, 42),
-                     DataValue.Number(DataType.Float64, -0.125),
+                     DataValue.Number(DataType.Double, -0.125),
                      DataValue.Boolean(true),
                      DataValue.String("运行"),
                      DataValue.DateTime(new DateTimeOffset(2026, 11, 5, 12, 47, 46, 123, TimeSpan.Zero)),
@@ -188,13 +211,13 @@ internal static class JsonTests
     /// </summary>
     private static Task DataValueArrayShape(TestContext t)
     {
-        var value = DataValue.Numbers(DataType.Float32, new double[] { 1.5, -2.25 });
+        var value = DataValue.Numbers(DataType.Float, new double[] { 1.5, -2.25 });
 
         var json = JsonSerializer.Serialize(value, JsonDefaults.Options);
         t.Equal("{\"type\":\"float32\",\"array\":[1.5,-2.25]}", json, "array shape");
 
         var back = JsonSerializer.Deserialize<DataValue>(json, JsonDefaults.Options)!;
-        t.Equal(DataType.Float32, back.Type, "type is the element type");
+        t.Equal(DataType.Float, back.Type, "type is the element type");
         t.Ok(back.IsArray, "the value round-trips as an array");
         t.Equal(2, back.Count, "element count");
         t.Close(1.5, back.NumberAt(0), 1e-9, "first element");
@@ -202,7 +225,7 @@ internal static class JsonTests
 
         // 标量的线上形态完全不变：旧消费者不需要任何改动。
         t.Equal("{\"type\":\"float32\",\"num\":1.5}",
-            JsonSerializer.Serialize(DataValue.Number(DataType.Float32, 1.5), JsonDefaults.Options),
+            JsonSerializer.Serialize(DataValue.Number(DataType.Float, 1.5), JsonDefaults.Options),
             "scalars keep their original shape");
 
         // 数组里混进 null / 字符串说明生产方有 bug，宁可整体不解析也不要少一个元素：
@@ -213,7 +236,7 @@ internal static class JsonTests
             "non-numeric array element is rejected");
 
         // 数组值参与写后回读比较：元素个数不同直接不等。
-        var shorter = DataValue.Numbers(DataType.Float32, new double[] { 1.5 });
+        var shorter = DataValue.Numbers(DataType.Float, new double[] { 1.5 });
         t.Ok(value.Matches(value), "identical arrays match");
         t.Ok(!value.Matches(shorter), "different element counts do not match");
 

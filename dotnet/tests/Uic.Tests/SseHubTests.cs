@@ -108,7 +108,7 @@ internal static class SseHubTests
         // 已关闭的订阅再发布不得抛异常：订阅者是在采集线程上被遍历的，
         // 一个已 Dispose 的队列写入失败不能让采集链路炸掉。
         hub.Publish(new Sample(
-            "d1", "p1", DataValue.Number(DataType.Float64, 1), QualityType.Normal, "°C",
+            "d1", "p1", DataValue.Number(DataType.Double, 1), QualityType.Normal, "°C",
             null, DateTimeOffset.UnixEpoch, 1));
         t.Equal(1, hub.ConnectionCount, "publishing after a close still sees the remaining subscriber");
 
@@ -143,7 +143,7 @@ internal static class SseHubTests
         public HubScope() => Subscription = Hub.Subscribe(Array.Empty<string>(), null, 15);
 
         public void Publish(ulong seq) => Hub.Publish(new Sample(
-            "d1", "p1", DataValue.Number(DataType.Float64, seq), QualityType.Normal, "°C",
+            "d1", "p1", DataValue.Number(DataType.Double, seq), QualityType.Normal, "°C",
             null, DateTimeOffset.UnixEpoch, seq));
 
         public void Dispose() => Subscription.Dispose();

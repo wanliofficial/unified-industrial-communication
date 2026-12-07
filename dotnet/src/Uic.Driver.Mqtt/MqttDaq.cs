@@ -465,7 +465,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
         return new Watch(point, topic, field);
     }
 
-    /// <summary>9 态 Quality → Snet 的 <c>QualityType</c>。Stale/Bad 同归 Exception。</summary>
+    /// <summary>驱动内部判定 → Snet 的 <c>QualityType</c>：沉默/坏值/解析失败都归 Exception（线上 bad）。</summary>
     private static SnetEnum.QualityType ToSnetQuality(QualityType quality) => quality switch
     {
         QualityType.Normal => SnetEnum.QualityType.Normal,

@@ -19,8 +19,8 @@ internal static class CodecTests
         tests.Add(new TestCase("codec/byte_order_roundtrip", ByteOrderRoundtrip));
         tests.Add(new TestCase("codec/byte_order_does_not_scramble_text", ByteOrderDoesNotScrambleText));
         tests.Add(new TestCase("codec/encode_rejects_out_of_range", EncodeRejectsOutOfRange));
+        tests.Add(new TestCase("codec/alias_types_share_bytes_and_keep_identity", AliasTypesShareBytes));
         tests.Add(new TestCase("codec/encode_rejects_overlong_text", EncodeRejectsOverlongText));
-        tests.Add(new TestCase("codec/bcd_roundtrip", BcdRoundtrip));
         tests.Add(new TestCase("codec/datetime_is_unix_milliseconds", DateTimeIsUnixMilliseconds));
         tests.Add(new TestCase("codec/window_rejects_invalid_spans", WindowRejectsInvalidSpans));
         tests.Add(new TestCase("codec/window_merges_and_measures", WindowMergesAndMeasures));
@@ -66,12 +66,12 @@ internal static class CodecTests
 
     private static Task ByteOrderEncodesAsExpected(TestContext t)
     {
-        var value = DataValue.Number(DataType.Float32, 1.5);
+        var value = DataValue.Number(DataType.Float, 1.5);
 
-        t.Equal("3FC00000", Hex(ValueCodec.Encode(value, DataType.Float32, ByteOrder.ABCD, 2)), "ABCD");
-        t.Equal("00003FC0", Hex(ValueCodec.Encode(value, DataType.Float32, ByteOrder.CDAB, 2)), "CDAB");
-        t.Equal("C03F0000", Hex(ValueCodec.Encode(value, DataType.Float32, ByteOrder.BADC, 2)), "BADC");
-        t.Equal("0000C03F", Hex(ValueCodec.Encode(value, DataType.Float32, ByteOrder.DCBA, 2)), "DCBA");
+        t.Equal("3FC00000", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.ABCD, 2)), "ABCD");
+        t.Equal("00003FC0", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.CDAB, 2)), "CDAB");
+        t.Equal("C03F0000", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.BADC, 2)), "BADC");
+        t.Equal("0000C03F", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.DCBA, 2)), "DCBA");
 
         return Task.CompletedTask;
     }
@@ -86,8 +86,8 @@ internal static class CodecTests
                          (DataType.UInt16, DataValue.Number(DataType.UInt16, 65000)),
                          (DataType.Int32, DataValue.Number(DataType.Int32, -2_000_000)),
                          (DataType.UInt32, DataValue.Number(DataType.UInt32, 4_000_000_000d)),
-                         (DataType.Float32, DataValue.Number(DataType.Float32, 3.25)),
-                         (DataType.Float64, DataValue.Number(DataType.Float64, -0.125)),
+                         (DataType.Float, DataValue.Number(DataType.Float, 3.25)),
+                         (DataType.Double, DataValue.Number(DataType.Double, -0.125)),
                      })
             {
                 var raw = ValueCodec.Encode(value, type, order, type.Registers());
@@ -125,9 +125,50 @@ internal static class CodecTests
         var blob = Convert.FromHexString("0102030405060708");
         foreach (var order in Enum.GetValues<ByteOrder>())
         {
-            var decoded = ValueCodec.Decode(blob, DataType.Bytes, order);
+            var decoded = ValueCodec.Decode(blob, DataType.ByteArray, order);
             t.Equal(Hex(blob), Hex(Convert.FromBase64String(decoded.Text!)),
                 $"{order}: a byte blob keeps its byte order");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 40 值里的六组别名（Single/Float、Short/Int16、Ushort/UInt16、Int/Int32、
+    /// Uint/UInt32、Long/Int64、Ulong/UInt64）在 Snet 里是**不同的枚举值**，但读写行为相同。
+    ///
+    /// 两条都要钉住，且方向相反：
+    /// - 只认 canonical 会让声明了别名的点位在编解码处直接 NotSupportedException（现场可配、跑不起来）；
+    /// - 把别名归一成 canonical 则往返「通过」但类型字段被改写，写回设备的声明与点表不一致，
+    ///   按 Single 解析的消费方对不上——所以断言解码结果的 <c>Type</c> 仍是声明的那一边。
+    /// </summary>
+    private static Task AliasTypesShareBytes(TestContext t)
+    {
+        (DataType Alias, DataType Canonical, double Value)[] pairs =
+        {
+            (DataType.Single, DataType.Float, 3.5),
+            (DataType.Short, DataType.Int16, -1234),
+            (DataType.Ushort, DataType.UInt16, 65_000),
+            (DataType.Int, DataType.Int32, -70_000),
+            (DataType.Uint, DataType.UInt32, 4_000_000_000),
+            (DataType.Long, DataType.Int64, -9_000_000_000),
+            (DataType.Ulong, DataType.UInt64, 18_000_000_000),
+        };
+
+        foreach (var (alias, canonical, value) in pairs)
+        {
+            var aliasBytes = ValueCodec.Encode(DataValue.Number(alias, value), alias, ByteOrder.ABCD, 0);
+            var canonicalBytes = ValueCodec.Encode(
+                DataValue.Number(canonical, value), canonical, ByteOrder.ABCD, 0);
+
+            t.Equal(Hex(canonicalBytes), Hex(aliasBytes),
+                $"{alias} and {canonical} put the same {value} on the wire");
+            t.Equal(canonical.Registers(), alias.Registers(),
+                $"{alias} occupies the same register window as {canonical}");
+
+            var decoded = ValueCodec.Decode(aliasBytes, alias, ByteOrder.ABCD, 1);
+            t.Equal(value, decoded.AsNumber(), $"{alias} decodes back to {value}");
+            t.Equal(alias, decoded.Type, $"{alias} keeps its own type instead of {canonical}");
         }
 
         return Task.CompletedTask;
@@ -148,15 +189,9 @@ internal static class CodecTests
         t.Throws<FormatException>(() => Encode(DataType.UInt32, -1, 2), "negative into uint32");
         t.Throws<FormatException>(() => Encode(DataType.UInt64, 1.9e19, 4), "uint64 overflow");
         t.Throws<FormatException>(() => Encode(DataType.Int64, 9.3e18, 4), "int64 overflow");
-        t.Throws<FormatException>(() => Encode(DataType.Float32, 1e300, 2), "double too large for float32");
-        t.Throws<FormatException>(() => Encode(DataType.Float64, double.NaN, 4), "nan is not a writable value");
-        t.Throws<FormatException>(() => Encode(DataType.Float32, double.PositiveInfinity, 2), "infinity is not writable");
-        // BCD 的位宽由寄存器数决定：(long)NaN 在 .NET 上得 0，不先校验就会静默写一个「0000」。
-        t.Throws<FormatException>(() => Encode(DataType.Bcd16, 10_000, 1), "bcd16 overflow");
-        t.Throws<FormatException>(() => Encode(DataType.Bcd16, -1, 1), "bcd16 cannot hold negatives");
-        t.Throws<FormatException>(() => Encode(DataType.Bcd32, 100_000_000, 2), "bcd32 overflow");
-        t.Throws<FormatException>(() => Encode(DataType.Bcd16, double.NaN, 1), "nan into bcd");
-
+        t.Throws<FormatException>(() => Encode(DataType.Float, 1e300, 2), "double too large for float32");
+        t.Throws<FormatException>(() => Encode(DataType.Double, double.NaN, 4), "nan is not a writable value");
+        t.Throws<FormatException>(() => Encode(DataType.Float, double.PositiveInfinity, 2), "infinity is not writable");
         // 边界值本身要能写：范围检查不能把合法的最大值一起挡掉。
         t.Equal("FFFF", Hex(Encode(DataType.UInt16, 65_535, 1)), "uint16 max");
         t.Equal("7FFF", Hex(Encode(DataType.Int16, 32_767, 1)), "int16 max");
@@ -176,7 +211,7 @@ internal static class CodecTests
             () => ValueCodec.Encode(DataValue.String("ABCDE"), DataType.String, ByteOrder.ABCD, 2),
             "5 chars into 2 registers");
         t.Throws<FormatException>(
-            () => ValueCodec.Encode(DataValue.Bytes(new byte[5]), DataType.Bytes, ByteOrder.ABCD, 2),
+            () => ValueCodec.Encode(DataValue.Bytes(new byte[5]), DataType.ByteArray, ByteOrder.ABCD, 2),
             "5 bytes into 2 registers");
 
         // 恰好装满与不足（补 0）都仍然合法。
@@ -186,21 +221,6 @@ internal static class CodecTests
         t.Equal("41420000",
             Hex(ValueCodec.Encode(DataValue.String("AB"), DataType.String, ByteOrder.ABCD, 2)),
             "short text is padded");
-
-        return Task.CompletedTask;
-    }
-
-    private static Task BcdRoundtrip(TestContext t)
-    {
-        t.Equal("1234", Hex(ValueCodec.Encode(DataValue.Number(DataType.Bcd16, 1234), DataType.Bcd16, ByteOrder.ABCD, 1)), "bcd16 1234");
-        t.Equal("99999999", Hex(ValueCodec.Encode(DataValue.Number(DataType.Bcd32, 99_999_999), DataType.Bcd32, ByteOrder.ABCD, 2)), "bcd32");
-
-        t.Equal(1234d, ValueCodec.Decode(Convert.FromHexString("1234"), DataType.Bcd16, ByteOrder.ABCD).AsNumber(), "decode bcd16");
-
-        // 非 BCD 半字节必须报错，不能静默造一个数出来。
-        t.Throws<FormatException>(
-            () => ValueCodec.Decode(Convert.FromHexString("1A34"), DataType.Bcd16, ByteOrder.ABCD),
-            "bcd with a non-decimal nibble");
 
         return Task.CompletedTask;
     }
@@ -349,8 +369,8 @@ internal static class CodecTests
             () => codec.DecodeWrite(new WriteCommand(coil, DataValue.Boolean(true)),
                 Convert.FromHexString("0500030000")), "FC05 coil echo says off");
 
-        var wide = new PointRef("p", Address.Register("holding", 4), DataType.Float32, ByteOrder.ABCD, 2);
-        var multi = new WriteCommand(wide, DataValue.Number(DataType.Float32, 1.5));
+        var wide = new PointRef("p", Address.Register("holding", 4), DataType.Float, ByteOrder.ABCD, 2);
+        var multi = new WriteCommand(wide, DataValue.Number(DataType.Float, 1.5));
         t.Equal("p", codec.DecodeWrite(multi, Convert.FromHexString("1000040002")).PointId, "FC16 echo matches");
         t.Throws<DriverException>(
             () => codec.DecodeWrite(multi, Convert.FromHexString("1000040003")), "FC16 quantity echo differs");
@@ -499,9 +519,9 @@ internal static class CodecTests
 
         foreach (var order in Enum.GetValues<ByteOrder>())
         {
-            var value = DataValue.Numbers(DataType.Float32, values);
-            var raw = ValueCodec.Encode(value, DataType.Float32, order, 2 * values.Length);
-            var decoded = ValueCodec.Decode(raw, DataType.Float32, order, values.Length);
+            var value = DataValue.Numbers(DataType.Float, values);
+            var raw = ValueCodec.Encode(value, DataType.Float, order, 2 * values.Length);
+            var decoded = ValueCodec.Decode(raw, DataType.Float, order, values.Length);
 
             t.Ok(decoded.IsArray, $"{order}: decoded value is an array");
             t.Equal(values.Length, decoded.Count, $"{order}: element count");
@@ -514,12 +534,12 @@ internal static class CodecTests
 
         // ABCD 的线上字节必须是逐元素的大端拼接，与手工计算一致。
         t.Equal("3FC00000C01000003E000000", Hex(ValueCodec.Encode(
-            DataValue.Numbers(DataType.Float32, values), DataType.Float32, ByteOrder.ABCD, 6)),
+            DataValue.Numbers(DataType.Float, values), DataType.Float, ByteOrder.ABCD, 6)),
             "ABCD array bytes");
 
         // CDAB 只交换每个元素内部的两个字，元素顺序不变。
         t.Equal("00003FC00000C01000003E00", Hex(ValueCodec.Encode(
-            DataValue.Numbers(DataType.Float32, values), DataType.Float32, ByteOrder.CDAB, 6)),
+            DataValue.Numbers(DataType.Float, values), DataType.Float, ByteOrder.CDAB, 6)),
             "CDAB array bytes are swapped per element");
 
         // uint16 数组占 3 个寄存器，读窗口按元素个数算。
@@ -558,7 +578,7 @@ internal static class CodecTests
         // 它们都没有「定宽元素」这个概念，不允许当数组。
         foreach (var type in new[]
                  {
-                     DataType.Bool, DataType.String, DataType.Bytes, DataType.DateTime,
+                     DataType.Bool, DataType.String, DataType.ByteArray, DataType.DateTime,
                  })
         {
             t.Ok(!type.SupportsArray(), $"{type} is not an array element type");
@@ -571,8 +591,7 @@ internal static class CodecTests
         foreach (var type in new[]
                  {
                      DataType.Int16, DataType.UInt16, DataType.Int32, DataType.UInt32,
-                     DataType.Int64, DataType.UInt64, DataType.Float32, DataType.Float64,
-                     DataType.Bcd16, DataType.Bcd32,
+                     DataType.Int64, DataType.UInt64, DataType.Float, DataType.Double,
                  })
         {
             t.Ok(type.SupportsArray(), $"{type} supports arrays");

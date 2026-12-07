@@ -70,14 +70,14 @@ internal static class PipelineTests
 
     private static Task ScaleAndOffset(TestContext t)
     {
-        var point = Point("temperature", DataType.Float64, scale: 0.1, offset: -5, unit: "°C");
+        var point = Point("temperature", DataType.Double, scale: 0.1, offset: -5, unit: "°C");
         var raw = new RawSample(point.Id, DataValue.Number(DataType.UInt16, 250), QualityType.Normal, null);
 
         var sample = Pipeline.Process(Device(point), point, raw, 1, DateTimeOffset.UtcNow);
 
         // 250 * 0.1 - 5 = 20
         t.Close(20, sample.Value.AsNumber(), 1e-9, "scaled value");
-        t.Equal(DataType.Float64, sample.Value.Type, "float point stays float after scaling");
+        t.Equal(DataType.Double, sample.Value.Type, "float point stays float after scaling");
         t.Equal("°C", sample.Unit, "unit is carried through");
         t.Equal(1UL, sample.Seq, "seq is carried through");
         t.Equal(QualityType.Normal, sample.Quality, "quality");
@@ -101,8 +101,8 @@ internal static class PipelineTests
 
     private static Task BadQualitySkipsScaling(TestContext t)
     {
-        var point = Point("flow", DataType.Float32, scale: 100);
-        var raw = new RawSample(point.Id, DataValue.Number(DataType.Float32, 1), QualityType.Exception, null, "read timed out");
+        var point = Point("flow", DataType.Float, scale: 100);
+        var raw = new RawSample(point.Id, DataValue.Number(DataType.Float, 1), QualityType.Exception, null, "read timed out");
 
         var sample = Pipeline.Process(Device(point), point, raw, 3, DateTimeOffset.UtcNow);
 
@@ -233,7 +233,7 @@ internal static class PipelineTests
     /// </summary>
     private static Task DeadbandPercentUsesRangeSpan(TestContext t)
     {
-        var point = Point("pct", DataType.Float64, deadband: 5,
+        var point = Point("pct", DataType.Double, deadband: 5,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 100);
         var previous = SampleOf(10, QualityType.Normal);
 
@@ -244,7 +244,7 @@ internal static class PipelineTests
         t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(15.1, QualityType.Normal), point),
             "5.1 of a 100-unit span crosses 5%");
 
-        var narrow = Point("pct", DataType.Float64, deadband: 5,
+        var narrow = Point("pct", DataType.Double, deadband: 5,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 10);
         t.Ok(Pipeline.ExceedsDeadband(previous, SampleOf(10.6, QualityType.Normal), narrow),
             "the same 5% on a 0-10 span is only 0.5 units");
@@ -258,7 +258,7 @@ internal static class PipelineTests
     /// </summary>
     private static Task DeadbandRateUsesElapsedTime(TestContext t)
     {
-        var point = Point("rate", DataType.Float64, deadband: 2, deadbandMode: DeadbandMode.Rate);
+        var point = Point("rate", DataType.Double, deadband: 2, deadbandMode: DeadbandMode.Rate);
         var t0 = new DateTimeOffset(2026, 11, 6, 8, 0, 0, TimeSpan.Zero);
         var previous = SampleAt(10, QualityType.Normal, t0);
 
@@ -283,7 +283,7 @@ internal static class PipelineTests
     /// </summary>
     private static Task DeadbandRateIgnoresAClockJump(TestContext t)
     {
-        var point = Point("rate", DataType.Float64, deadband: 2, deadbandMode: DeadbandMode.Rate);
+        var point = Point("rate", DataType.Double, deadband: 2, deadbandMode: DeadbandMode.Rate);
         var t0 = new DateTimeOffset(2026, 11, 6, 8, 0, 0, TimeSpan.Zero);
 
         // 单调上真实只过了 1 秒，墙钟却被前跳了一小时。
@@ -322,9 +322,9 @@ internal static class PipelineTests
         t.Close(5, sample.Value.NumberAt(1), 1e-9, "element 1 is scaled and rounded");
         t.Close(6, sample.Value.NumberAt(2), 1e-9, "element 2 is scaled and rounded");
 
-        var floating = Point("profile", DataType.Float64, scale: 2, offset: -1, count: 2);
+        var floating = Point("profile", DataType.Double, scale: 2, offset: -1, count: 2);
         var floatRaw = new RawSample(floating.Id,
-            DataValue.Numbers(DataType.Float64, new double[] { 1.5, -0.25 }), QualityType.Normal, null);
+            DataValue.Numbers(DataType.Double, new double[] { 1.5, -0.25 }), QualityType.Normal, null);
 
         var floats = Pipeline.Process(Device(floating), floating, floatRaw, 2, DateTimeOffset.UtcNow);
 
@@ -390,7 +390,7 @@ internal static class PipelineTests
     private static Task CachePublishConfiguredAppliesRule(TestContext t)
     {
         var cache = new PointCache();
-        var point = Point("pct", DataType.Float64, deadband: 10,
+        var point = Point("pct", DataType.Double, deadband: 10,
             deadbandMode: DeadbandMode.Percent, rangeMin: 0, rangeMax: 100);
 
         t.Ok(cache.PublishConfigured(SampleOf(10, QualityType.Normal), point), "the first sample reports");
@@ -471,7 +471,7 @@ internal static class PipelineTests
         => SampleAt(value, quality, DateTimeOffset.UtcNow);
 
     private static Sample SampleAt(double value, QualityType quality, DateTimeOffset at) => new(
-        "d", "p", DataValue.Number(DataType.Float64, value), quality, null, null, at, 1);
+        "d", "p", DataValue.Number(DataType.Double, value), quality, null, null, at, 1);
 
     /// <summary>
     /// 同时指定墙钟与单调时刻的样本：验证「Δt 用单调、墙钟可随意跳」。
@@ -479,6 +479,6 @@ internal static class PipelineTests
     /// 归一化到 ticks——与生产侧 <c>Sample.MonoAt</c> 的单位一致。
     /// </summary>
     private static Sample SampleAtMono(double value, DateTimeOffset wall, double monoSeconds) => new(
-        "d", "p", DataValue.Number(DataType.Float64, value), QualityType.Normal, null, null, wall, 1,
+        "d", "p", DataValue.Number(DataType.Double, value), QualityType.Normal, null, null, wall, 1,
         null, (long)(monoSeconds * TimeSpan.TicksPerSecond));
 }

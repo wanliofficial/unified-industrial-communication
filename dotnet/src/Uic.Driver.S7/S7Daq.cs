@@ -341,15 +341,15 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
     {
         var address = S7Address.Parse(point.Address);
 
-        if (point.DataType == Uic.Domain.DataType.Bool && address.IsBit)
+        if (point.DataType == DataType.Bool && address.IsBit)
             return new S7ReadItem(address, 1, true);
 
-        if (point.DataType == Uic.Domain.DataType.Bool && point.Address.Bit == -1)
+        if (point.DataType == DataType.Bool && point.Address.Bit == -1)
             throw DriverException.Address(Protocol, "encode",
                 $"{address.Describe()}: bool points need address.bit (0..7), or use a byte/word type");
 
         // 位访问但类型不是 bool：S7 的一位读回来只能是布尔，没有别的解释。
-        if (address.IsBit && point.DataType != Uic.Domain.DataType.Bool)
+        if (address.IsBit && point.DataType != DataType.Bool)
             throw DriverException.Address(Protocol, "encode",
                 $"{address.Describe()}: address.bit requires dataType bool, got {point.DataType}");
 
@@ -381,7 +381,7 @@ public sealed class S7Daq : DaqAbstract<S7Daq, S7Basics>
         var point = cmd.Point;
         var address = S7Address.Parse(point.Address);
 
-        if (point.DataType == Uic.Domain.DataType.Bool)
+        if (point.DataType == DataType.Bool)
         {
             if (!address.IsBit)
                 throw DriverException.Address(Protocol, "encode",

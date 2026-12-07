@@ -232,7 +232,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         {
             // 推送的值也按点位声明类型归一：驱动的 ResultValue 通常是装箱的 double，
             // 直接透传会让缩放/死区与北向类型名都错。
-            var type = points.TryGetValue(name, out var p) ? p.DataType : Uic.Domain.DataType.String;
+            var type = points.TryGetValue(name, out var p) ? p.DataType : DataType.String;
 
             var sample = new RawSample(
                 name,
@@ -317,7 +317,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
             {
                 // 1a：还没有用户配置的协议地址名，用点位 Id 兜底；1c 起 Point.AddressName 才是真身。
                 AddressName = p.Id,
-                AddressDataType = MapDataType(p.DataType),
+                AddressDataType = p.DataType,
                 // Snet 的 Length 是「元素个数」，标量为 1（与寄存器数无关，寄存器数随类型变）。
                 Length = (ushort)Math.Max(1, p.Elements),
                 // Snet 的 AddressDetails 只有名字/类型/元素数，表达不了 area/offset/bit/fileId、
@@ -330,33 +330,12 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         return new SnetData.Address { AddressArray = array };
     }
 
-    /// <summary>把 Snet 的 40 值数据类型映射回网关的 14 值写入模型。</summary>
-    public static SnetEnum.DataType MapDataType(Uic.Domain.DataType type) => type switch
-    {
-        Uic.Domain.DataType.Bool => SnetEnum.DataType.Bool,
-        Uic.Domain.DataType.Int16 => SnetEnum.DataType.Int16,
-        Uic.Domain.DataType.UInt16 => SnetEnum.DataType.UInt16,
-        Uic.Domain.DataType.Int32 => SnetEnum.DataType.Int32,
-        Uic.Domain.DataType.UInt32 => SnetEnum.DataType.UInt32,
-        Uic.Domain.DataType.Int64 => SnetEnum.DataType.Int64,
-        Uic.Domain.DataType.UInt64 => SnetEnum.DataType.UInt64,
-        Uic.Domain.DataType.Float32 => SnetEnum.DataType.Float,
-        Uic.Domain.DataType.Float64 => SnetEnum.DataType.Double,
-        Uic.Domain.DataType.String => SnetEnum.DataType.String,
-        // BCD 在 Snet 里没有独立类型，由驱动按数值类型自行换算。
-        Uic.Domain.DataType.Bcd16 => SnetEnum.DataType.UInt16,
-        Uic.Domain.DataType.Bcd32 => SnetEnum.DataType.UInt32,
-        Uic.Domain.DataType.Bytes => SnetEnum.DataType.ByteArray,
-        Uic.Domain.DataType.DateTime => SnetEnum.DataType.DateTime,
-        _ => SnetEnum.DataType.String,
-    };
-
     /// <summary>
     /// Snet 的 <c>AddressValue.ResultValue</c> 是 <c>object</c>；按点位声明的类型归一成
     /// <see cref="DataValue"/>。类型来自点位声明（不是 CLR 装箱类型）：驱动可能用 double
     /// 承载一个 uint16，值的 Type 仍应是 uint16，否则缩放/死区与北向类型名都会错。
     /// </summary>
-    public static DataValue? ToDataValue(object? value, Uic.Domain.DataType type)
+    public static DataValue? ToDataValue(object? value, DataType type)
     {
         switch (value)
         {
@@ -398,7 +377,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
     {
         if (value.Array is { } array) return array.ToArray();
         if (value.Bool is bool b) return b;
-        if (value.Type == Uic.Domain.DataType.Bytes && value.Text is string b64)
+        if (value.Type == DataType.ByteArray && value.Text is string b64)
             return Convert.FromBase64String(b64);
         if (value.Text is string s) return s;
         if (value.Num is double n) return n;

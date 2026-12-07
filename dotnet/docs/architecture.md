@@ -59,7 +59,7 @@
 | 项目 | 负责 | 明确不负责 |
 |---|---|---|
 | `Uic.Domain` | 配置模型、地址模型、数据类型、质量码、序列化契约 | 任何 I/O |
-| `Uic.Driver` | `IDriver` / `IConn` 接口、驱动元数据、错误分类、协议无关的 `ValueCodec`（字节序 / BCD / 数组） | 具体协议字节 |
+| `Uic.Driver` | `IDaq` 会话适配（`DaqSession`）、驱动元数据、错误分类、协议无关的 `ValueCodec`（字节序 / 数组 / 40 值数据类型编解码） | 具体协议字节 |
 | `Uic.Codec.Modbus` | PDU 编解码、CRC/LRC、批量窗口计算 | socket、重试 |
 | `Uic.Codec.S7` | TPKT/COTP 分帧、S7 PDU 编解码、区名与字节偏移解析 | socket、会话状态 |
 | `Uic.Codec.Bacnet` | BVLC/NPDU 封拆帧、BACnet 应用/上下文标签、ReadProperty/WriteProperty/Who-Is 编解码、对象标识符 | UDP socket、重试 |

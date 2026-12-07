@@ -320,7 +320,7 @@ public sealed class Point
     /// <summary>该点位实际占用的寄存器数，规划与编解码共用。</summary>
     public int RegisterCount()
     {
-        if (DataType is DataType.String or DataType.Bytes) return Math.Max(1, (Length + 1) / 2);
+        if (DataType is DataType.String or DataType.ByteArray) return Math.Max(1, (Length + 1) / 2);
 
         var elements = Count > 1 ? Count : 1;
         return Math.Max(1, DataType.Registers() * elements);

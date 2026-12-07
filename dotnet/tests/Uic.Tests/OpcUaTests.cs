@@ -421,7 +421,7 @@ internal static class OpcUaTests
                         Id = "temp",
                         Name = "温度",
                         Address = Address.Register("holding", 0),
-                        DataType = DataType.Float64,
+                        DataType = DataType.Double,
                         Unit = "°C",
                     },
                     new()

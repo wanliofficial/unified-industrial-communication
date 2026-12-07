@@ -26,7 +26,7 @@ public sealed record DataValue
     public static DataValue Boolean(bool value) => new() { Type = DataType.Bool, Bool = value };
     public static DataValue String(string value) => new() { Type = DataType.String, Text = value };
     public static DataValue Bytes(ReadOnlySpan<byte> value) =>
-        new() { Type = DataType.Bytes, Text = Convert.ToBase64String(value) };
+        new() { Type = DataType.ByteArray, Text = Convert.ToBase64String(value) };
 
     /// <summary>数组值。元素类型与点位声明的 <c>dataType</c> 一致。</summary>
     public static DataValue Numbers(DataType elementType, IReadOnlyList<double> values) =>
@@ -123,7 +123,7 @@ public sealed record DataValue
         ? Type switch
         {
             DataType.Bool => Bool?.ToString() ?? "null",
-            DataType.String or DataType.Bytes or DataType.DateTime => Text ?? "null",
+            DataType.String or DataType.ByteArray or DataType.DateTime => Text ?? "null",
             _ => Num?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? "null",
         }
         : "[" + string.Join(",", Array.Select(v =>
@@ -215,19 +215,26 @@ public sealed class DataValueConverter : JsonConverter<DataValue>
     }
 }
 
-/// <summary>枚举与线上表示（camelCase / snake_case 字符串）之间的稳定映射。</summary>
 /// <summary>
-/// 配置里的 <c>dataType</c> 与北向值里的 <c>type</c> 必须用同一个名字。
+/// 配置里的 <c>dataType</c> 与北向值里的 <c>type</c> 都必须走 <see cref="JsonEnum"/> 的同一套
+/// 线名白名单，不能落到默认枚举转换器：默认 camelCase 会产出 <c>"uInt16"</c>（与文档/历史的
+/// <c>"uint16"</c> 不一致），也不认识旧线名 <c>float32</c>/<c>float64</c>/<c>bytes</c>。
 ///
-/// 默认的 camelCase 枚举写法会产出 <c>"uInt16"</c>，而值与文档约定的是 <c>"uint16"</c>；
-/// 两者并存意味着脚本要记住两套拼写，迟早出错。这里统一到后者。
+/// 读侧用 <see cref="JsonEnum.TryParseDataType"/> 而非 <see cref="JsonEnum.ParseDataType"/>：
+/// 配置是用户输入，拼错的类型必须报错，不能被静默降级成 uint16。
 /// </summary>
 public sealed class DataTypeConverter : JsonConverter<DataType>
 {
     public override DataType Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        => reader.TokenType == JsonTokenType.String
-            ? JsonEnum.ParseDataType(reader.GetString() ?? string.Empty)
-            : (DataType)reader.GetInt32();
+    {
+        if (reader.TokenType == JsonTokenType.Number) return (DataType)reader.GetInt32();
+
+        var text = reader.GetString() ?? string.Empty;
+        if (!JsonEnum.TryParseDataType(text, out var type))
+            throw new JsonException($"unknown data type '{text}'");
+
+        return type;
+    }
 
     public override void Write(Utf8JsonWriter writer, DataType value, JsonSerializerOptions options)
         => writer.WriteStringValue(JsonEnum.ToWire(value));
@@ -235,44 +242,114 @@ public sealed class DataTypeConverter : JsonConverter<DataType>
 
 public static class JsonEnum
 {
+    /// <summary>
+    /// 40 个 Snet 数据类型 ↔ 稳定小写线名。
+    ///
+    /// 兼容旧线名：<c>float32</c>→Float、<c>float64</c>→Double、<c>bytes</c>→ByteArray
+    /// 保持原样，历史 Parquet 与旧配置不用迁移。别名（Float/Single、Int16/Short…）
+    /// 在 Snet 里是不相等的枚举值，因此各自有独立线名，绝不合并。
+    /// </summary>
     public static string ToWire(DataType t) => t switch
     {
+        DataType.None => "none",
+        DataType.Byte => "byte",
         DataType.Bool => "bool",
+        DataType.Double => "float64",
+        DataType.Float => "float32",
+        DataType.Single => "single",
+        DataType.Short => "short",
         DataType.Int16 => "int16",
+        DataType.Ushort => "ushort",
         DataType.UInt16 => "uint16",
+        DataType.Int => "int",
         DataType.Int32 => "int32",
+        DataType.Uint => "uint",
         DataType.UInt32 => "uint32",
+        DataType.Long => "long",
         DataType.Int64 => "int64",
+        DataType.Ulong => "ulong",
         DataType.UInt64 => "uint64",
-        DataType.Float32 => "float32",
-        DataType.Float64 => "float64",
-        DataType.String => "string",
-        DataType.Bcd16 => "bcd16",
-        DataType.Bcd32 => "bcd32",
-        DataType.Bytes => "bytes",
         DataType.DateTime => "datetime",
+        DataType.Date => "date",
+        DataType.Time => "time",
+        DataType.String => "string",
+        DataType.Char => "char",
+        DataType.ByteArray => "bytes",
+        DataType.BoolArray => "boolarray",
+        DataType.DoubleArray => "doublearray",
+        DataType.FloatArray => "floatarray",
+        DataType.SingleArray => "singlearray",
+        DataType.ShortArray => "shortarray",
+        DataType.Int16Array => "int16array",
+        DataType.UshortArray => "ushortarray",
+        DataType.UInt16Array => "uint16array",
+        DataType.IntArray => "intarray",
+        DataType.Int32Array => "int32array",
+        DataType.UintArray => "uintarray",
+        DataType.UInt32Array => "uint32array",
+        DataType.LongArray => "longarray",
+        DataType.Int64Array => "int64array",
+        DataType.UlongArray => "ulongarray",
+        DataType.UInt64Array => "uint64array",
         _ => "uint16",
     };
 
     // 大小写不敏感：旧版本配置写的是 "uInt16"，不能因为一次改名就拒绝启动。
-    public static DataType ParseDataType(string s) => s.Trim().ToLowerInvariant() switch
+    // 旧线名 bcd16/bcd32 已退出（Snet 无 BCD 类型）：读历史时按已解码的整数
+    // 还原成 uint16/uint32，避免一条旧样本让整段查询失败。
+    public static bool TryParseDataType(string s, out DataType type)
     {
-        "bool" => DataType.Bool,
-        "int16" => DataType.Int16,
-        "uint16" => DataType.UInt16,
-        "int32" => DataType.Int32,
-        "uint32" => DataType.UInt32,
-        "int64" => DataType.Int64,
-        "uint64" => DataType.UInt64,
-        "float32" => DataType.Float32,
-        "float64" => DataType.Float64,
-        "string" => DataType.String,
-        "bcd16" => DataType.Bcd16,
-        "bcd32" => DataType.Bcd32,
-        "bytes" => DataType.Bytes,
-        "datetime" => DataType.DateTime,
-        _ => DataType.UInt16,
-    };
+        switch (s.Trim().ToLowerInvariant())
+        {
+            case "none": type = DataType.None; return true;
+            case "byte": type = DataType.Byte; return true;
+            case "bool": type = DataType.Bool; return true;
+            case "float64" or "double": type = DataType.Double; return true;
+            case "float32" or "float": type = DataType.Float; return true;
+            case "single": type = DataType.Single; return true;
+            case "short": type = DataType.Short; return true;
+            case "int16": type = DataType.Int16; return true;
+            case "ushort": type = DataType.Ushort; return true;
+            case "uint16": type = DataType.UInt16; return true;
+            case "int": type = DataType.Int; return true;
+            case "int32": type = DataType.Int32; return true;
+            case "uint": type = DataType.Uint; return true;
+            case "uint32": type = DataType.UInt32; return true;
+            case "long": type = DataType.Long; return true;
+            case "int64": type = DataType.Int64; return true;
+            case "ulong": type = DataType.Ulong; return true;
+            case "uint64": type = DataType.UInt64; return true;
+            case "datetime": type = DataType.DateTime; return true;
+            case "date": type = DataType.Date; return true;
+            case "time": type = DataType.Time; return true;
+            case "string": type = DataType.String; return true;
+            case "char": type = DataType.Char; return true;
+            case "bytes" or "bytearray": type = DataType.ByteArray; return true;
+            case "boolarray": type = DataType.BoolArray; return true;
+            case "doublearray": type = DataType.DoubleArray; return true;
+            case "floatarray": type = DataType.FloatArray; return true;
+            case "singlearray": type = DataType.SingleArray; return true;
+            case "shortarray": type = DataType.ShortArray; return true;
+            case "int16array": type = DataType.Int16Array; return true;
+            case "ushortarray": type = DataType.UshortArray; return true;
+            case "uint16array": type = DataType.UInt16Array; return true;
+            case "intarray": type = DataType.IntArray; return true;
+            case "int32array": type = DataType.Int32Array; return true;
+            case "uintarray": type = DataType.UintArray; return true;
+            case "uint32array": type = DataType.UInt32Array; return true;
+            case "longarray": type = DataType.LongArray; return true;
+            case "int64array": type = DataType.Int64Array; return true;
+            case "ulongarray": type = DataType.UlongArray; return true;
+            case "uint64array": type = DataType.UInt64Array; return true;
+            case "bcd16": type = DataType.UInt16; return true;
+            case "bcd32": type = DataType.UInt32; return true;
+            default: type = DataType.UInt16; return false;
+        }
+    }
+
+    /// <summary>读历史/北向输入用：未知名字降级为 uint16（前向兼容），不抛。</summary>
+    public static DataType ParseDataType(string s)
+        => TryParseDataType(s, out var type) ? type : DataType.UInt16;
 
     public static string ToWire(QualityType q) => q switch
     {

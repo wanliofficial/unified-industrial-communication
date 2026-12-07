@@ -150,8 +150,10 @@ public static class PointCsv
             var dataTypeText = Field("dataType") ?? Field("datatype");
             var dataType = DataType.UInt16;
 
+            // 走与配置/历史同一个映射器：兼容旧线名（float32/float64/bytes/bcd16…），
+            // 同时接受 40 值的新名字（single/short/uint16array…），不各维护一套白名单。
             if (!string.IsNullOrWhiteSpace(dataTypeText) &&
-                !Enum.TryParse(dataTypeText, ignoreCase: true, out dataType))
+                !JsonEnum.TryParseDataType(dataTypeText, out dataType))
             {
                 problems.Add(new ValidationProblem($"line {line}.dataType",
                     $"unknown data type '{dataTypeText}'"));

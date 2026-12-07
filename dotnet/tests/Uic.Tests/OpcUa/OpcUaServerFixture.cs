@@ -121,7 +121,7 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
                 Id = "temp",
                 Name = "温度",
                 Address = Address.Register("holding", 0),
-                DataType = DataType.Float64,
+                DataType = DataType.Double,
             },
             new()
             {
@@ -160,7 +160,7 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
                 Id = "wave",
                 Name = "波形",
                 Address = Address.Register("holding", 0),
-                DataType = DataType.Float64,
+                DataType = DataType.Double,
             },
         },
     };

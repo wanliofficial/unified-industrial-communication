@@ -171,7 +171,7 @@ internal static class OpcUaClientTests
 
     private static Task VariantDecodesScalars(TestContext t)
     {
-        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float32,
+        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
             ByteOrder.ABCD, 2);
         t.Close(12.5, OpcUaValues.Decode(new Variant(12.5f), f32).AsNumber(), 1e-6,
             "float32 keeps its value");
@@ -202,7 +202,7 @@ internal static class OpcUaClientTests
         t.Equal(stamp, at.UtcDateTime, "the instant is preserved");
         t.Equal(DateTimeKind.Utc, at.UtcDateTime.Kind, "the timestamp is UTC, not local");
 
-        var blob = new PointRef("blob", Address.Symbol("ns=2;s=Blob"), DataType.Bytes,
+        var blob = new PointRef("blob", Address.Symbol("ns=2;s=Blob"), DataType.ByteArray,
             ByteOrder.ABCD, 0);
         var arrayPoint = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.UInt16,
             ByteOrder.ABCD, 2, Count: 3);
@@ -220,7 +220,7 @@ internal static class OpcUaClientTests
 
     private static Task VariantDecodesArrays(TestContext t)
     {
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float32,
+        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
             ByteOrder.ABCD, 2, Count: 3);
 
         var decoded = OpcUaValues.Decode(new Variant(new[] { 1f, 2f, 3f }), array);
@@ -237,9 +237,9 @@ internal static class OpcUaClientTests
 
     private static Task VariantRejectsShapeMismatch(TestContext t)
     {
-        var scalar = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float32,
+        var scalar = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
             ByteOrder.ABCD, 2);
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float32,
+        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
             ByteOrder.ABCD, 2, Count: 3);
         var u16 = new PointRef("speed", Address.Symbol("ns=2;s=Speed"), DataType.UInt16,
             ByteOrder.ABCD, 2);
@@ -278,10 +278,10 @@ internal static class OpcUaClientTests
 
     private static Task EncodeWritesValues(TestContext t)
     {
-        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float32,
+        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
             ByteOrder.ABCD, 2);
 
-        var encoded = OpcUaValues.Encode(DomainValue.Number(DataType.Float32, 4.5), f32);
+        var encoded = OpcUaValues.Encode(DomainValue.Number(DataType.Float, 4.5), f32);
         t.Equal(typeof(float), encoded.Value.GetType(), "float32 writes as a CLR float, not a double");
         t.Close(4.5, (float)encoded.Value, 1e-6, "the value survives encoding");
 
@@ -295,22 +295,22 @@ internal static class OpcUaClientTests
             "an out-of-range write is rejected");
         t.Equal(ErrorKind.Address, outOfRange.Kind, "an out-of-range write is an address error");
 
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float32,
+        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
             ByteOrder.ABCD, 2, Count: 3);
 
         var encodedArray = OpcUaValues.Encode(
-            DomainValue.Numbers(DataType.Float32, new double[] { 1, 2, 3 }), array);
+            DomainValue.Numbers(DataType.Float, new double[] { 1, 2, 3 }), array);
 
         t.Equal(typeof(float[]), encodedArray.Value.GetType(),
             "an array writes as float[]; double[] would be BadTypeMismatch on a Float32 node");
         t.Equal(3, ((float[])encodedArray.Value).Length, "all elements are written");
 
         t.Throws<DriverException>(
-            () => OpcUaValues.Encode(DomainValue.Numbers(DataType.Float32, new double[] { 1, 2 }), array),
+            () => OpcUaValues.Encode(DomainValue.Numbers(DataType.Float, new double[] { 1, 2 }), array),
             "a short array is rejected before it reaches the wire");
 
         t.Throws<DriverException>(
-            () => OpcUaValues.Encode(DomainValue.Number(DataType.Float32, 1), array),
+            () => OpcUaValues.Encode(DomainValue.Number(DataType.Float, 1), array),
             "a scalar cannot be written into an array point");
 
         // 反向也不许：数组值写进标量点位。§3.4「写」行说「越界/类型不符在发到线上之前就被拒绝」，
@@ -318,22 +318,16 @@ internal static class OpcUaClientTests
         // 会退化成 AsNumber() 取 0、把 0 写进标量节点（既不报错、也读不到传入的数组），
         // 客户端还以为写成功了。
         var arrayInto = t.Throws<DriverException>(
-            () => OpcUaValues.Encode(DomainValue.Numbers(DataType.Float32, new double[] { 1, 2 }), f32),
+            () => OpcUaValues.Encode(DomainValue.Numbers(DataType.Float, new double[] { 1, 2 }), f32),
             "an array cannot be written into a scalar point before it reaches the wire");
         t.Equal(ErrorKind.Address, arrayInto.Kind, "writing an array into a scalar point is an address error");
-
-        var bcd = new PointRef("bcd", Address.Symbol("ns=2;s=Bcd"), DataType.Bcd16, ByteOrder.ABCD, 2);
-        var unsupported = t.Throws<DriverException>(
-            () => OpcUaValues.Encode(DomainValue.Number(DataType.Bcd16, 12), bcd),
-            "BCD has no OPC UA representation");
-        t.Equal(ErrorKind.Unsupported, unsupported.Kind, "BCD is reported as unsupported");
 
         return Task.CompletedTask;
     }
 
     private static Task SampleKeepsDeviceTimestamp(TestContext t)
     {
-        var point = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float32,
+        var point = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
             ByteOrder.ABCD, 2);
 
         var source = new DateTime(2026, 5, 6, 7, 8, 9, DateTimeKind.Utc);

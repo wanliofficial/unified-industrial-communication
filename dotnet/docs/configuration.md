@@ -339,7 +339,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 | `unit` | — | 单位，原样带到北向 |
 | `writable` | `true` | 只读点位在驱动层就被拒，不会发到线上 |
 | `enabled` | `true` | |
-| `length` | `0` | `string`/`bytes` 的字节长度（1..1024） |
+| `length` | `0` | `string`/`bytes` 的字节长度（1..1024；CSV 列名 `byteLength`） |
 | `count` | `0` | 数组元素个数：`0`/`1` 表示标量，`> 1` 表示定长数组，见下 |
 
 ### 点位周期
@@ -552,18 +552,49 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 - **类型以本地点表为准**：信封里的 `type` 只用于取值，最终按点位声明的 `dataType`
   转换；装不下（例如 `"abc"` 转 `float64`）落 `address_error`，不静默截断。
 - **数组**：`count > 1` 时要求载荷里是等长 JSON 数组，元素类型与点位一致。
-- **质量语义**：从未收到报文、或超过 `staleAfterSeconds` 没有新报文 → `stale`；
-  值保留最后一条读数，便于界面显示。连续多轮 `stale` 会计入设备熔断——一台
-  「连着但永远没数据」的设备应当进入降级，而不是看起来正常。
+- **质量语义**：从未收到报文、或超过 `staleAfterSeconds` 没有新报文 → `Exception`
+  折成线上 `bad`（6 态里没有独立的 `stale`）；值保留最后一条读数，便于界面显示，
+  原因写在样本的 `message`。连续多轮坏值会计入设备熔断——一台「连着但永远没数据」
+  的设备应当进入降级，而不是看起来正常。
 - **只读**：`Capabilities.Write = unsupported`。需要下行控制时，应发布到设备的
   命令主题，而不是指望驱动写点位。
 
 ### 数据类型
 
-`bool`、`int16`、`uint16`、`int32`、`uint32`、`int64`、`uint64`、
-`float32`、`float64`、`string`、`bcd16`、`bcd32`、`bytes`、`datetime`。
+自建 Snet 体系后，`dataType` 采用 Snet 的 40 值集合（标量 23 + 数组 17）。常用标量：
 
-写法和北向值里的 `type` 完全一样（小写）。旧版本配置文件里的 `uInt16` 之类的拼写仍能读入。
+| 线名 | Snet 值 | 说明 |
+|---|---|---|
+| `bool` | `Bool` | 按位寻址，占 1 位 |
+| `byte` | `Byte` | 单字节无符号 |
+| `int16` / `short` | `Int16` / `Short` | 别名：读写相同、枚举不等 |
+| `uint16` / `ushort` | `UInt16` / `Ushort` | 别名同上；`uint16` 是默认类型 |
+| `int32` / `int` | `Int32` / `Int` | 别名同上 |
+| `uint32` / `uint` | `UInt32` / `Uint` | 别名同上 |
+| `int64` / `long` | `Int64` / `Long` | 别名同上 |
+| `uint64` / `ulong` | `UInt64` / `Ulong` | 别名同上 |
+| `float32` / `float` | `Float` | 别名同上；线名沿用历史的 `float32` |
+| `float64` / `double` | `Double` | 别名同上；线名沿用历史的 `float64` |
+| `single` | `Single` | `Float` 的别名，但**不合并**（见下） |
+| `string` | `String` | 需配 `length`，按 ASCII 原样收发 |
+| `bytes` | `ByteArray` | 需配 `length`；线名沿用历史的 `bytes`，不是 `bytearray` |
+| `datetime` / `date` / `time` | `DateTime` / `Date` / `Time` | 线上是 int64 Unix 毫秒 |
+| `char` | `Char` | 单 UTF-16 码元 |
+
+数组类型用「元素名 + `array`」书写：`boolarray`、`uint16array`、`floatarray`、
+`singlearray`、`int32array`……共 16 种（布尔到无符号 64 位各一组，含别名）。数组点位仍需
+`count` 表达元素个数，`dataType` 只决定元素类型与宽度。
+
+**别名不合并**：Snet 里 `Float` 与 `Single`、`Int16` 与 `Short` 等六组是**不同的枚举值**，
+读写行为相同但不相等。网关两边都认，且解码后保留声明的那一边（写回设备的类型字段一致）。
+不要因为「看起来等价」就把点位声明的 `single` 改成 `float`——数值一样，契约不一样。
+
+**BCD 已退出**：`bcd16`/`bcd32` 不再支持（Snet 无 BCD 类型）。读旧历史/旧配置时，
+这两个名字分别折成 `uint16`/`uint32`（历史样本存的是已解码的整数），不会让一段查询失败；
+但新配置写它们没有意义，请改用整数类型 + 设备侧换算。
+
+写法和北向值里的 `type` 完全一样（小写）。旧版本配置文件里的 `uInt16` 之类的拼写、
+以及旧线名 `float32`/`float64`/`bytes` 都能读入；未知名字会直接报错，不会静默降级成 `uint16`。
 
 `datetime` 固定占 4 个寄存器，线上编码是有符号 64 位 Unix 毫秒（UTC），字节序同样受
 `byteOrder` 影响；北向值用 ISO-8601 UTC 文本（`2026-11-05T12:47:46.123Z`）表示，
@@ -581,8 +612,8 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 - 用**元素个数**而不是「占用寄存器数」：后者随类型变化（`uint16` 是 1 个寄存器、
   `float64` 是 4 个），写点表的人得自己乘一遍，乘错就整段读偏。
   实际窗口由类型推导：上面这个点位占 `4 × 2 = 8` 个寄存器。
-- 只有**定宽数值类型**能成数组（含 `bcd16`/`bcd32`）。`bool` 按位寻址、
-  `string`/`bytes` 靠 `length`、`datetime` 的线上值不是数字，`count > 1` 会被校验拒绝。
+- 只有**定宽数值类型**能成数组。`bool` 按位寻址、
+  `string`/`bytes` 靠 `length`、`datetime`/`date`/`time` 的线上值不是数字，`count > 1` 会被校验拒绝。
 - 单个点位最多 125 个寄存器（Modbus 单次读的硬限制），超了必须拆成多个点位。
 - 编解码**逐元素**套 `byteOrder`，不做整段反转：`cdab` 的 2 元素 `float32`
   是「每个元素各自字交换」，不是把 4 个字整体反转。

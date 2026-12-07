@@ -51,7 +51,7 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
             // 探活读一个保持寄存器：读成功即链路与会话都可用。用固定 ABCD/uint16：
             // 只关心「能不能收发」，值本身与点位字节序无关。
             var probe = new PointRef("_probe", Address.Register("holding", 0, 1),
-                Uic.Domain.DataType.UInt16, ByteOrder.ABCD, 1);
+                DataType.UInt16, ByteOrder.ABCD, 1);
 
             var pdu = _codec.EncodeRead(new[] { probe });
             var response = await RoundTripAsync(pdu, token).ConfigureAwait(false);

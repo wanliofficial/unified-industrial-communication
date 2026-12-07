@@ -397,7 +397,7 @@ internal static class GoldenTests
     private static DataValue ToDataValue(GoldenExpect e, DataType type) => type switch
     {
         DataType.Bool => DataValue.Boolean(e.Bool ?? false),
-        DataType.String or DataType.Bytes => DataValue.String(e.Text ?? string.Empty),
+        DataType.String or DataType.ByteArray => DataValue.String(e.Text ?? string.Empty),
         _ when e.Array is { Length: > 0 } items => DataValue.Numbers(type, items),
         _ => DataValue.Number(type, e.Num ?? 0),
     };
@@ -442,7 +442,7 @@ internal static class GoldenTests
                 t.Equal(e.Bool ?? false, sample.Value.Bool ?? false, $"{e.Point}: bool value");
                 break;
 
-            case DataType.String or DataType.Bytes:
+            case DataType.String or DataType.ByteArray:
                 t.Equal(e.Text ?? string.Empty, sample.Value.Text ?? string.Empty, $"{e.Point}: text value");
                 break;
 

@@ -26,8 +26,10 @@ internal static class ConfigFeatureTests
         tests.Add(new TestCase("csv/imports_point_interval", ImportPointInterval));
         tests.Add(new TestCase("csv/imports_array_count", ImportArrayCount));
         tests.Add(new TestCase("csv/rejects_non_register_addressing", RejectsNonRegisterAddressing));
+        tests.Add(new TestCase("csv/accepts_wire_names_and_rejects_unknown_type", CsvDataTypeNames));
         tests.Add(new TestCase("config/deadband_and_range_rules", DeadbandAndRangeRules));
         tests.Add(new TestCase("config/array_count_rules", ArrayCountRules));
+        tests.Add(new TestCase("config/accepts_wire_names_and_rejects_unknown_type", ConfigDataTypeNames));
         tests.Add(new TestCase("config/migration_is_explicit_and_versioned", MigrationIsExplicitAndVersioned));
         tests.Add(new TestCase("config/migration_rejects_non_string_legacy_fields", MigrationRejectsNonStringLegacyFields));
         tests.Add(new TestCase("config/migrates_v0_legacy_shapes", MigratesLegacyShapes));
@@ -88,7 +90,7 @@ internal static class ConfigFeatureTests
             t.Equal($"meter-{i}", device.Id, "the id placeholder is rendered");
             t.Equal($"m-{i}", device.Name, "a placeholder inside a longer string is rendered");
             t.Equal(i * 10, device.Points[0].Address.Offset, "an int placeholder becomes a JSON number");
-            t.Equal(DataType.Float32, device.Points[0].DataType, "the rest of the skeleton is preserved");
+            t.Equal(DataType.Float, device.Points[0].DataType, "the rest of the skeleton is preserved");
 
             t.Ok(ids.Add(device.Id), $"device id {device.Id} is unique");
         }
@@ -385,6 +387,76 @@ internal static class ConfigFeatureTests
         "\"address\": { \"kind\": \"register\", \"area\": \"holding\", \"offset\": 0 }";
 
     /// <summary>
+    /// JSON 配置里的 <c>dataType</c> 同样必须读得懂线名、且拼错要报错。
+    ///
+    /// 线和 CSV 是同一个坑：配置写入用 <c>JsonEnum.ToWire</c>（<c>"float32"</c>），
+    /// 读回若走默认枚举转换器就只认 <c>"Float"</c>——网关能存、重启读不回来。
+    /// 而「未知名字静默降级成 uint16」会把一个 float 点位按整数读，值看着合法但错位。
+    /// </summary>
+    private static Task ConfigDataTypeNames(TestContext t)
+    {
+        static string Document(string point) => """
+            {
+              "schemaVersion": 1,
+              "site": "types",
+              "channels": [{ "id": "ch", "protocol": "virtual", "transport": "none" }],
+              "devices": [{
+                "id": "d1", "channelId": "ch", "interval": "1s",
+                "points": [ { POINT } ]
+              }]
+            }
+            """.Replace("POINT", point);
+
+        static string PointJson(string extra) => $"\"id\": \"p\", {TestPointAddress}{extra}";
+
+        // 写出去的名字必须能读回来：这就是保存 → 重启 → 采集的日常路径。
+        // bytes 需要显式 length（长度是配置的一部分，不是类型能推出来的）。
+        var samples = new (DataType Type, string Extra)[]
+        {
+            (DataType.Float, string.Empty),
+            (DataType.Double, string.Empty),
+            (DataType.ByteArray, ", \"length\": 4"),
+            (DataType.UInt16, string.Empty),
+        };
+
+        foreach (var (type, extra) in samples)
+        {
+            var wire = JsonEnum.ToWire(type);
+            var parsed = ConfigStore.Parse(
+                Document(PointJson($", \"dataType\": \"{wire}\"{extra}")), "inline.json");
+            t.Equal(type, parsed.Devices[0].Points[0].DataType,
+                $"'{wire}' written by the gateway reads back as {type}");
+        }
+
+        // 旧配置里的名字（float32/float64）与 40 值里的别名（single）都照读。
+        var legacy = ConfigStore.Parse(Document(PointJson(", \"dataType\": \"float64\"")), "inline.json");
+        t.Equal(DataType.Double, legacy.Devices[0].Points[0].DataType, "legacy float64 still loads");
+
+        // 数组线名落成 Snet 的数组枚举，寄存器数按「元素宽度 × 个数」算：
+        // uint16array × 3 = 3 个寄存器。若 ElementType 把 uint16array 当成 float，
+        // 就变成 6 个——读窗口会比点位实际占用的多一倍，读回的值整体错位。
+        var array = ConfigStore.Parse(
+            Document(PointJson(", \"dataType\": \"uint16array\", \"count\": 3")), "inline.json");
+        t.Equal(DataType.UInt16Array, array.Devices[0].Points[0].DataType,
+            "an array wire name lands on the Snet array value, not the scalar");
+        t.Equal(3, array.Devices[0].Points[0].RegisterCount(),
+            "uint16array x 3 occupies 3 registers (element width comes from ElementType)");
+
+        try
+        {
+            ConfigStore.Parse(Document(PointJson(", \"dataType\": \"flaot32\"")), "inline.json");
+            t.Fail("a misspelled dataType must not be accepted");
+        }
+        catch (ConfigException ex)
+        {
+            t.Contains(string.Join("; ", ex.Problems), "flaot32",
+                "the error names the offending value instead of silently using uint16");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
     /// 数组维度的配置规则。
     ///
     /// 三条都必须拒绝：非数值元素类型（bool 按位、string 靠 length、datetime 线上不是数字）、
@@ -499,6 +571,50 @@ internal static class ConfigFeatureTests
 
         t.Ok(!garbage.Ok, "a non-numeric count is rejected");
         t.Contains(string.Join("; ", garbage.Problems), "line 2", "the problem points at the row");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 点表 CSV 的 <c>dataType</c> 是用户输入：必须读得懂线名（<c>float32</c> / <c>uint16</c>
+    /// / <c>bytes</c> 以及 40 值里的 <c>single</c> / <c>uint16array</c>），拼错时必须报错。
+    ///
+    /// 两条都容易破：只认枚举名（<c>Float</c>）会让「北向导出 → CSV 导入」自相矛盾——
+    /// 导出的就是 <c>float32</c>，导回来却说不认识；而把未知名字静默降级成 <c>uint16</c>
+    /// 更糟：一个 float 点位会按整数解码，读出一个看着合法、实际错位的数（4660 之类），
+    /// 现场只会去怀疑传感器。所以这里同时钉住「旧线名可读」与「未知名字必须报错」。
+    /// </summary>
+    private static Task CsvDataTypeNames(TestContext t)
+    {
+        var ok = PointCsv.Import("""
+                                 id,address,dataType,byteLength
+                                 f32,holding:0,float32,
+                                 f64,holding:2,float64,
+                                 raw,holding:4,bytes,8
+                                 single,holding:5,single,
+                                 words,holding:6,uint16array,
+                                 """, Array.Empty<Point>(), "d1");
+
+        t.Ok(ok.Ok, $"wire names and Snet names are both accepted: {string.Join("; ", ok.Problems)}");
+        t.Equal(DataType.Float, ok.Points.Single(p => p.Id == "f32").DataType,
+            "float32 keeps meaning Float");
+        t.Equal(DataType.Double, ok.Points.Single(p => p.Id == "f64").DataType,
+            "float64 keeps meaning Double");
+        t.Equal(DataType.ByteArray, ok.Points.Single(p => p.Id == "raw").DataType,
+            "bytes keeps meaning ByteArray");
+        t.Equal(DataType.Single, ok.Points.Single(p => p.Id == "single").DataType,
+            "an alias is its own Snet value, not folded into Float");
+        t.Equal(DataType.UInt16Array, ok.Points.Single(p => p.Id == "words").DataType,
+            "array names are recognised");
+
+        var typo = PointCsv.Import("""
+                                   id,address,dataType
+                                   bad,holding:0,flaot32
+                                   """, Array.Empty<Point>(), "d1");
+
+        t.Ok(!typo.Ok, "a misspelled type is rejected instead of becoming uint16");
+        t.Contains(string.Join("; ", typo.Problems), "line 2", "the problem points at the row");
+        t.Contains(string.Join("; ", typo.Problems), "flaot32", "the problem names the offending value");
 
         return Task.CompletedTask;
     }
@@ -677,7 +793,7 @@ internal static class ConfigFeatureTests
         t.Equal(TimeSpan.FromMilliseconds(500), added!.Interval, "the duration keeps its value");
         t.Equal(3, added.UnitId, "the unit id is kept");
         t.Equal(1, added.Points.Count, "the first point is present");
-        t.Equal(DataType.Float32, added.Points[0].DataType, "the data type is parsed");
+        t.Equal(DataType.Float, added.Points[0].DataType, "the data type is parsed");
         t.Equal("holding", added.Points[0].Address.Area, "the area is kept");
         t.Equal(20, added.Points[0].Address.Offset, "the offset is kept");
 

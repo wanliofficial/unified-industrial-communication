@@ -391,7 +391,7 @@ internal static class FaultTests
 
         // float32 寄存器里的 NaN（0x7FC00000）→ double.NaN，是「读数无效」的常见哨兵。
         cache.Publish(new Sample(
-            "d1", "p-nan", DataValue.Number(DataType.Float32, double.NaN), QualityType.Normal,
+            "d1", "p-nan", DataValue.Number(DataType.Float, double.NaN), QualityType.Normal,
             null, null, DateTimeOffset.UtcNow, 1), deadband: null);
 
         t.Equal(1d, metrics.CounterValue("uic_sample_encode_errors_total"),

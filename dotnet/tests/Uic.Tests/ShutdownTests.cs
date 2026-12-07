@@ -72,7 +72,7 @@ internal static class ShutdownTests
                                 {
                                     Id = "temp",
                                     Address = Address.Register("holding", 0),
-                                    DataType = DataType.Float64,
+                                    DataType = DataType.Double,
                                 },
                             },
                         },
@@ -142,7 +142,7 @@ internal static class ShutdownTests
                                 {
                                     Id = "temp",
                                     Address = Address.Register("holding", 0),
-                                    DataType = DataType.Float64,
+                                    DataType = DataType.Double,
                                 },
                             },
                         },
