@@ -574,18 +574,6 @@ internal static class OpcUaClientTests
         return Task.CompletedTask;
     }
 
-    // ------------------------------------------------------------------
-    // 驱动元数据
-    // ------------------------------------------------------------------
-
-    /// <summary>
-    /// OPC UA 客户端的能力声明此前只活在实现里：protocol-status.md §3.3 有记载、
-    /// <c>GET /api/v1/drivers</c> 会把它发给控制台前端生成表单，但没有任何用例守着它别漂移。
-    /// 这里把 Id / 角色 / 传输 / 寻址种类 / 能力四态 / 端点字段逐一钉住。
-    /// 重点钉住「订阅 Supported、位访问 Unsupported」：订阅是 OPC UA 区别于 Modbus/S7 的能力，
-    /// 位访问 unsupported 是因为 NodeId 映射不区分字节内位（位寻址留给 S7/Modbus）——
-    /// 这两个值悄悄改向，会被当成「已支持 / 已支持」的假功能。
-    /// </summary>
     private static void AssertNode(bool parsed, TestContext t, string what)
         => t.Ok(parsed, what);
 

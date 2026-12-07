@@ -2106,13 +2106,16 @@ internal static class ContractTests
                 "the built-in protocols are present");
 
             // 每条只有 id/name 两个字段，且 name 非空：这是端点收敛后的全部契约。
+            // 用「精确键集」而不是逐个否定 capabilities/configFields：后者漏掉一个新加的
+            // 自述字段就形同虚设，前者直接把「端点只能吐这两个键」钉死。
             foreach (var item in items.EnumerateArray())
             {
                 t.Ok(item.TryGetProperty("id", out _), "id is exposed");
                 t.Ok(item.TryGetProperty("name", out _), "name is exposed");
-                t.Ok(!item.TryGetProperty("capabilities", out _), "capabilities are no longer self-described");
-                t.Ok(!item.TryGetProperty("configFields", out _), "config fields are no longer self-described");
-                t.Ok(!item.TryGetProperty("sdkVersion", out _), "sdk version is no longer self-described");
+
+                var keys = item.EnumerateObject().Select(p => p.Name).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+                t.Equal("id,name", string.Join(",", keys),
+                    "the driver record is exactly id/name — capability metadata stays deleted");
             }
         });
     }

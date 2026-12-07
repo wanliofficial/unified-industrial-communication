@@ -495,17 +495,6 @@ internal static class S7LoopbackTests
 
     private static Task RunAsync(Func<Task> body) => body();
 
-    // ------------------------------------------------------------------
-    // 驱动元数据
-    // ------------------------------------------------------------------
-
-    /// <summary>
-    /// S7 的能力声明此前只活在实现里：protocol-status.md 有记载、<c>GET /api/v1/drivers</c>
-    /// 会把它发给控制台前端生成表单，但没有任何用例守着它别漂移。这里把 Id / 角色 /
-    /// 传输 / 寻址种类 / 能力四态逐一钉住——和 <c>bacnet/*</c> 的 MetadataDeclaresObjectAddressing 同范式。
-    /// 重点钉住「位访问 Supported、订阅 Unsupported」：前者是 S7 区别于 Modbus 的点，
-    /// 后者是「订阅只走 OPC UA / MQTT」边界的落实处，悄悄改成 Supported 会被当成已支持的功能。
-    /// </summary>
     private static Task LabelOutOfRangeIsRejected(TestContext t)
     {
         // 每条越界标签都点名是哪个、错在哪；消息带范围，运维一眼能定位。
