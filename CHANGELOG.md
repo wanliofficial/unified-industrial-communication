@@ -596,6 +596,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **新增寄存器 profile 驱动漏配点表策略，`uic import` 拒收基本地址**：`delta`/`wecon`/`xinje`/
+  `vigor`/`inovancelink`/`ineasy`/`xininternalnet` 这七个驱动在 4a02d31 之后落地，但
+  `internal/pointtable.PolicyFor` 没有为它们加分支，于是落到「未知协议」的 `WidthExplicit`
+  兜底：`d:100`（uint16）在导入期就报 `length is required for uint16 (protocol width is
+  unknown)`，`m:10`（bool）报 `bool point needs a bit`；此外 `td`/`tn`/`cn`/`tv`/`cv`/`sd`/`sm`
+  这些区名不在 `splitRegisterPrefix` 的全局并集里，会被当成**符号地址**（`kind=symbol`），再被
+  配置期「驱动只收 register」拒掉。按各驱动实际区表补 `PolicyFor`：delta/wecon/xinje/vigor/
+  inovancelink 用 `WidthRegisters` + `RegisterAreas` + `BitlessAreas`（位区 bool 整点一位、字区
+  bool 需位号）；ineasy/xininternalnet 的区名由设备配置决定（扁平寻址 / `labels.dataCodes` 键），
+  新增 `AddressPolicy.AnyRegisterArea` + `AnyAreaBitless` 接受任意 `[A-Za-z0-9_]+` 区名（含
+  `0x0A` 十六进制字节），由驱动在 Open 时校验。`splitRegisterPrefix` 补齐七个区名，但每个协议仍由
+  `RegisterAreas` 白名单裁决（别的协议写这些名字照样在导入期被拒）。
+  `TestPolicyForDeltaWeconXinje`/`TestPolicyForVigorInovancelink`/`TestPolicyForFreeAreaDrivers`/
+  `TestParseCSVRegisterProfileDrivers`（后者走完整 `ParseCSV` 路径，等价 `uic import`）。
 - **审计外发 panic 收敛测试的时序假红**：`TestAuditForwardLoopContainsPanic` 只轮询指标
   `uic_audit_forward_panics_total`，而 recover 里是**先 Inc 指标、后写日志**。测试一旦在
   「指标已 +1、日志尚未落」的中间态读到指标为 1，就立刻断言日志内容，于是间歇性报

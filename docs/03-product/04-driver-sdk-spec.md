@@ -9667,6 +9667,61 @@ comm_error」）。衡器写进去的、驱动解出来的共用同一套格式�
 | `pointtable` | `toledo` 走 `WidthNone + AllowSymbol`；字段名 `weight`/`status`/… 解析成 symbol 且 `Canonical` 往返一致；寄存器/对象/文件/计算/selector 地址在导入期拒绝；`length` 列在导入期拒绝；秤的字段名不被 modbus-tcp/s7/dlt645/cjt188/bacnet 收下 |
 | `cmd/uic` | `toledoRefs` 列拆分；`toledoDefaultType` 与驱动一致；`KnownSymbol` 大小写不敏感、非法字段名（中文/寄存器语法）连秤前拒绝；`printToledoFields` 全字段有说明；`hasFreshFrame` 以「至少一个非 comm_error」为判据（不是样本数>0）；`statsOf` 经可选接口取统计、驱动不实现时安全返回 false；`printToledoRaw` 打印收帧统计 + 原文 + 「读到字节但没成帧」提示；sim 起在 `127.0.0.1:4001` 后 `-probe`/默认/`-points`/`-json`/`-raw`/`-list` |
 
+### 3.10.29 国产 PLC 寄存器 profile 的点表策略（delta / wecon / xinje / vigor / inovancelink / ineasy / xininternalnet）
+
+这一组是「寄存器语义」的驱动：一条地址就是一个字（或一个位点），点表写
+`区名:偏移[.位号][:长度]`，与 Modbus 同形。它们的驱动实现（`internal/driver/*`
+或 `internal/codec/*`）在 4a02d31 之后落地，但 `pointtable.PolicyFor` 一度**漏配**
+这七个协议，导致 `uic import` 把最基本的 `d:100` 报成
+`length is required for uint16 (protocol width is unknown)`（落到「未知协议」的
+`WidthExplicit` 兜底），bool 点位则报 `bool point needs a bit`。本小节记录修复
+后的策略，防止再漏。
+
+#### 3.10.29.1 地址策略
+
+| 协议 | 字区（bool 需位号） | 位区（bool 整点一位） |
+|---|---|---|
+| `delta` | d / r / td / tc / tn / cn | m / s / y / t / c / x |
+| `wecon` | d / r / td / tv / tc / cv | m / s / t / c / x / y |
+| `xinje` | d | m / s / x / y |
+| `vigor` | d / sd / r / t / c | x / y / m / s / sm |
+| `inovancelink` | d / r / t / c | x / y / m / s |
+
+`Width` 统一为 `WidthRegisters`（16 位长度 1、32 位长度 2、64 位长度 4）；字区上
+的 bool 必须写位号（`d:100.3`，读整字取位），位区上的 bool 不需要（`m:10` 就是第
+10 个接点）。X/Y 八进制只是显示提示（`OctalLabel`），不改 offset，平台统一按十进制
+点序。
+
+#### 3.10.29.2 自由区名：`AnyRegisterArea` / `AnyAreaBitless`
+
+`ineasy`（EasyNet）与 `xininternalnet`（信捷 InternalNet）的区名**无法穷举**：
+前者是扁平寻址、区名只是标识（CLI 默认 `d`，帧里只有 3 字节地址）；后者是设备级
+`labels.dataCodes` 的键（任意符号，甚至 `0x0A` 这样的十六进制字节）。因此给
+`AddressPolicy` 增加两个开关：
+
+- `AnyRegisterArea`：`<area>:<offset>` 只要 area 是 `[A-Za-z0-9_]+` 就按寄存器解析，
+  area 小写后原样写入，交由驱动在 Open 时按 `dataCodes` / 扁平寻址校验。带连字符的
+  写法（`analog-input:1`）不会被误吞成寄存器。
+- `AnyAreaBitless`：**所有**区名的 bool 都不带位号（整点一位）。只与
+  `AnyRegisterArea` 搭配。
+
+固定区名的协议仍用 `RegisterAreas` / `BitlessAreas` 白名单，以便在导入期就拒绝写
+错的区名（`xx:1`、`nope:0`），而不是等每个采集周期返回 `address_error`。
+
+#### 3.10.29.3 `splitRegisterPrefix` 补齐区名
+
+上述驱动用到的 `td`/`tn`/`cn`（台达当前值）、`tv`/`cv`（维控别名）、`sd`/`sm`
+（丰炜特殊继电器）此前不在全局区名并集里，会被当成**符号地址**（`kind=symbol`），
+再被 `config` 期「驱动只收 register」拒掉。修复把七个区名并入 `splitRegisterPrefix`；
+每个协议仍由 `RegisterAreas` 白名单裁决，别的协议写这些名字照样在导入期被拒。
+
+#### 3.10.29.4 测试矩阵
+
+| 层 | 用例 |
+|---|---|
+| `pointtable` | `PolicyFor` 对七个协议都返回 `WidthRegisters` + `AllowRegister` 且不泄漏 symbol/object/file/computed/selector；每个协议的正向字区（16/32 位宽度）、位区 bool、字区位号 bool；反向：写错区名拒绝、字区 bool 缺位号拒绝；`ineasy`/`xininternalnet` 的任意标识区名、十六进制区名、带连字符写法拒绝 |
+| `cmd/uic` | `uic import` 用 `-protocol delta/wecon/xinje/vigor/inovancelink/ineasy/xininternalnet` 导入 `d:100` 类点表成功（此前报 `length is required`） |
+
 ### 3.11 计算点（`computed`）
 
 

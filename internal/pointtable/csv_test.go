@@ -50,6 +50,52 @@ func TestParseCSVValid(t *testing.T) {
 	}
 }
 
+// TestParseCSVRegisterProfileDrivers 是「uic import 对新增寄存器 profile 驱动
+// 全链路可用」的回归：这些协议此前漏配 PolicyFor，`d:100` 在 CSV 解析期就报
+// `length is required ... (protocol width is unknown)`。本测试走完整的
+// ParseCSV 路径（而非只测 ParseAddress），钉住修复。
+func TestParseCSVRegisterProfileDrivers(t *testing.T) {
+	cases := []struct {
+		proto   string
+		address string // 字区 + 位区各一
+		bitAddr string
+		bitType string
+	}{
+		{"delta", "d:100", "m:10", "bool"},
+		{"wecon", "d:100", "x:3", "bool"},
+		{"xinje", "d:100", "m:10", "bool"},
+		{"vigor", "d:100", "sm:5", "bool"},
+		{"inovancelink", "d:100", "s:3", "bool"},
+		{"ineasy", "d:100", "sensor:3", "bool"},
+		{"xininternalnet", "d:100", "0x0A:3", "bool"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			raw := "point,address,type\n" +
+				"w," + tc.address + ",uint16\n" +
+				"b," + tc.bitAddr + "," + tc.bitType + "\n"
+			res, err := ParseCSV(strings.NewReader(raw), tc.proto)
+			if err != nil {
+				t.Fatalf("ParseCSV(%s): %v", tc.proto, err)
+			}
+			if len(res.Points) != 2 {
+				t.Fatalf("points = %d, want 2", len(res.Points))
+			}
+			if res.Points[0].Address.Kind != model.AddressRegister || res.Points[0].Address.Length != 1 {
+				t.Fatalf("word point = %+v", res.Points[0].Address)
+			}
+			if res.Points[1].Address.Kind != model.AddressRegister || res.Points[1].Address.Bit != -1 {
+				t.Fatalf("bit point = %+v", res.Points[1].Address)
+			}
+			// Canonical 能重新解析回同一地址（往返自洽）。
+			canon := res.Points[0].Address.Canonical()
+			if a2, err := ParseAddress(canon, model.TypeUint16, tc.proto); err != nil || a2.Canonical() != canon {
+				t.Fatalf("round-trip %q: %+v err=%v", canon, a2, err)
+			}
+		})
+	}
+}
+
 func TestParseCSVWarnsOnDuplicateAddress(t *testing.T) {
 	raw := "point,address,type\n" +
 		"a,holding:0,uint16\n" +

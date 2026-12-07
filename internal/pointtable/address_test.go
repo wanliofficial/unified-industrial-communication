@@ -758,6 +758,246 @@ func TestPolicyForMegmeet(t *testing.T) {
 	}
 }
 
+// TestPolicyForDeltaWeconXinje 守护三个 Modbus profile 驱动（delta/wecon/xinje）
+// 接入点表策略。它们在 4a02d31 之后新增，但早期漏配 PolicyFor，导致 `d:100`
+// 这类最基本的地址在 `uic import` 期报「length is required（protocol width
+// is unknown）」——本测试钉住修复。
+func TestPolicyForDeltaWeconXinje(t *testing.T) {
+	cases := []struct {
+		proto string
+		areas []string
+		bits  []string // 位区：bool 不带位号
+		words []string // 字区：bool 必须带位号
+		base  string   // 用于解析回归的字区地址
+	}{
+		{
+			proto: "delta",
+			areas: []string{"d", "r", "m", "s", "y", "t", "c", "x", "td", "tc", "tn", "cn"},
+			bits:  []string{"m", "s", "y", "t", "c", "x"},
+			words: []string{"d", "r", "td", "tc", "tn", "cn"},
+			base:  "d",
+		},
+		{
+			proto: "wecon",
+			areas: []string{"d", "r", "m", "s", "t", "c", "td", "tv", "tc", "cv", "x", "y"},
+			bits:  []string{"m", "s", "t", "c", "x", "y"},
+			words: []string{"d", "r", "td", "tv", "tc", "cv"},
+			base:  "d",
+		},
+		{
+			proto: "xinje",
+			areas: []string{"d", "m", "s", "x", "y"},
+			bits:  []string{"m", "s", "x", "y"},
+			words: []string{"d"},
+			base:  "d",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			p := PolicyFor(tc.proto)
+			if p.Width != WidthRegisters {
+				t.Fatalf("width = %v, want WidthRegisters", p.Width)
+			}
+			if !p.AllowRegister || p.AllowSymbol || p.AllowObject || p.AllowFile || p.AllowComputed || p.AllowSelector {
+				t.Fatalf("policy accepts non-register kinds: %+v", p)
+			}
+			for _, a := range tc.areas {
+				if !p.RegisterAreas[a] {
+					t.Fatalf("area %q missing from whitelist", a)
+				}
+			}
+			for _, a := range []string{"holding", "coil", "db", "ioa", "xx"} {
+				if p.RegisterAreas[a] {
+					t.Fatalf("foreign area %q leaked into whitelist", a)
+				}
+			}
+			for _, a := range tc.bits {
+				if !p.BitlessAreas[a] {
+					t.Fatalf("bit area %q must be bit-less", a)
+				}
+			}
+			for _, a := range tc.words {
+				if p.BitlessAreas[a] {
+					t.Fatalf("word area %q must require a bit", a)
+				}
+			}
+			// 关键字区数值：16 位长度 1、32 位长度 2。
+			addr, err := ParseAddress(tc.base+":100", model.TypeUint16, tc.proto)
+			if err != nil {
+				t.Fatalf("ParseAddress(%s:100): %v", tc.base, err)
+			}
+			if addr.Area != tc.base || addr.Offset != 100 || addr.Length != 1 || addr.Bit != -1 {
+				t.Fatalf("%s:100 = %+v", tc.base, addr)
+			}
+			if addr, err = ParseAddress(tc.base+":100", model.TypeUint32, tc.proto); err != nil {
+				t.Fatalf("uint32: %v", err)
+			} else if addr.Length != 2 {
+				t.Fatalf("uint32 length = %d, want 2", addr.Length)
+			}
+			// 覆盖全部字区（含 td/tn/cn/tv/cv）：这些区名此前不在
+			// splitRegisterPrefix 的全局并集里，会被当成符号地址。
+			for _, a := range tc.words {
+				w, err := ParseAddress(a+":5", model.TypeUint16, tc.proto)
+				if err != nil {
+					t.Fatalf("ParseAddress(%s:5): %v", a, err)
+				}
+				if w.Kind != model.AddressRegister || w.Area != a || w.Offset != 5 {
+					t.Fatalf("%s:5 = %+v", a, w)
+				}
+			}
+			// 位区布尔：整点一位，不带位号。
+			ba := tc.bits[0]
+			addr, err = ParseAddress(ba+":10", model.TypeBool, tc.proto)
+			if err != nil {
+				t.Fatalf("ParseAddress(%s:10 bool): %v", ba, err)
+			}
+			if addr.Area != ba || addr.Offset != 10 || addr.Bit != -1 {
+				t.Fatalf("%s:10 = %+v", ba, addr)
+			}
+			// 字区布尔：必须带位号（读整字取位）。
+			if _, err := ParseAddress(tc.base+":100", model.TypeBool, tc.proto); err == nil {
+				t.Fatalf("%s:100 as bool should require a bit", tc.base)
+			}
+			if addr, err = ParseAddress(tc.base+":100.3", model.TypeBool, tc.proto); err != nil {
+				t.Fatalf("bool bit: %v", err)
+			} else if addr.Bit != 3 {
+				t.Fatalf("bool bit = %d, want 3", addr.Bit)
+			}
+		})
+	}
+}
+
+// TestPolicyForVigorInovancelink 守护两个私有协议驱动（vigor/inovancelink）的
+// 点表策略：字设备按字寻址，位设备整点一位。
+func TestPolicyForVigorInovancelink(t *testing.T) {
+	cases := []struct {
+		proto string
+		areas []string
+		bits  []string
+		words []string
+	}{
+		{
+			proto: "vigor",
+			areas: []string{"d", "sd", "r", "t", "c", "x", "y", "m", "s", "sm"},
+			bits:  []string{"x", "y", "m", "s", "sm"},
+			words: []string{"d", "sd", "r", "t", "c"},
+		},
+		{
+			proto: "inovancelink",
+			areas: []string{"d", "r", "t", "c", "x", "y", "m", "s"},
+			bits:  []string{"x", "y", "m", "s"},
+			words: []string{"d", "r", "t", "c"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			p := PolicyFor(tc.proto)
+			if p.Width != WidthRegisters {
+				t.Fatalf("width = %v, want WidthRegisters", p.Width)
+			}
+			if !p.AllowRegister || p.AllowSymbol || p.AllowObject {
+				t.Fatalf("policy accepts non-register kinds: %+v", p)
+			}
+			for _, a := range tc.areas {
+				if !p.RegisterAreas[a] {
+					t.Fatalf("area %q missing from whitelist", a)
+				}
+			}
+			for _, a := range tc.bits {
+				if !p.BitlessAreas[a] {
+					t.Fatalf("bit area %q must be bit-less", a)
+				}
+			}
+			for _, a := range tc.words {
+				if p.BitlessAreas[a] {
+					t.Fatalf("word area %q must require a bit", a)
+				}
+			}
+			// 字设备数值（含 sd/sm 这类多点区名）。
+			for _, a := range tc.words {
+				addr, err := ParseAddress(a+":5", model.TypeUint16, tc.proto)
+				if err != nil {
+					t.Fatalf("ParseAddress(%s:5): %v", a, err)
+				}
+				if addr.Area != a || addr.Offset != 5 || addr.Length != 1 {
+					t.Fatalf("%s:5 = %+v", a, addr)
+				}
+			}
+			// 位设备布尔：整点一位。
+			ba := tc.bits[0]
+			addr, err := ParseAddress(ba+":10", model.TypeBool, tc.proto)
+			if err != nil {
+				t.Fatalf("ParseAddress(%s:10 bool): %v", ba, err)
+			}
+			if addr.Area != ba || addr.Offset != 10 || addr.Bit != -1 {
+				t.Fatalf("%s:10 = %+v", ba, addr)
+			}
+			// 写错的区名在导入期被拒。
+			if _, err := ParseAddress("nope:0", model.TypeUint16, tc.proto); err == nil {
+				t.Fatal("nope:0 should be rejected as an unknown area")
+			}
+		})
+	}
+}
+
+// TestPolicyForFreeAreaDrivers 守护 ineasy / xininternalnet：区名由设备配置
+// 决定（EasyNet 扁平寻址忽略区名；信捷 InternalNet 的区名是 dataCodes 的键或
+// 十六进制字节），无法穷举，故用 AnyRegisterArea 接受任意标识。
+func TestPolicyForFreeAreaDrivers(t *testing.T) {
+	for _, proto := range []string{"ineasy", "xininternalnet"} {
+		t.Run(proto, func(t *testing.T) {
+			p := PolicyFor(proto)
+			if p.Width != WidthRegisters {
+				t.Fatalf("width = %v, want WidthRegisters", p.Width)
+			}
+			if !p.AllowRegister || !p.AnyRegisterArea || !p.AnyAreaBitless {
+				t.Fatalf("policy not free-area: %+v", p)
+			}
+			if p.AllowSymbol || p.AllowObject {
+				t.Fatalf("free-area register protocol must not accept symbol/object: %+v", p)
+			}
+			// 任意标识都可作为区名（含 dataCode 键与十六进制字节）。
+			for _, expr := range []string{"d:100", "sensor:100", "0x0A:100", "anything_1:7"} {
+				addr, err := ParseAddress(expr, model.TypeUint16, proto)
+				if err != nil {
+					t.Fatalf("ParseAddress(%s): %v", expr, err)
+				}
+				if addr.Kind != model.AddressRegister || addr.Length != 1 {
+					t.Fatalf("%s = %+v", expr, addr)
+				}
+			}
+			// 十六进制区名统一小写，方便驱动按 parseByte 归一。
+			addr, err := ParseAddress("0x0A:100", model.TypeUint16, proto)
+			if err != nil {
+				t.Fatalf("0x0A: %v", err)
+			}
+			if addr.Area != "0x0a" {
+				t.Fatalf("area = %q, want 0x0a", addr.Area)
+			}
+			// bool 整点一位（不带位号）。
+			addr, err = ParseAddress("sensor:100", model.TypeBool, proto)
+			if err != nil {
+				t.Fatalf("bool: %v", err)
+			}
+			if addr.Bit != -1 || addr.Length != 1 {
+				t.Fatalf("bool = %+v", addr)
+			}
+			// 32 位整数宽度 2。
+			addr, err = ParseAddress("d:100", model.TypeUint32, proto)
+			if err != nil {
+				t.Fatalf("uint32: %v", err)
+			}
+			if addr.Length != 2 {
+				t.Fatalf("uint32 length = %d, want 2", addr.Length)
+			}
+			// 带连字符的写法（对象地址风格）不能被吞成寄存器。
+			if _, err := ParseAddress("analog-input:1", model.TypeUint16, proto); err == nil {
+				t.Fatal("analog-input:1 must not parse as a register (hyphen not an area ident)")
+			}
+		})
+	}
+}
+
 func TestParseAddressMewtocol(t *testing.T) {
 	cases := []struct {
 		name string

@@ -116,6 +116,22 @@ type AddressPolicy struct {
 	// 地址处理。这是一条**窄**口子——只放行本协议确实定义的写法，其余
 	// 撞名（如 mbus 的 `coil:3`）仍按「把寄存器地址贴错了协议」拒绝。
 	SymbolPrefixes map[string]bool
+
+	// AnyRegisterArea 表示寄存器地址的区名是**自由文本**，无法穷举成
+	// RegisterAreas 白名单：EasyNet 的扁平寻址把区名当纯标签忽略；信捷
+	// InternalNet 的区名是设备级 dataCodes 的键（任意符号）或十六进制字节。
+	//
+	// 打开后，`<area>:<offset>` 只要 area 是 `[A-Za-z0-9_]+` 就按寄存器
+	// 解析，area 小写后原样写进 Address.Area，由驱动在 Open 时按 dataCodes
+	// （或扁平寻址）裁决。固定区名的协议仍应使用 RegisterAreas 白名单，
+	// 以便在导入期就拒绝写错的区名。
+	AnyRegisterArea bool
+
+	// AnyAreaBitless 表示**所有**区名的布尔量都不带位号（整点即一位）。
+	//
+	// 只与 AnyRegisterArea 搭配：这类协议没有「字第几位」的概念，bool 点按
+	// 点号直接读写。固定区名的协议用 BitlessAreas 精确指定带位号的例外。
+	AnyAreaBitless bool
 }
 
 var (
@@ -192,6 +208,50 @@ var (
 	megmeetBitless = map[string]bool{
 		"d": true, "r": true, "m": true, "s": true,
 		"x": true, "y": true, "t": true, "c": true,
+	}
+	// deltaAreas / deltaBitless：台达 Delta Modbus profile 的软元件区（见
+	// internal/driver/delta）。D/R 与定时器/计数器当前值（td/tc/tn/cn）是
+	// 字区；M/S/Y/T/C 触点与 X 输入是位区——位区上的 bool 就是一个接点，
+	// 不带位号。
+	deltaAreas = map[string]bool{
+		"d": true, "r": true, "m": true, "s": true, "y": true, "t": true,
+		"c": true, "x": true, "td": true, "tc": true, "tn": true, "cn": true,
+	}
+	deltaBitless = map[string]bool{
+		"m": true, "s": true, "y": true, "t": true, "c": true, "x": true,
+	}
+	// weconAreas / weconBitless：维控 WeCon LX 的软元件区（见
+	// internal/driver/wecon）。与 Delta 同理：字区 d/r/td/tv/tc/cv，
+	// 位区 m/s/t/c/x/y。
+	weconAreas = map[string]bool{
+		"d": true, "r": true, "m": true, "s": true, "t": true, "c": true,
+		"td": true, "tv": true, "tc": true, "cv": true, "x": true, "y": true,
+	}
+	weconBitless = map[string]bool{
+		"m": true, "s": true, "t": true, "c": true, "x": true, "y": true,
+	}
+	// xinjeAreas / xinjeBitless：信捷 XC/XD 的核心区（见 internal/driver/xinje）。
+	// D 是字区；M/S/Y 线圈与 X 输入是位区。
+	xinjeAreas   = map[string]bool{"d": true, "m": true, "s": true, "x": true, "y": true}
+	xinjeBitless = map[string]bool{"m": true, "s": true, "x": true, "y": true}
+	// vigorAreas / vigorBitless：丰炜 Vigor 的软元件（见 internal/codec/vigor）。
+	// 字设备 d/sd/r/t/c，位设备 x/y/m/s/sm；位设备整点即一位。
+	vigorAreas = map[string]bool{
+		"d": true, "sd": true, "r": true, "t": true, "c": true,
+		"x": true, "y": true, "m": true, "s": true, "sm": true,
+	}
+	vigorBitless = map[string]bool{
+		"x": true, "y": true, "m": true, "s": true, "sm": true,
+	}
+	// inovancelinkAreas / inovancelinkBitless：汇川 Computer Link 的软元件
+	// （见 internal/codec/inovancelink）。字设备 d/r/t/c；位设备 x/y/m/s
+	// （本实现尚未提供位帧，驱动会在读时明确拒绝，但地址本身合法）。
+	inovancelinkAreas = map[string]bool{
+		"d": true, "r": true, "t": true, "c": true,
+		"x": true, "y": true, "m": true, "s": true,
+	}
+	inovancelinkBitless = map[string]bool{
+		"x": true, "y": true, "m": true, "s": true,
 	}
 	// finsAreas 是 FINS 内存区的区名集合：CIO/WR/HR/AR 四个继电器区，
 	// 数据存储器 DM，加上「当前 EM 区」（em）与 13 个 bank（em0..em12）。
@@ -327,6 +387,62 @@ func PolicyFor(protocol string) AddressPolicy {
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: megmeetAreas,
 			BitlessAreas: megmeetBitless, AllowRegister: true,
+		}
+	case "delta":
+		// 台达 Delta 是 Modbus 原生 profile（见 ADR-0007）：D/R 与定时器/
+		// 计数器当前值（td/tc/tn/cn）是字区（16 位长度 1、32 位长度 2）；
+		// M/S/Y/T/C 触点与 X 输入是位区——位区上的 bool 就是一个接点，
+		// 不带位号（BitlessAreas）。X/Y 的八进制只是显示提示，offset 原样
+		// 按十进制透传。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: deltaAreas,
+			BitlessAreas: deltaBitless, AllowRegister: true,
+		}
+	case "wecon":
+		// 维控 WeCon LX 的软元件区（见 ADR-0008）：与 Delta 同形，字区
+		// d/r/td/tv/tc/cv，位区 m/s/t/c/x/y（位区 bool 整点即一位）。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: weconAreas,
+			BitlessAreas: weconBitless, AllowRegister: true,
+		}
+	case "xinje":
+		// 信捷 XC/XD 的核心区（见 ADR-0008）：D 是字区，M/S/Y 线圈与 X
+		// 输入是位区（位区 bool 整点一位）。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: xinjeAreas,
+			BitlessAreas: xinjeBitless, AllowRegister: true,
+		}
+	case "vigor":
+		// 丰炜 Vigor 的软元件（见 internal/codec/vigor）：字设备 d/sd/r/t/c，
+		// 位设备 x/y/m/s/sm。位设备整点即一位；字设备上的 bool 是「字第几位」
+		// （D.b/R.b 原子位写），需要位号。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: vigorAreas,
+			BitlessAreas: vigorBitless, AllowRegister: true,
+		}
+	case "inovancelink":
+		// 汇川 Computer Link 的软元件（见 internal/codec/inovancelink）：字
+		// 设备 d/r/t/c，位设备 x/y/m/s。位设备整点即一位。
+		return AddressPolicy{
+			Width: WidthRegisters, RegisterAreas: inovancelinkAreas,
+			BitlessAreas: inovancelinkBitless, AllowRegister: true,
+		}
+	case "ineasy":
+		// EasyNet 是**扁平寻址**：区名只是标识（CLI 默认 d），帧里只有 3
+		// 字节地址，区名不参与寻址。故用 AnyRegisterArea 接受任意
+		// `[A-Za-z0-9_]+` 标签；bool 按整点一位读取。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			AnyRegisterArea: true, AnyAreaBitless: true,
+		}
+	case "xininternalnet":
+		// 信捷 InternalNet 的 DataCode（区名→字节）未公开，须由设备级
+		// labels.dataCodes 显式配置，键名（d/m/... 或任意符号）无法穷举。
+		// 因此用 AnyRegisterArea：区名由驱动在 Open 时按 dataCodes 校验
+		// （未知区明确报错，不猜）。bool 走位读，整点一位。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			AnyRegisterArea: true, AnyAreaBitless: true,
 		}
 	case "fins", "hostlink":
 		// 寄存器型寻址，与 Mewtocol 同形：`区名:字地址[.位号][:长度]`。
@@ -584,6 +700,15 @@ func ParseAddressWithLength(expr string, dt model.DataType, protocol string, len
 			}
 			return parseRegister(area, db, rest, dt, pol, length)
 		}
+		// 自由区名协议（EasyNet / 信捷 InternalNet）：区名由设备配置决定，
+		// 无法穷举成 RegisterAreas 白名单。splitRegisterPrefix 不认识的
+		// `area:rest` 在这里按寄存器解析，area 小写后原样写入，交由驱动在
+		// Open 时按 dataCodes / 扁平寻址裁决。
+		if pol.AnyRegisterArea {
+			if area, rest, ok := splitAnyArea(expr); ok {
+				return parseRegister(area, 0, rest, dt, pol, length)
+			}
+		}
 	}
 
 	if a, ok, err := parseObjectAddress(expr); ok {
@@ -722,6 +847,9 @@ func splitRegisterPrefix(expr, protocol string) (area string, db int, rest strin
 		// 策略裁决）。继电器区 offset 是通道、bit 是位号。
 		"b", "mr", "lr", "cr", "vb", "fm", "zf", "tm", "z", "cm", "vm",
 		"tc", "ts", "cc", "cs", "cth", "ctc",
+		// 台达/维控/丰炜的字区与别名区（td/tn/cn/tv/cv/sd/sm），语义由
+		// 各协议策略裁决。
+		"td", "tn", "cn", "tv", "cv", "sd", "sm",
 		// FINS 内存区（FINS/TCP 与 Host Link 共用）。别名 D/W/H/A 在这里
 		// 归一化成规范名，这样点表里写 `d:0` 与 `dm:0` 产出同一个地址，
 		// 与协议 codec 的 Lookup 行为一致。
@@ -741,6 +869,39 @@ func splitRegisterPrefix(expr, protocol string) (area string, db int, rest strin
 		}
 	}
 	return "", 0, "", false
+}
+
+// splitAnyArea 识别「自由区名」协议（AnyRegisterArea）的 `area:rest`。
+//
+// area 是设备配置里任意符号（信捷 InternalNet 的 dataCode 键、EasyNet 的
+// 纯标签，甚至 0x0A 这样的十六进制字节），无法穷举成白名单。这里只做形状
+// 切分，且只认 `[A-Za-z0-9_]+`：带连字符/空格的写法（如 BACnet 的
+// `analog-input`）不会被误吞成寄存器地址。area 统一转小写，与驱动
+// Lookup/codeFor 的归一化保持一致。
+func splitAnyArea(expr string) (area, rest string, ok bool) {
+	colon := strings.IndexByte(expr, ':')
+	if colon <= 0 {
+		return "", "", false
+	}
+	head := strings.TrimSpace(expr[:colon])
+	if !isFreeAreaName(head) {
+		return "", "", false
+	}
+	return strings.ToLower(head), expr[colon+1:], true
+}
+
+func isFreeAreaName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func parseRegister(area string, db int, rest string, dt model.DataType, pol AddressPolicy, hint int) (model.Address, error) {
@@ -828,7 +989,7 @@ func parseRegister(area string, db int, rest string, dt model.DataType, pol Addr
 		return model.Address{}, fmt.Errorf("length %d must be <= 125", length)
 	}
 	if dt == model.TypeBool && area != "coil" && area != "discrete" && bit < 0 &&
-		pol.Width != WidthNone && !pol.BitlessAreas[area] {
+		pol.Width != WidthNone && !pol.BitlessAreas[area] && !pol.AnyAreaBitless {
 		return model.Address{}, fmt.Errorf("bool point needs a bit (e.g. %s:%d.0)", area, offset)
 	}
 
