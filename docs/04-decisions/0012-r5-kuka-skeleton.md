@@ -28,7 +28,7 @@
 | **库卡 KUKA** | VarProxy(TCP) / EKRL 私有 socket / KRL-over-Ethernet | **无**（PA 只到协议名，无帧细节） | **骨架**（本 ADR 5c） |
 | FANUC | FOCAS（Windows DLL）/ 部分 Ethernet | FOCAS 是 Windows-only DLL，与「Go/零 CGO」冲突；无公开帧规范 | **明确不做（范围 §643，非证据问题）** |
 | 安川 Yaskawa | MEMOBUS / HSES | MEMOBUS 可经既有 Modbus 接入，但缺确认寄存器表 | 候选「配置式 profile」（复用 modbus，用户给地址表） |
-| 海德汉 Heidenhain | LSV2 | PA-19 提及 pyLSV2 开源实现，但本环境无外网无法核对 | 待拿到规范/样本 |
+| 海德汉 Heidenhain | LSV2 | PA-19 提及 pyLSV2 开源实现，但本环境无外网无法核对；且 PA-19 里 LSV2 即「空/无效实现、落到初值 0」的桩 | **暂缓（非范围问题，缺一手规范/样本）** |
 | Euromap 63/77 | 文件接口 / OPC UA | 规范公开但实现差异大，无样本 | **明确不做（范围 §643）** |
 
 > 盘点结论：**当前环境下 R5 里唯一能诚实推进的，是「占位骨架」而不是「codec」**。骨架的价值是显式占位 + 明确失败信息，不是采集能力。
