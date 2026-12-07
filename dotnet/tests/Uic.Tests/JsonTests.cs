@@ -253,8 +253,7 @@ internal static class JsonTests
         var point = node["devices"]![0]!["points"]![0]!.AsObject();
         point["dataType"] = "float32";
         point["count"] = 4;
-        // 地址窗口必须同时放大：校验会拒绝「count 说 8 个寄存器、地址只给 2 个」的配置。
-        point["address"]!["length"] = 8;
+        // 地址窗口由类型与 count 推出，不再有 length 字段需要手动对齐。
 
         var parsed = ConfigStore.Parse(node.ToJsonString(), "count.json");
         var round = parsed.Devices[0].Points[0];

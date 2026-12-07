@@ -209,12 +209,10 @@ internal static class ConfigStoreTests
                 "devices[virtual-1].points"),
             ("malformed point id", n => n["devices"]![0]!["points"]![0]!["id"] = "BAD",
                 "devices[virtual-1].points[BAD].id"),
-            ("register address without area", n =>
-                n["devices"]![0]!["points"]![0]!["address"]!["area"] = "",
-                "devices[virtual-1].points[temperature].address.area"),
-            ("register span shorter than the type", n =>
-                n["devices"]![0]!["points"]![0]!["address"]!["length"] = 1,
-                "devices[virtual-1].points[temperature].address.length"),
+            // 地址文本对引擎/配置不透明，只校验非空；语法合法性交给驱动。
+            ("point without an address name", n =>
+                n["devices"]![0]!["points"]![0]!["addressName"] = "",
+                "devices[virtual-1].points[temperature].addressName"),
             ("negative deadband", n => n["devices"]![0]!["points"]![0]!["deadband"] = -1,
                 "devices[virtual-1].points[temperature].deadband"),
             ("point interval below 100ms", n =>

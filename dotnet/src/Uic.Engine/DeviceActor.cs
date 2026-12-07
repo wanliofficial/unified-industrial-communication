@@ -116,7 +116,6 @@ public class DeviceActor : IAsyncDisposable
     private readonly SchedulerOptions _options;
     private readonly TimeSpan _startPhase;
     private readonly IReadOnlyList<PointRef> _points;
-    private readonly IReadOnlyList<ReadSpan> _spans;
     private readonly IReadOnlyList<CollectBucket> _buckets;
     private readonly TimeSpan _baseInterval;
     private readonly TimeSpan _slowestInterval;
@@ -159,7 +158,6 @@ public class DeviceActor : IAsyncDisposable
         _startPhase = startPhase ?? TimeSpan.Zero;
         _pointsById = device.Points.ToDictionary(p => p.Id, StringComparer.Ordinal);
         _points = device.Points.Where(p => p.Enabled).Select(p => PointRef.Of(device, p)).ToArray();
-        _spans = ReadPlanner.Plan(_points);
 
         // 点位周期可以覆盖设备周期：按有效周期分桶，每一轮只读「到期」的桶。
         //
@@ -173,7 +171,7 @@ public class DeviceActor : IAsyncDisposable
                      .OrderBy(g => g.Key))
         {
             var refs = group.Select(p => PointRef.Of(device, p)).ToArray();
-            buckets.Add(new CollectBucket(group.Key, ReadPlanner.Plan(refs)));
+            buckets.Add(new CollectBucket(group.Key, refs));
         }
 
         _buckets = buckets;
@@ -189,10 +187,10 @@ public class DeviceActor : IAsyncDisposable
     public ConfiguredState ConfiguredState => _device.Enabled ? ConfiguredState.Enabled : ConfiguredState.Disabled;
 
     /// <summary>
-    /// 全设备合并后的读窗口（不区分周期）。协议自检与「整台设备一次读」的调用方用它；
-    /// 实际采集按 <see cref="CollectionIntervals"/> 分组各自规划，不再共用这份计划。
+    /// 全设备合并后的读点位（不区分周期）。协议自检与「整台设备一次读」的调用方用它；
+    /// 实际采集按 <see cref="CollectionIntervals"/> 分组各自读取，不再共用这份列表。
     /// </summary>
-    public IReadOnlyList<ReadSpan> Spans => _spans;
+    public IReadOnlyList<PointRef> Points => _points;
 
     /// <summary>
     /// 设备内最慢的点位周期。看门狗用它判断「多久没有新样本才算采集停滞」：
@@ -345,13 +343,13 @@ public class DeviceActor : IAsyncDisposable
 
             // 到期的桶合并成一次读取：同一设备上的请求必须串行，
             // 分两次调用只会多一轮往返。
-            var spans = due.Length == 1
-                ? due[0].Spans
-                : due.SelectMany(b => b.Spans).ToArray();
+            var points = due.Length == 1
+                ? due[0].Points
+                : due.SelectMany(b => b.Points).ToArray();
 
             try
             {
-                await CollectOnceAsync(spans, ct).ConfigureAwait(false);
+                await CollectOnceAsync(points, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -392,7 +390,7 @@ public class DeviceActor : IAsyncDisposable
         => ScheduleMath.Backoff(_consecutiveFailures, _baseInterval, _device.RecoverInterval,
             Random.Shared.NextDouble());
 
-    private async Task CollectOnceAsync(IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+    private async Task CollectOnceAsync(IReadOnlyList<PointRef> points, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
 
@@ -412,7 +410,7 @@ public class DeviceActor : IAsyncDisposable
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(_device.Timeout ?? _channel.Timeout);
 
-                var raw = await session.ReadAsync(spans, timeout.Token).ConfigureAwait(false);
+                var raw = await session.ReadAsync(points, timeout.Token).ConfigureAwait(false);
 
                 // 全部点位都坏 = 这一轮失败；只按「请求是否成功」统计会掩盖协议层问题。
                 // 先判断再发布：需要重试时就把这批坏值丢掉，否则界面会闪一下 Bad 再变回 Good。
@@ -448,7 +446,7 @@ public class DeviceActor : IAsyncDisposable
                     Interlocked.Increment(ref _readsFailed);
                     RecordDuration(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
-                    Fail(raw[0].Error ?? "all points returned non-good quality", raw[0].Quality, spans);
+                    Fail(raw[0].Error ?? "all points returned non-good quality", raw[0].Quality, points);
                     return;
                 }
 
@@ -483,7 +481,7 @@ public class DeviceActor : IAsyncDisposable
                 Interlocked.Increment(ref _readsFailed);
                 RecordDuration(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
-                Fail(message, QualityType.Exception, spans);
+                Fail(message, QualityType.Exception, points);
                 return;
             }
             catch (Exception ex)
@@ -501,7 +499,7 @@ public class DeviceActor : IAsyncDisposable
                 Interlocked.Increment(ref _readsFailed);
                 RecordDuration(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
-                Fail(ex.Message, quality, spans);
+                Fail(ex.Message, quality, points);
                 return;
             }
         }
@@ -538,7 +536,7 @@ public class DeviceActor : IAsyncDisposable
     /// 只标本轮真正读过的点位：周期覆盖之后，一次失败可能只影响快变量的那个桶，
     /// 把慢变量也一起打成坏值会凭空制造一片「设备故障」。
     /// </summary>
-    private void Fail(string message, QualityType quality, IReadOnlyList<ReadSpan> spans)
+    private void Fail(string message, QualityType quality, IReadOnlyList<PointRef> points)
     {
         // 所有失败一律计入熔断：不再区分地址错/协议错。判据只有「这一轮是否全坏」——
         // 再按质量码豁免某一类，就等于在网关层二次猜测驱动语义，而 Snet 的 OperateResult
@@ -547,8 +545,7 @@ public class DeviceActor : IAsyncDisposable
 
         _lastError = message;
 
-        var failed = spans
-            .SelectMany(s => s.Points)
+        var failed = points
             .Select(p => p.Id)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -781,7 +778,7 @@ public class DeviceActor : IAsyncDisposable
 
         try
         {
-            var samples = await session.ReadAsync(ReadPlanner.Plan(refs), token).ConfigureAwait(false);
+            var samples = await session.ReadAsync(refs, token).ConfigureAwait(false);
             var byId = samples
                 .Where(s => s.Value is not null)
                 .GroupBy(s => s.PointId, StringComparer.Ordinal)
@@ -923,16 +920,16 @@ public class DeviceActor : IAsyncDisposable
     }
 
     /// <summary>
-    /// 一个采集周期分组：同一有效周期的点位，以及它们的读窗口计划。
+    /// 一个采集周期分组：同一有效周期的点位。
     /// <see cref="NextDue"/> 只在采集循环线程里读写，不需要同步。
     /// </summary>
     private sealed class CollectBucket
     {
-        public CollectBucket(TimeSpan interval, IReadOnlyList<ReadSpan> spans)
+        public CollectBucket(TimeSpan interval, IReadOnlyList<PointRef> points)
         {
             Interval = interval;
             IntervalTicks = ScheduleMath.ToTimestamp(interval);
-            Spans = spans;
+            Points = points;
         }
 
         public TimeSpan Interval { get; }
@@ -940,7 +937,7 @@ public class DeviceActor : IAsyncDisposable
         /// <summary>周期换算成 <see cref="Stopwatch"/> 时间戳单位，避免每轮重复取整。</summary>
         public long IntervalTicks { get; }
 
-        public IReadOnlyList<ReadSpan> Spans { get; }
+        public IReadOnlyList<PointRef> Points { get; }
 
         /// <summary>下一到期时刻（<see cref="Stopwatch"/> 时间戳）。</summary>
         public long NextDue { get; set; }

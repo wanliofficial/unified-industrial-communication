@@ -50,7 +50,7 @@ internal static class GoldenTests
     // 读
     // ------------------------------------------------------------------
 
-    private static void RunRead(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, ByteOrder order)
+    private static void RunRead(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, DataFormat order)
     {
         var requestPdu = wire.RequestPdu;
 
@@ -85,7 +85,7 @@ internal static class GoldenTests
 
             points.Add(new PointRef(
                 e.Point,
-                Address.Register(area, at, isBits ? 0 : length),
+                AddressText.Format(PointAddress.Register(area, at)),
                 type,
                 order,
                 length,
@@ -131,7 +131,7 @@ internal static class GoldenTests
     /// 夹具里的 <c>fileId</c>/<c>recordId</c> 必须与帧里的一致——否则「编码对上了」
     /// 只是恰好算出了同样的字节，点位实际指向另一条记录。
     /// </summary>
-    private static void RunReadFile(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, ByteOrder order)
+    private static void RunReadFile(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, DataFormat order)
     {
         var requestPdu = wire.RequestPdu;
 
@@ -166,7 +166,7 @@ internal static class GoldenTests
     }
 
     /// <summary>把夹具里唯一的 expect 建成文件记录点位。</summary>
-    private static PointRef FilePoint(GoldenCase g, ByteOrder order, out int length)
+    private static PointRef FilePoint(GoldenCase g, DataFormat order, out int length)
     {
         var e = g.Expect[0];
         var type = JsonEnum.ParseDataType(e.Type);
@@ -175,7 +175,7 @@ internal static class GoldenTests
 
         return new PointRef(
             e.Point,
-            Address.File(g.FileId!.Value, g.RecordId!.Value),
+            AddressText.Format(PointAddress.File(g.FileId!.Value, g.RecordId!.Value)),
             type,
             order,
             length,
@@ -186,7 +186,7 @@ internal static class GoldenTests
     // 写
     // ------------------------------------------------------------------
 
-    private static void RunWrite(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, ByteOrder order)
+    private static void RunWrite(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, DataFormat order)
     {
         var requestPdu = wire.RequestPdu;
 
@@ -214,7 +214,7 @@ internal static class GoldenTests
 
         var point = new PointRef(
             e.Point,
-            Address.Register(area, offset, isBitWrite ? 0 : length),
+            AddressText.Format(PointAddress.Register(area, offset)),
             type,
             order,
             length,
@@ -246,7 +246,7 @@ internal static class GoldenTests
     /// FC21 的响应把整个请求原样回显；<c>DecodeWrite</c> 逐字节比对，
     /// 所以「回显少一截」或「回显里的数据被改过」都会当场判失败。
     /// </summary>
-    private static void RunWriteFile(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, ByteOrder order)
+    private static void RunWriteFile(TestContext t, GoldenCase g, Wire wire, ModbusCodec codec, DataFormat order)
     {
         var requestPdu = wire.RequestPdu;
 
@@ -479,12 +479,12 @@ internal static class GoldenTests
         _ => throw new CheckFailedException($"{name}: unknown error kind '{text}'"),
     };
 
-    private static ByteOrder ParseByteOrder(string text, string name) => text.ToLowerInvariant() switch
+    private static DataFormat ParseByteOrder(string text, string name) => text.ToLowerInvariant() switch
     {
-        "abcd" => ByteOrder.ABCD,
-        "cdab" => ByteOrder.CDAB,
-        "badc" => ByteOrder.BADC,
-        "dcba" => ByteOrder.DCBA,
+        "abcd" => DataFormat.ABCD,
+        "cdab" => DataFormat.CDAB,
+        "badc" => DataFormat.BADC,
+        "dcba" => DataFormat.DCBA,
         _ => throw new CheckFailedException($"{name}: unknown byte order '{text}'"),
     };
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using Uic.Domain;
+using Uic.Driver;
 
 namespace Uic.Config;
 
@@ -140,7 +141,6 @@ public static class PointCsv
                 continue;
             }
 
-            address.Validate(addressProblems, $"line {line}.address");
             if (addressProblems.Count > 0)
             {
                 problems.AddRange(addressProblems);
@@ -160,11 +160,11 @@ public static class PointCsv
                 continue;
             }
 
-            ByteOrder? byteOrder = null;
+            DataFormat? byteOrder = null;
             var byteOrderText = Field("byteOrder") ?? Field("byteorder");
             if (!string.IsNullOrWhiteSpace(byteOrderText))
             {
-                if (!Enum.TryParse<ByteOrder>(byteOrderText, ignoreCase: true, out var parsedOrder))
+                if (!Enum.TryParse<DataFormat>(byteOrderText, ignoreCase: true, out var parsedOrder))
                 {
                     problems.Add(new ValidationProblem($"line {line}.byteOrder",
                         $"unknown byte order '{byteOrderText}' (ABCD/CDAB/BADC/DCBA)"));
@@ -177,7 +177,9 @@ public static class PointCsv
             var scale = ParseDouble(Field("scale"), 1, line, "scale", problems);
             var bias = ParseDouble(Field("bias"), 0, line, "bias", problems);
             var deadband = ParseNullableDouble(Field("deadband"), line, "deadband", problems);
-            var registerLength = ParseInt(Field("length") ?? Field("registerLength"), 0, line, "length", problems);
+            // `length` 列历史上是「寄存器窗口宽度」，窗口合并移入驱动后已无实际作用；
+            // 保留解析只为「填了非数字就报错」，不再写进点位（点位宽由类型与 count 推出）。
+            _ = ParseInt(Field("length") ?? Field("registerLength"), 0, line, "length", problems);
             var byteLength = ParseInt(Field("byteLength") ?? Field("bytes"), 0, line, "byteLength", problems);
             var arrayCount = ParseInt(Field("count"), 0, line, "count", problems);
             var writable = ParseBool(Field("writable"), true, line, "writable", problems);
@@ -209,7 +211,7 @@ public static class PointCsv
             {
                 Id = id,
                 Name = Field("name"),
-                Address = address with { Length = registerLength },
+                AddressName = AddressText.Format(address),
                 DataType = dataType,
                 ByteOrder = byteOrder,
                 Scale = scale,
@@ -286,7 +288,7 @@ public static class PointCsv
     /// 不如直接点明「CSV 只支持寄存器寻址，请改用 JSON 配置」。
     /// </summary>
     /// <param name="field">按列名取值（已归一化为小写）。</param>
-    private static Address? ParseCsvAddress(
+    private static PointAddress? ParseCsvAddress(
         Func<string, string?> field,
         int line,
         List<ValidationProblem> problems)
@@ -323,7 +325,7 @@ public static class PointCsv
         return ParseAddress(field("address"), field("area"), field("offset"), field("bit"), out _);
     }
 
-    public static Address? ParseAddress(
+    public static PointAddress? ParseAddress(
         string? expression,
         string? area,
         string? offset,
@@ -400,10 +402,10 @@ public static class PointCsv
             }
         }
 
-        return Address.Register(normalizedArea, offsetValue, length: 0, bit: bitIndex);
+        return PointAddress.Register(normalizedArea, offsetValue, bitIndex);
     }
 
-    private static bool TryParseReference(string text, out Address? address)
+    private static bool TryParseReference(string text, out PointAddress? address)
     {
         address = null;
 
@@ -443,7 +445,7 @@ public static class PointCsv
 
         if (area is null) return false;
 
-        address = Address.Register(area, zeroBased, length: 0, bit: bit);
+        address = PointAddress.Register(area, zeroBased, bit);
         return true;
     }
 

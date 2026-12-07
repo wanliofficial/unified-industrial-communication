@@ -25,14 +25,14 @@ public static class ValueCodec
     public static bool ReordersBytes(DataType type) => type.ElementType() is not (DataType.String or DataType.ByteArray);
 
     /// <summary>把线上寄存器顺序重排成大端连续字节。自反操作：编码方向再调一次即还原。</summary>
-    public static void Normalize(Span<byte> raw, ByteOrder order)
+    public static void Normalize(Span<byte> raw, DataFormat order)
     {
         switch (order)
         {
-            case ByteOrder.ABCD:
+            case DataFormat.ABCD:
                 return;
 
-            case ByteOrder.CDAB:
+            case DataFormat.CDAB:
                 for (var i = 0; i + 3 < raw.Length; i += 4)
                 {
                     (raw[i], raw[i + 1], raw[i + 2], raw[i + 3]) =
@@ -40,14 +40,14 @@ public static class ValueCodec
                 }
                 return;
 
-            case ByteOrder.BADC:
+            case DataFormat.BADC:
                 for (var i = 0; i + 1 < raw.Length; i += 2)
                 {
                     (raw[i], raw[i + 1]) = (raw[i + 1], raw[i]);
                 }
                 return;
 
-            case ByteOrder.DCBA:
+            case DataFormat.DCBA:
                 raw.Reverse();
                 return;
 
@@ -56,7 +56,7 @@ public static class ValueCodec
         }
     }
 
-    public static DataValue Decode(ReadOnlySpan<byte> raw, DataType type, ByteOrder order)
+    public static DataValue Decode(ReadOnlySpan<byte> raw, DataType type, DataFormat order)
         => Decode(raw, type, order, 1);
 
     /// <summary>
@@ -66,7 +66,7 @@ public static class ValueCodec
     /// 是逐元素交换字内字节，而不是把整段字节整体反转——后者会把相邻元素搅在一起，
     /// 得到的数值仍然「像正常读数」，比直接报错更难发现。
     /// </summary>
-    public static DataValue Decode(ReadOnlySpan<byte> raw, DataType type, ByteOrder order, int count)
+    public static DataValue Decode(ReadOnlySpan<byte> raw, DataType type, DataFormat order, int count)
     {
         var elements = Math.Max(1, count);
 
@@ -139,7 +139,7 @@ public static class ValueCodec
     /// 把值编码成 <paramref name="registers"/> 个寄存器（偶数长度）的线上字节。
     /// 值的 <see cref="DataValue.Array"/> 非空时按数组编码，每个元素各自套一次字节序变换。
     /// </summary>
-    public static byte[] Encode(DataValue value, DataType type, ByteOrder order, int registers)
+    public static byte[] Encode(DataValue value, DataType type, DataFormat order, int registers)
     {
         if (value.Array is { } array) return EncodeArray(array, type, order, registers);
 
@@ -160,7 +160,7 @@ public static class ValueCodec
     }
 
     private static byte[] EncodeArray(
-        IReadOnlyList<double> values, DataType type, ByteOrder order, int registers)
+        IReadOnlyList<double> values, DataType type, DataFormat order, int registers)
     {
         if (!type.SupportsArray())
             throw new NotSupportedException($"type {type} cannot be encoded as an array");

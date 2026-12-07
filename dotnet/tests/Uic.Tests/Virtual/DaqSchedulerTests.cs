@@ -100,7 +100,7 @@ internal static class DaqSchedulerTests
                 new Point
                 {
                     Id = "a",
-                    Address = Address.Register("holding", 0),
+                    AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                     DataType = DataType.UInt16,
                 },
             },

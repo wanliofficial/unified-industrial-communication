@@ -50,8 +50,8 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
         {
             // 探活读一个保持寄存器：读成功即链路与会话都可用。用固定 ABCD/uint16：
             // 只关心「能不能收发」，值本身与点位字节序无关。
-            var probe = new PointRef("_probe", Address.Register("holding", 0, 1),
-                DataType.UInt16, ByteOrder.ABCD, 1);
+            var probe = new PointRef("_probe", "holding:0",
+                DataType.UInt16, DataFormat.ABCD, 1);
 
             var pdu = _codec.EncodeRead(new[] { probe });
             var response = await RoundTripAsync(pdu, token).ConfigureAwait(false);
@@ -257,14 +257,14 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
     {
         var windows = new List<PointRef[]>();
 
-        foreach (var point in points.Where(p => p.Address.Kind is not (AddressKind.Register or AddressKind.File)))
+        foreach (var point in points.Where(p => p.Address.Kind is not (PointAddressKind.Register or PointAddressKind.File)))
             windows.Add(new[] { point });
 
         // FC20 一次只引用一条文件记录，无法与寄存器点合并成一个「起始+数量」窗口。
-        foreach (var point in points.Where(p => p.Address.Kind == AddressKind.File))
+        foreach (var point in points.Where(p => p.Address.Kind == PointAddressKind.File))
             windows.Add(new[] { point });
 
-        var registerPoints = points.Where(p => p.Address.Kind == AddressKind.Register);
+        var registerPoints = points.Where(p => p.Address.Kind == PointAddressKind.Register);
 
         foreach (var group in registerPoints.GroupBy(
                      p => (p.Address.Area ?? string.Empty).Trim().ToLowerInvariant(),

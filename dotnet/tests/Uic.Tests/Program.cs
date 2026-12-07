@@ -34,7 +34,6 @@ SdkTests.Register(tests);
 DaqRegistryTests.Register(tests);
 DaqSessionTests.Register(tests);
 HostTests.Register(tests);
-PlannerTests.Register(tests);
 OutboxTests.Register(tests);
 FaultTests.Register(tests);
 LifecycleTests.Register(tests);

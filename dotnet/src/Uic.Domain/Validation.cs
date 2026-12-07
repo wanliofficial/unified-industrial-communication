@@ -277,7 +277,12 @@ public static partial class ModelValidator
         void Add(string path, string msg) => problems.Add(new ValidationProblem(path, msg));
 
         if (!ItemRe().IsMatch(p.Id)) Add($"{pp}.id", "must match ^[a-z0-9][a-z0-9._-]{0,63}$");
-        p.Address.Validate(problems, $"{pp}.address");
+
+        // 地址文本对引擎/配置是不透明的，只保证非空；语法是否合法由拥有该协议的驱动解释。
+        // 以前在这里做 area/offset/bit 的跨协议校验，等于把「所有协议共用一套寻址」
+        // 硬编进领域层，协议一多就互相牵制。
+        if (string.IsNullOrWhiteSpace(p.AddressName))
+            Add($"{pp}.addressName", "required");
 
         if (p.DataType is DataType.String or DataType.ByteArray)
         {
@@ -295,24 +300,6 @@ public static partial class ModelValidator
 
             if (p.RegisterCount() > 125)
                 Add($"{pp}.count", $"array needs {p.RegisterCount()} registers, the limit is 125");
-        }
-
-        // 寄存器长度必须与数据类型匹配，否则批量窗口会算错。
-        var expected = p.RegisterCount();
-        if (p.Address.Kind == AddressKind.Register && p.DataType is not (DataType.String or DataType.ByteArray))
-        {
-            if (p.Address.Length > 0 && p.Address.Length < expected)
-                Add($"{pp}.address.length", $"{p.DataType} needs {expected} register(s), got {p.Address.Length}");
-        }
-
-        if (p.DataType == DataType.Bool && p.Address.Area is not null)
-        {
-            var area = p.Address.Area.ToLowerInvariant();
-            if (area is "coil" or "coils" or "discrete" or "discrete_input" or "discreteinput")
-            {
-                if (p.Address.Bit != -1)
-                    Add($"{pp}.address.bit", "bit index is only valid for word areas");
-            }
         }
 
         if (p.Deadband is < 0) Add($"{pp}.deadband", "must be >= 0");

@@ -167,7 +167,7 @@ internal static class SdkTests
                     new Point
                     {
                         Id = "p1",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                     },
                 },
@@ -243,8 +243,11 @@ internal static class SdkTests
                 .Select(a => a.Name ?? string.Empty)
                 .ToList();
 
-            // 反向对照：codec 确实依赖领域模型，说明这条程序集真的被加载到了。
-            t.Ok(references.Contains("Uic.Domain"), $"{name} 依赖 Uic.Domain（否则它拿不到地址与值模型）");
+            // 反向对照：codec 确实依赖地址/值模型，说明这条程序集真的被加载到了。
+            // 1c 起「结构化地址」住在 Uic.Driver（PointAddress/AddressText），
+            // 所以只用到地址的 codec 可能不再直接引用 Uic.Domain，而是引用 Uic.Driver。
+            t.Ok(references.Contains("Uic.Domain") || references.Contains("Uic.Driver"),
+                $"{name} 依赖 Uic.Domain 或 Uic.Driver（否则它拿不到地址与值模型）");
 
             foreach (var layer in forbidden)
             {

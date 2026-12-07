@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Uic.Config;
 using Uic.Domain;
+using Uic.Driver;
 using Uic.Northbound;
 
 namespace Uic.Tests;
@@ -62,7 +63,7 @@ internal static class ConfigFeatureTests
             "points": [
               {
                 "id": "voltage",
-                "address": { "kind": "register", "area": "holding", "offset": "{base}", "length": 0, "bit": -1 },
+                "addressName": "holding:{base}",
                 "dataType": "float32"
               }
             ]
@@ -89,7 +90,7 @@ internal static class ConfigFeatureTests
             var device = result.Device!;
             t.Equal($"meter-{i}", device.Id, "the id placeholder is rendered");
             t.Equal($"m-{i}", device.Name, "a placeholder inside a longer string is rendered");
-            t.Equal(i * 10, device.Points[0].Address.Offset, "an int placeholder becomes a JSON number");
+            t.Equal(i * 10, device.Points[0].Addr().Offset, "an int placeholder becomes a JSON number");
             t.Equal(DataType.Float, device.Points[0].DataType, "the rest of the skeleton is preserved");
 
             t.Ok(ids.Add(device.Id), $"device id {device.Id} is unique");
@@ -149,7 +150,7 @@ internal static class ConfigFeatureTests
                 "points": [
                   {
                     "id": "p",
-                    "address": { "kind": "register", "area": "holding", "offset": "{base}" },
+                    "addressName": "holding:{base}",
                     "dataType": "uint16"
                   }
                 ]
@@ -201,13 +202,13 @@ internal static class ConfigFeatureTests
             new()
             {
                 Id = "keep",
-                Address = Address.Register("holding", 0),
+                AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                 DataType = DataType.UInt16,
             },
             new()
             {
                 Id = "replace",
-                Address = Address.Register("holding", 1),
+                AddressName = AddressText.Format(PointAddress.Register("holding", 1)),
                 DataType = DataType.UInt16,
             },
         };
@@ -794,8 +795,8 @@ internal static class ConfigFeatureTests
         t.Equal(3, added.UnitId, "the unit id is kept");
         t.Equal(1, added.Points.Count, "the first point is present");
         t.Equal(DataType.Float, added.Points[0].DataType, "the data type is parsed");
-        t.Equal("holding", added.Points[0].Address.Area, "the area is kept");
-        t.Equal(20, added.Points[0].Address.Offset, "the offset is kept");
+        t.Equal("holding", added.Points[0].Addr().Area, "the area is kept");
+        t.Equal(20, added.Points[0].Addr().Offset, "the offset is kept");
 
         var created = document.Channels.SingleOrDefault(c => c.Id == "modbus-tcp-2");
         t.Ok(created is not null, "the channel is created");
@@ -835,13 +836,13 @@ internal static class ConfigFeatureTests
 
         var s7Document = ConfigStore.Parse(root!.ToJsonString(JsonDefaults.Indented), "s7-draft");
         var plc = s7Document.Devices.Single(d => d.Id == "plc-2");
-        t.Equal("db1", plc.Points[0].Address.Area, "the S7 area is kept verbatim (db<N>)");
-        t.Equal(16, plc.Points[0].Address.Offset, "the S7 offset is a byte offset");
+        t.Equal("db1", plc.Points[0].Addr().Area, "the S7 area is kept verbatim (db<N>)");
+        t.Equal(16, plc.Points[0].Addr().Offset, "the S7 offset is a byte offset");
 
-        // 位点位：bit 必须落进连线的地址里，否则 bool 点位读不出单个位。
+        // 位点位：bit 必须折进地址文本，否则 bool 点位读不出单个位。
         var bitPoint = ConfigDraft.NewRegisterPoint("motor", "电机", "bool", "m", 4, bit: 5);
-        t.Equal(5, ConfigDraft.NewDevice("plc-3", null, "s7-1", TimeSpan.FromSeconds(1), 1, bitPoint)
-            ["points"]![0]!["address"]!["bit"]!.GetValue<int>(), "the bit index is written");
+        t.Equal("m:4.5", ConfigDraft.NewDevice("plc-3", null, "s7-1", TimeSpan.FromSeconds(1), 1, bitPoint)
+            ["points"]![0]!["addressName"]!.GetValue<string>(), "the bit index is written into the address text");
 
         // OPC UA：NodeId 文本是地址，端口默认 4840。控制台必须拼出符号寻址，
         // 而不是把 UA 点位写成 holding/0 —— 那种点位连上去只会读回 BadNodeIdUnknown。
@@ -862,16 +863,17 @@ internal static class ConfigFeatureTests
         var uaDocument = ConfigStore.Parse(root!.ToJsonString(JsonDefaults.Indented), "opcua-draft");
         var uaPoint = uaDocument.Devices.Single(d => d.Id == "plc-ua").Points[0];
 
-        t.Equal(AddressKind.Symbol, uaPoint.Address.Kind, "the UA point uses symbol addressing");
-        t.Equal("ns=2;s=Demo.Temp", uaPoint.Address.Path, "the NodeId text is kept verbatim");
-        t.Equal(0, uaPoint.Address.Index, "no namespace index is written when it is zero");
+        t.Equal(PointAddressKind.Symbol, uaPoint.Addr().Kind, "the UA point uses symbol addressing");
+        t.Equal("ns=2;s=Demo.Temp", uaPoint.Addr().Path, "the NodeId text is kept verbatim");
+        t.Equal(0, uaPoint.Addr().Index, "no namespace index is written when it is zero");
 
         var indexed = ConfigDraft.NewSymbolPoint("p", null, "uint16", "i=85", index: 3);
-        t.Equal(3, indexed["address"]!["index"]!.GetValue<int>(), "a non-zero default namespace is written");
+        t.Equal("symbol:ns=3;i=85", indexed["addressName"]!.GetValue<string>(),
+            "a non-zero default namespace is folded into the NodeId text");
 
-        // 符号点位不写 area/offset：写了会被静态校验当成寄存器地址来算长度。
-        t.Ok(indexed["address"]!.AsObject().ContainsKey("area") is false,
-            "symbol addressing carries no register area");
+        // 符号点位只写节点文本，不再摊出 area/offset：那是寄存器寻址的私有字段。
+        t.Ok(!indexed.ContainsKey("address") || indexed["address"] is null,
+            "symbol addressing no longer carries a structured address object");
 
         // MQTT 南向：主题就是符号地址，端口默认 1883。控制台拼出来的点位必须能被
         // 网关解析成 topic 过滤器，而不是落回 holding/0 那种寄存器地址。
@@ -891,9 +893,9 @@ internal static class ConfigFeatureTests
         var mqttDocument = ConfigStore.Parse(root!.ToJsonString(JsonDefaults.Indented), "mqtt-draft");
         var mqttPoint = mqttDocument.Devices.Single(d => d.Id == "edge-1").Points[0];
 
-        t.Equal(AddressKind.Symbol, mqttPoint.Address.Kind, "the MQTT point uses symbol addressing");
-        t.Equal("plant/line1/temp", mqttPoint.Address.Path, "the topic filter is kept verbatim");
-        t.Ok(mqttPoint.Address.Property is null,
+        t.Equal(PointAddressKind.Symbol, mqttPoint.Addr().Kind, "the MQTT point uses symbol addressing");
+        t.Equal("plant/line1/temp", mqttPoint.Addr().Path, "the topic filter is kept verbatim");
+        t.Ok(mqttPoint.Addr().Property is null,
             "no field override is written when the device default applies");
 
         t.Equal("500ms", ConfigDraft.FormatDuration(TimeSpan.FromMilliseconds(500)),
@@ -905,97 +907,72 @@ internal static class ConfigFeatureTests
     }
 
     /// <summary>
-    /// FR-CFG-01 的模型一半：四类寻址共用同一个 <see cref="Address"/>，各自必填/禁止的
-    /// 字段由 <see cref="Address.Validate"/> 收口。
-    ///
-    /// 这里断言的是「模型真的认这四种、且拒绝混填」，不是「已经有驱动去读对象/文件」：
-    /// object 要等 BACnet/CIP，file 要等带文件记录语义的协议。把它们混填进寄存器点位
-    /// 是跨协议复制粘贴最常见的错误，必须在配置阶段就指出具体字段。
+    /// 旧配置的结构化 `address` 在加载时迁移成不透明的 `addressName` 文本；新配置直接写
+    /// `addressName`。这里断言四种寻址形态都迁移/直读正确，且空地址在配置阶段被拒——
+    /// 地址的语法细节交给拥有该协议的驱动解释。
     /// </summary>
     private static Task FourAddressKindsValidate(TestContext t)
     {
-        static string Document(string address) => """
+        static string Document(string key, string value) => $$"""
             {
               "schemaVersion": 1,
               "site": "kinds",
               "channels": [{ "id": "ch", "protocol": "virtual", "transport": "none" }],
               "devices": [{
                 "id": "d1", "channelId": "ch", "interval": "1s",
-                "points": [ { "id": "p", "address": ADDRESS, "dataType": "float32" } ]
+                "points": [ { "id": "p", {{key}}: {{value}}, "dataType": "float32" } ]
               }]
             }
-            """.Replace("ADDRESS", address);
+            """;
 
-        var register = ConfigStore.Parse(Document(
+        // 旧结构化 address → addressName 迁移。
+        var register = ConfigStore.Parse(Document("\"address\"",
             """{ "kind": "register", "area": "holding", "offset": 4 }"""), "register.json");
-        t.Equal(AddressKind.Register, register.Devices[0].Points[0].Address.Kind,
-            "register addressing is accepted");
+        t.Equal("holding:4", register.Devices[0].Points[0].AddressName, "register address migrates to text");
+        t.Equal(PointAddressKind.Register, register.Devices[0].Points[0].Addr().Kind, "register kind survives");
+        t.Equal(4, register.Devices[0].Points[0].Addr().Offset, "register offset survives");
 
-        var symbol = ConfigStore.Parse(Document(
+        var symbol = ConfigStore.Parse(Document("\"address\"",
             """{ "kind": "symbol", "path": "ns=2;s=Demo.Temp" }"""), "symbol.json");
-        t.Equal("ns=2;s=Demo.Temp", symbol.Devices[0].Points[0].Address.Path,
-            "symbol addressing keeps the path verbatim");
+        t.Equal("symbol:ns=2;s=Demo.Temp", symbol.Devices[0].Points[0].AddressName,
+            "symbol address migrates to text");
+        t.Equal(PointAddressKind.Symbol, symbol.Devices[0].Points[0].Addr().Kind, "symbol kind survives");
+        t.Equal("ns=2;s=Demo.Temp", symbol.Devices[0].Points[0].Addr().Path, "the NodeId text is verbatim");
 
-        var obj = ConfigStore.Parse(Document("""
-            { "kind": "object", "objectType": "analogInput", "instance": 3, "property": "presentValue" }
-            """), "object.json");
-        t.Equal(AddressKind.Object, obj.Devices[0].Points[0].Address.Kind,
-            "object addressing carries type/instance/property");
-        t.Equal("analogInput", obj.Devices[0].Points[0].Address.ObjectType, "the object type survives");
-        t.Equal(3, obj.Devices[0].Points[0].Address.Instance, "the instance survives");
+        // OPC UA 的默认命名空间号折进 NodeId 文本，迁移时不丢。
+        var indexed = ConfigStore.Parse(Document("\"address\"",
+            """{ "kind": "symbol", "path": "i=85", "index": 3 }"""), "indexed.json");
+        t.Equal("symbol:ns=3;i=85", indexed.Devices[0].Points[0].AddressName,
+            "the default namespace index is folded into the NodeId text");
 
-        var file = ConfigStore.Parse(Document(
+        var obj = ConfigStore.Parse(Document("\"address\"",
+            """{ "kind": "object", "objectType": "analogInput", "instance": 3, "property": "presentValue" }"""),
+            "object.json");
+        t.Equal("object:analogInput:3:presentValue", obj.Devices[0].Points[0].AddressName,
+            "object address migrates to text");
+        t.Equal(PointAddressKind.Object, obj.Devices[0].Points[0].Addr().Kind, "object kind survives");
+        t.Equal(3, obj.Devices[0].Points[0].Addr().Instance, "the instance survives");
+
+        var file = ConfigStore.Parse(Document("\"address\"",
             """{ "kind": "file", "fileId": 2, "recordId": 7 }"""), "file.json");
-        t.Equal(2, file.Devices[0].Points[0].Address.FileId, "file addressing carries file and record ids");
+        t.Equal("file:2:7", file.Devices[0].Points[0].AddressName, "file address migrates to text");
+        t.Equal(2, file.Devices[0].Points[0].Addr().FileId, "file addressing carries file and record ids");
 
-        // 稳定键决定批量规划的分组：四种寻址不能算出同一个键。
-        var keys = new[] { register, symbol, obj, file }
-            .Select(d => d.Devices[0].Points[0].Address.StableKey())
-            .ToArray();
-        t.Equal(4, keys.Distinct(StringComparer.Ordinal).Count(), "each kind has its own stable key");
+        // 新写法直接给 addressName，原样保留。
+        var direct = ConfigStore.Parse(Document("\"addressName\"", "\"holding:12.3\""), "direct.json");
+        t.Equal("holding:12.3", direct.Devices[0].Points[0].AddressName, "an addressName is kept verbatim");
+        t.Equal(3, direct.Devices[0].Points[0].Addr().Bit, "the bit selector survives");
 
-        // 混填必须在配置阶段被拒绝，并指出是哪一类多出来的字段。
-        void ExpectRejected(string address, string path, string what)
+        // 空地址必须在配置阶段被拒：驱动层拿到空文本只能整轮报错。
+        try
         {
-            try
-            {
-                ConfigStore.Parse(Document(address), "mixed.json");
-                t.Fail($"{what}: a mixed address was accepted");
-            }
-            catch (ConfigException ex)
-            {
-                t.Contains(string.Join("; ", ex.Problems), path, what);
-            }
+            ConfigStore.Parse(Document("\"addressName\"", "\"\""), "missing.json");
+            t.Fail("a point without an address was accepted");
         }
-
-        ExpectRejected("""{ "kind": "register", "area": "holding", "path": "ns=2;s=X" }""",
-            "address.path", "a path on a register address is rejected");
-        ExpectRejected("""{ "kind": "symbol", "path": "s=X", "area": "holding" }""",
-            "address.area", "an area on a symbol address is rejected");
-        ExpectRejected("""{ "kind": "object", "instance": 1, "property": "p" }""",
-            "address.objectType", "an object address needs its type");
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 2, "area": "db1" }""",
-            "address.area", "an area on a file address is rejected");
-
-        // 文件记录没有记录内偏移：配了非 0 的 offset 会在运行期每轮报 address_error，
-        // 不如在配置阶段就说清楚「要移位置用 recordId」。
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 2, "offset": 3 }""",
-            "address.offset", "a record-internal offset on a file address is rejected");
-        ExpectRejected("""{ "kind": "file", "fileId": 70000, "recordId": 0 }""",
-            "address.fileId", "a file id beyond the 16-bit wire field is rejected");
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 70000 }""",
-            "address.recordId", "a record id beyond the 16-bit wire field is rejected");
-
-        // 记录长度不是靠 address.length 表达的：它由 count × 类型宽度推出。
-        // 允许它「配了不生效」比拒绝更难查——现场会以为自己在读 4 个寄存器。
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 0, "length": 4 }""",
-            "address.length", "a window width on a file address is rejected");
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 0, "bit": 3 }""",
-            "address.bit", "a bit selector on a file address is rejected");
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 0, "path": "DB1.DBD0" }""",
-            "address.path", "a symbol path on a file address is rejected");
-        ExpectRejected("""{ "kind": "file", "fileId": 1, "recordId": 0, "objectType": "analogInput" }""",
-            "address.objectType", "an object type on a file address is rejected");
+        catch (ConfigException ex)
+        {
+            t.Contains(string.Join("; ", ex.Problems), "addressName", "the missing address is named");
+        }
 
         return Task.CompletedTask;
     }
@@ -1027,7 +1004,7 @@ internal static class ConfigFeatureTests
                 "points": [
                   {
                     "id": "voltage",
-                    "address": { "kind": "register", "area": "{area}", "offset": "{offset}" },
+                    "addressName": "{area}:{offset}",
                     "dataType": "float32"
                   }
                 ]
@@ -1057,12 +1034,12 @@ internal static class ConfigFeatureTests
 
         // 两份实例除了参数值之外完全同构：区名与偏移来自模板，而不是按协议写的分支。
         t.Equal("modbus-bus", modbus.Device!.ChannelId, "the Modbus instance keeps its channel");
-        t.Equal("holding", modbus.Device.Points[0].Address.Area, "the Modbus area comes from the parameter");
-        t.Equal(20, modbus.Device.Points[0].Address.Offset, "the Modbus offset is a word offset");
+        t.Equal("holding", modbus.Device.Points[0].Addr().Area, "the Modbus area comes from the parameter");
+        t.Equal(20, modbus.Device.Points[0].Addr().Offset, "the Modbus offset is a word offset");
 
         t.Equal("s7-bus", s7.Device!.ChannelId, "the S7 instance keeps its channel");
-        t.Equal("db1", s7.Device.Points[0].Address.Area, "the S7 area comes from the same parameter");
-        t.Equal(16, s7.Device.Points[0].Address.Offset, "the S7 offset is a byte offset");
+        t.Equal("db1", s7.Device.Points[0].Addr().Area, "the S7 area comes from the same parameter");
+        t.Equal(16, s7.Device.Points[0].Addr().Offset, "the S7 offset is a byte offset");
 
         // 真正的断言：两台设备放进同一份配置后仍然合法，而不是「各自能反序列化」。
         var root = new JsonObject
@@ -1096,7 +1073,7 @@ internal static class ConfigFeatureTests
         t.Equal(2, document.Devices.Count, "both protocol variants landed in one document");
 
         var plc = document.Devices.Single(d => d.Id == "plc-1");
-        t.Equal("db1", plc.Points[0].Address.Area, "the document keeps the S7 area");
+        t.Equal("db1", plc.Points[0].Addr().Area, "the document keeps the S7 area");
         t.Equal(0, ModelValidator.Validate(document).Count,
             "the document produced by one template passes validation for both protocols");
 

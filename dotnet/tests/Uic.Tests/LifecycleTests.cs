@@ -68,7 +68,7 @@ internal static class LifecycleTests
                 new Point
                 {
                     Id = "p1",
-                    Address = Address.Register("holding", 0),
+                    AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                     DataType = DataType.UInt16,
                     Interval = TimeSpan.FromMilliseconds(100),
                 },
@@ -394,7 +394,7 @@ internal static class LifecycleTests
                     new()
                     {
                         Id = "temp",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.Double,
                     },
                 },
@@ -732,7 +732,7 @@ internal static class LifecycleTests
                 new()
                 {
                     Id = "p1",
-                    Address = Address.Register("holding", 0),
+                    AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                     DataType = DataType.UInt16,
                     Interval = period,
                 },
@@ -795,14 +795,14 @@ internal static class LifecycleTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 _owner.Enter();
                 try
                 {
                     await Task.Delay(40, ct).ConfigureAwait(false);
 
-                    return spans.SelectMany(s => s.Points)
+                    return spans
                         .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
                 }
@@ -879,7 +879,7 @@ internal static class LifecycleTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 // 刻意不看 ct：真实的假死线程也不会因为「有人喊停」就回来。
                 if (Interlocked.Increment(ref _reads) > 1)
@@ -888,7 +888,7 @@ internal static class LifecycleTests
                     await owner._release.Task.ConfigureAwait(false);
                 }
 
-                return spans.SelectMany(s => s.Points)
+                return spans
                     .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }

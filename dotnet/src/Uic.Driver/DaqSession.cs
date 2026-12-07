@@ -24,7 +24,7 @@ public interface IDeviceSession : IAsyncDisposable
     /// <summary>上线：<c>OnAsync</c> + <c>GetStatusAsync</c>，任一失败即抛。</summary>
     Task ProbeAsync(CancellationToken ct);
 
-    Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<ReadSpan> spans, CancellationToken ct);
+    Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<PointRef> points, CancellationToken ct);
 
     Task<IReadOnlyList<WriteResult>> WriteAsync(IReadOnlyList<WriteCommand> commands, CancellationToken ct);
 }
@@ -97,9 +97,9 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
             throw DriverException.Connection(_protocol, "probe", status.Message ?? "status failed");
     }
 
-    public async Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+    public async Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<PointRef> points, CancellationToken ct)
     {
-        var points = DistinctPoints(spans);
+        points = DistinctPoints(points);
         if (points.Count == 0) return Array.Empty<RawSample>();
 
         var address = BuildAddress(points);
@@ -116,10 +116,12 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         if (!TryIndex(result.ResultData, out var byName))
             return points.Select(p => new RawSample(p.Id, null, QualityType.Exception, null, "read.no_value")).ToArray();
 
+        // 回包按 AddressName 索引（Snet 的地址名就是点位配置的协议地址），
+        // 逐点用各自的 AddressName 取；同一地址被多个点位引用时天然共享同一条回包。
         var output = new List<RawSample>(points.Count);
         foreach (var p in points)
         {
-            if (!byName.TryGetValue(p.Id, out var av))
+            if (!byName.TryGetValue(p.AddressName, out var av))
             {
                 output.Add(new RawSample(p.Id, null, QualityType.Exception, null, "read.no_value"));
                 continue;
@@ -143,7 +145,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         var payload = new ConcurrentDictionary<string, (object value, SnetEnum.EncodingType? encodingType)>(
             StringComparer.Ordinal);
         foreach (var cmd in commands)
-            payload[cmd.Point.Id] = (new PointWrite(cmd.Point, ToObject(cmd.Value)), null);
+            payload[cmd.Point.AddressName] = (new PointWrite(cmd.Point, ToObject(cmd.Value)), null);
 
         var result = await _daq.WriteAsync(payload, ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
@@ -162,7 +164,7 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         var output = new List<WriteResult>(commands.Count);
         foreach (var cmd in commands)
         {
-            if (!byName.TryGetValue(cmd.Point.Id, out var av))
+            if (!byName.TryGetValue(cmd.Point.AddressName, out var av))
             {
                 output.Add(new WriteResult(cmd.Point.Id, false, QualityType.Exception, now, "write.no_result"));
                 continue;
@@ -194,11 +196,11 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
             throw DriverException.Address(_protocol, "subscribe", "no points to subscribe");
 
         var address = BuildAddress(points);
-        var byId = new Dictionary<string, PointRef>(points.Count, StringComparer.Ordinal);
-        foreach (var p in points) byId[p.Id] = p;
+        var byAddress = new Dictionary<string, PointRef>(points.Count, StringComparer.Ordinal);
+        foreach (var p in points) byAddress[p.AddressName] = p;
 
         SnetEvent.EventHandlerAsync<SnetData.EventDataResult> handler =
-            (_, e) => Deliver(onSample, e, byId);
+            (_, e) => Deliver(onSample, e, byAddress);
 
         _daq.OnDataEventAsync += handler;
 
@@ -223,20 +225,21 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
     private static async Task Deliver(
         Func<RawSample, ValueTask> onSample,
         SnetData.EventDataResult e,
-        IReadOnlyDictionary<string, PointRef> points)
+        IReadOnlyDictionary<string, PointRef> byAddress)
     {
         if (!e.Status || e.ResultData is null) return;
         if (!TryIndex(e.ResultData, out var byName)) return;
 
         foreach (var (name, av) in byName)
         {
+            // 回包键是点位配置的协议地址名；映射回点位后用它自己的 Id 上报。
+            if (!byAddress.TryGetValue(name, out var p)) continue;
+
             // 推送的值也按点位声明类型归一：驱动的 ResultValue 通常是装箱的 double，
             // 直接透传会让缩放/死区与北向类型名都错。
-            var type = points.TryGetValue(name, out var p) ? p.DataType : DataType.String;
-
             var sample = new RawSample(
-                name,
-                ToDataValue(av.ResultValue, type),
+                p.Id,
+                ToDataValue(av.ResultValue, p.DataType),
                 av.Quality,
                 ToTime(av.Time),
                 av.Message);
@@ -294,16 +297,13 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
 
     // ── 映射 ────────────────────────────────────────────────────────────
 
-    private static List<PointRef> DistinctPoints(IReadOnlyList<ReadSpan> spans)
+    private static List<PointRef> DistinctPoints(IReadOnlyList<PointRef> points)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var list = new List<PointRef>();
-        foreach (var span in spans)
+        var list = new List<PointRef>(points.Count);
+        foreach (var p in points)
         {
-            foreach (var p in span.Points)
-            {
-                if (seen.Add(p.Id)) list.Add(p);
-            }
+            if (seen.Add(p.Id)) list.Add(p);
         }
         return list;
     }
@@ -315,15 +315,14 @@ public sealed class DaqSession : IDeviceSession, ISubscriptionSession
         {
             array.Add(new SnetData.AddressDetails
             {
-                // 1a：还没有用户配置的协议地址名，用点位 Id 兜底；1c 起 Point.AddressName 才是真身。
-                AddressName = p.Id,
+                // 配置里用户写的协议地址名（驱动据此组帧）；不再是 point.Id 的占位。
+                AddressName = p.AddressName,
                 AddressDataType = p.DataType,
                 // Snet 的 Length 是「元素个数」，标量为 1（与寄存器数无关，寄存器数随类型变）。
                 Length = (ushort)Math.Max(1, p.Elements),
                 // Snet 的 AddressDetails 只有名字/类型/元素数，表达不了 area/offset/bit/fileId、
-                // ByteOrder 与寄存器数。协议驱动需要这些才能组帧，故把完整点位随请求带走。
-                // 这不是「把引擎模型泄漏给 Snet」，而是过渡期唯一的无损承载点；1c 迁完
-                // Point.AddressName 后再收口。
+                // 字节序与寄存器数。协议驱动需要这些才能组帧，故把完整点位随请求带走。
+                // 这不是「把引擎模型泄漏给 Snet」，而是过渡期唯一的无损承载点。
                 AddressExtendParam = p,
             });
         }

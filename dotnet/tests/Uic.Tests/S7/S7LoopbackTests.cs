@@ -76,13 +76,13 @@ internal static class S7LoopbackTests
     }
 
     private static PointRef U16(string id, string area, int offset) =>
-        new(id, Address.Register(area, offset, 1), DataType.UInt16, ByteOrder.ABCD, 1);
+        new(id, AddressText.Format(PointAddress.Register(area, offset)), DataType.UInt16, DataFormat.ABCD, 1);
 
     private static PointRef I32(string id, string area, int offset) =>
-        new(id, Address.Register(area, offset, 2), DataType.Int32, ByteOrder.ABCD, 2);
+        new(id, AddressText.Format(PointAddress.Register(area, offset)), DataType.Int32, DataFormat.ABCD, 2);
 
     private static PointRef Bit(string id, string area, int offset, int bit) =>
-        new(id, Address.Register(area, offset, 0, bit), DataType.Bool, ByteOrder.ABCD, 1);
+        new(id, AddressText.Format(PointAddress.Register(area, offset, bit)), DataType.Bool, DataFormat.ABCD, 1);
 
     private static Task ProbeEstablishesFullSession(TestContext t)
     {
@@ -115,7 +115,7 @@ internal static class S7LoopbackTests
             model.SeedDataBlock(1, 8, 0xFF, 0xFF, 0xFF, 0xFF);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
             t.Equal(points.Length, samples.Count, "one sample per point");
@@ -148,7 +148,7 @@ internal static class S7LoopbackTests
             };
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
 
             t.Equal(42d, byId["i"].Value!.AsNumber(), "IB2/IB3 as a word");
@@ -175,7 +175,7 @@ internal static class S7LoopbackTests
             };
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
 
             t.Equal(true, byId["on"].Value!.Bool, "DB2.DBX3.3");
@@ -211,7 +211,7 @@ internal static class S7LoopbackTests
             t.Equal(0x04, block[12], "DB3.DBB12");
             t.Equal(0xD2, block[13], "DB3.DBB13 = 1234");
 
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(1234d, samples[0].Value!.AsNumber(), "read back");
         });
     }
@@ -274,7 +274,7 @@ internal static class S7LoopbackTests
             var point = U16("missing", "db1", 8000);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
             t.Equal(QualityType.DataTypeError, samples[0].Quality,
@@ -294,10 +294,10 @@ internal static class S7LoopbackTests
             var (channel, device) = Setup(server.Port);
 
             // bool 不带 bit：读回来只能是「整字节是否为 0」，那种猜测必须拒绝。
-            var point = new PointRef("bad", Address.Register("db1", 0, 1), DataType.Bool, ByteOrder.ABCD, 1);
+            var point = new PointRef("bad", AddressText.Format(PointAddress.Register("db1", 0)), DataType.Bool, DataFormat.ABCD, 1);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
             t.Equal(QualityType.DataTypeError, samples[0].Quality, "a bool point needs address.bit");
@@ -317,10 +317,10 @@ internal static class S7LoopbackTests
 
             // 3 个 uint16 的定长数组：占 6 字节，读回来 3 个元素。
             var point = new PointRef(
-                "arr", Address.Register("db5", 0, 3), DataType.UInt16, ByteOrder.ABCD, 3, 3);
+                "arr", AddressText.Format(PointAddress.Register("db5", 0)), DataType.UInt16, DataFormat.ABCD, 3, 3);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             var value = samples[0].Value!;
             t.Ok(value.Array is not null, "the value is an array");
@@ -354,7 +354,7 @@ internal static class S7LoopbackTests
                 .ToArray();
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             t.Equal(points.Length, samples.Count, "every point yields a sample");
 
@@ -380,10 +380,10 @@ internal static class S7LoopbackTests
 
             // 单个点位就要读 400 字节：切不动，只能明确失败并指出 PDU 上限。
             var point = new PointRef(
-                "big", Address.Register("db1", 0, 200), DataType.ByteArray, ByteOrder.ABCD, 200);
+                "big", AddressText.Format(PointAddress.Register("db1", 0)), DataType.ByteArray, DataFormat.ABCD, 200);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
             t.Equal(QualityType.Exception, samples[0].Quality, "an unsplittable point fails");
@@ -430,7 +430,7 @@ internal static class S7LoopbackTests
                 var point = U16("p", "db1", 0);
 
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+                var samples = await conn.ReadAsync(new[] { point }, t.Ct);
                 clock.Stop();
 
                 t.Equal(1, samples.Count, "one sample");
@@ -463,7 +463,7 @@ internal static class S7LoopbackTests
             var point = U16("p", "db1", 0);
 
             await using var conn = Open(channel, device);
-            var before = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var before = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(42d, before[0].Value!.AsNumber(), "first session reads 42");
 
             // 从站整个消失：会话失效后下一次读必须自己重建（COTP + 协商都得重来）。
@@ -479,7 +479,7 @@ internal static class S7LoopbackTests
                 // 端口刚放出来时可能被占用一小会儿，重试几次属于正常现象。
                 for (var attempt = 0; attempt < 20; attempt++)
                 {
-                    after = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+                    after = await conn.ReadAsync(new[] { point }, t.Ct);
                     if (after[0].Quality == QualityType.Normal) break;
                     await Task.Delay(50, t.Ct);
                 }

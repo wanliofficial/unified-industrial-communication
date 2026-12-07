@@ -3,36 +3,26 @@ using Uic.Domain;
 namespace Uic.Driver;
 
 /// <summary>
-/// 一次批量读覆盖的点位集合。批量规划器的输出单位。
-///
-/// 过渡期类型：1a/1b 的驱动与适配器都还按「点位窗口」组织请求。1c 收口到
-/// <c>Point.AddressName</c> 后，窗口合并逻辑移入驱动内部，这个类型随
-/// <see cref="Uic.Engine.ReadPlanner"/> 一起退役。
-/// </summary>
-public sealed record ReadSpan(string Id, IReadOnlyList<PointRef> Points)
-{
-    public IEnumerable<string> PointIds => Points.Select(p => p.Id);
-}
-
-/// <summary>
 /// 驱动读写所需的点位视图。
 ///
-/// 过渡期类型：Snet 的 <c>AddressDetails</c> 只有地址名/类型/元素数，表达不了
-/// area/offset/bit/fileId 与 <see cref="ByteOrder"/>；1b 期间这些协议私有信息随
-/// <c>AddressExtendParam</c> 一起传给驱动。1c 把结构化地址收口到不透明的
-/// <c>AddressName</c> 后，这个类型退役。
+/// 结构化地址（area/offset/bit/fileId…）不再进配置模型：配置里只存协议私有的
+/// 文本 <see cref="AddressName"/>，这里按需解析成 <see cref="PointAddress"/> 供组帧。
+/// 目标框架已知协议时，文本的语义由拥有它的驱动解释。
 /// </summary>
 public sealed record PointRef(
     string Id,
-    Address Address,
+    string AddressName,
     DataType DataType,
-    ByteOrder ByteOrder,
+    DataFormat ByteOrder,
     int Length,
     int Count = 0)
 {
+    /// <summary>解析后的结构化地址；解析失败在构造点位视图时就暴露，而不是发帧时才炸。</summary>
+    public PointAddress Address { get; } = AddressText.Parse(AddressName);
+
     public static PointRef Of(Device device, Point point) => new(
         point.Id,
-        point.Address,
+        point.AddressName,
         point.DataType,
         point.ByteOrder ?? device.ByteOrder,
         point.Length > 0 ? Math.Max(1, (point.Length + 1) / 2) : point.RegisterCount(),

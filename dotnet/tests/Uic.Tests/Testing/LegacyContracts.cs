@@ -53,7 +53,7 @@ public sealed record DriverMeta
     public string SdkVersion { get; init; } = DriverSdk.Version;
     public IReadOnlyList<DriverRole> Roles { get; init; } = new[] { DriverRole.Master };
     public IReadOnlyList<string> Transports { get; init; } = new[] { "tcp" };
-    public IReadOnlyList<AddressKind> AddressKinds { get; init; } = new[] { AddressKind.Register };
+    public IReadOnlyList<PointAddressKind> AddressKinds { get; init; } = new[] { PointAddressKind.Register };
     public Capabilities Capabilities { get; init; } = new();
     public IReadOnlyList<ConfigField> ConfigFields { get; init; } = Array.Empty<ConfigField>();
     public IReadOnlyList<ConfigField> PointFields { get; init; } = Array.Empty<ConfigField>();
@@ -88,7 +88,7 @@ public interface IDriver
 public interface IConn : IAsyncDisposable
 {
     Task ProbeAsync(CancellationToken ct);
-    Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<ReadSpan> spans, CancellationToken ct);
+    Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<PointRef> points, CancellationToken ct);
     Task<IReadOnlyList<WriteResult>> WriteAsync(IReadOnlyList<WriteCommand> commands, CancellationToken ct);
 }
 

@@ -157,7 +157,7 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 Interlocked.Increment(ref _owner.Reads);
 
@@ -168,7 +168,7 @@ internal static class EngineTests
                 if (_owner.OmitOnRead)
                     return Task.FromResult<IReadOnlyList<RawSample>>(Array.Empty<RawSample>());
 
-                var samples = spans.SelectMany(s => s.Points).Select(p =>
+                var samples = spans.Select(p =>
                 {
                     if (_owner.LieOnRead)
                     {
@@ -226,7 +226,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7),
                         Confirm: true),
                 },
                 t.Ct);
@@ -254,7 +254,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7),
                         Confirm: true),
                 },
                 t.Ct);
@@ -285,7 +285,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7)),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7)),
                 },
                 t.Ct);
 
@@ -322,7 +322,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7),
                         Confirm: true),
                 },
                 t.Ct);
@@ -368,7 +368,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7),
                         Confirm: true),
                 },
                 t.Ct);
@@ -408,7 +408,7 @@ internal static class EngineTests
             var results = await actor.WriteAsync(
                 new[]
                 {
-                    new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7),
+                    new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7),
                         Confirm: true),
                 },
                 t.Ct);
@@ -449,7 +449,7 @@ internal static class EngineTests
                     new()
                     {
                         Id = "batch",
-                        Address = Address.Register("holding", 0, 3),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                         Count = 3,
                     },
@@ -460,7 +460,7 @@ internal static class EngineTests
                 device, BuildChannel(), driver, new PointCache(), new ChannelGate(1),
                 NullLogger.Instance, new SchedulerOptions { Tick = TimeSpan.FromMilliseconds(5) });
 
-            var point = actor.Spans[0].Points[0];
+            var point = actor.Points[0];
             t.Equal(3, point.Elements, "the point exposes its element count to the driver layer");
 
             var results = await actor.WriteAsync(
@@ -576,7 +576,7 @@ internal static class EngineTests
             }
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 _owner.Enter();
                 try
@@ -586,7 +586,7 @@ internal static class EngineTests
                     // 故意慢一点：太快的话并发窗口根本不会重叠，测试就成了摆设。
                     await Task.Delay(8, ct).ConfigureAwait(false);
 
-                    return spans.SelectMany(s => s.Points)
+                    return spans
                         .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
                 }
@@ -645,7 +645,7 @@ internal static class EngineTests
                 Interval = TimeSpan.FromMilliseconds(250),
                 Points = new List<Point>
                 {
-                    new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                    new() { Id = "a", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                 },
             };
             var channel = new Channel
@@ -728,11 +728,10 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 var value = Interlocked.Increment(ref owner._value);
                 IReadOnlyList<RawSample> samples = spans
-                    .SelectMany(s => s.Points)
                     .Select(p => new RawSample(
                         p.Id, DataValue.Number(p.DataType, value), QualityType.Normal, owner.DeviceStamp))
                     .ToArray();
@@ -753,8 +752,8 @@ internal static class EngineTests
     /// </summary>
     private sealed class ScriptedDriver : IDriver
     {
-        private readonly List<Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>>> _steps = new();
-        private Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> _fallback = Good;
+        private readonly List<Func<IReadOnlyList<PointRef>, IReadOnlyList<RawSample>>> _steps = new();
+        private Func<IReadOnlyList<PointRef>, IReadOnlyList<RawSample>> _fallback = Good;
 
         public int Reads;
         public int Probes;
@@ -776,7 +775,7 @@ internal static class EngineTests
         /// <summary>每次都抛同一个异常（链路彻底断了）。</summary>
         public ScriptedDriver AlwaysThrow(Exception error)
         {
-            Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> always = _ => throw error;
+            Func<IReadOnlyList<PointRef>, IReadOnlyList<RawSample>> always = _ => throw error;
             _steps.Add(always);
             _fallback = always;
             return this;
@@ -785,7 +784,7 @@ internal static class EngineTests
         /// <summary>每次「成功返回」但整批质量都是坏的（脚本之后也一直坏）。</summary>
         public ScriptedDriver AlwaysBadBatch(QualityType quality)
         {
-            Func<IReadOnlyList<ReadSpan>, IReadOnlyList<RawSample>> always =
+            Func<IReadOnlyList<PointRef>, IReadOnlyList<RawSample>> always =
                 spans => Samples(spans, quality, "injected failure");
             _steps.Add(always);
             _fallback = always;
@@ -809,12 +808,12 @@ internal static class EngineTests
 
         public IConn Open(OpenContext context) => new Conn(this);
 
-        private static IReadOnlyList<RawSample> Good(IReadOnlyList<ReadSpan> spans)
+        private static IReadOnlyList<RawSample> Good(IReadOnlyList<PointRef> spans)
             => Samples(spans, QualityType.Normal, null);
 
         private static IReadOnlyList<RawSample> Samples(
-            IReadOnlyList<ReadSpan> spans, QualityType quality, string? error)
-            => spans.SelectMany(s => s.Points)
+            IReadOnlyList<PointRef> spans, QualityType quality, string? error)
+            => spans
                 .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), quality, null, error))
                 .ToArray();
 
@@ -831,7 +830,7 @@ internal static class EngineTests
             }
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 var index = Interlocked.Increment(ref _owner.Reads) - 1;
                 var step = index < _owner._steps.Count ? _owner._steps[index] : _owner._fallback;
@@ -870,14 +869,14 @@ internal static class EngineTests
                     new()
                     {
                         Id = "fast",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                         Interval = TimeSpan.FromMilliseconds(100),
                     },
                     new()
                     {
                         Id = "slow",
-                        Address = Address.Register("holding", 1),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 1)),
                         DataType = DataType.UInt16,
                     },
                 },
@@ -935,14 +934,14 @@ internal static class EngineTests
                     new()
                     {
                         Id = "fast",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                         Interval = TimeSpan.FromMilliseconds(100),
                     },
                     new()
                     {
                         Id = "slow",
-                        Address = Address.Register("holding", 1),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 1)),
                         DataType = DataType.UInt16,
                     },
                 },
@@ -1006,14 +1005,14 @@ internal static class EngineTests
                     new()
                     {
                         Id = "fast",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                         Interval = TimeSpan.FromMilliseconds(100),
                     },
                     new()
                     {
                         Id = "slow",
-                        Address = Address.Register("holding", 1),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 1)),
                         DataType = DataType.UInt16,
                     },
                 },
@@ -1085,7 +1084,7 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 if (Interlocked.Increment(ref _owner._inFlight) > 1)
                     Interlocked.Increment(ref _owner.Overlaps);
@@ -1093,7 +1092,7 @@ internal static class EngineTests
                 try
                 {
                     var call = Interlocked.Increment(ref _owner._calls);
-                    var ids = spans.SelectMany(s => s.Points).Select(p => p.Id).ToArray();
+                    var ids = spans.Select(p => p.Id).ToArray();
 
                     lock (_owner._reads)
                     {
@@ -1108,7 +1107,7 @@ internal static class EngineTests
                         throw DriverException.Connection("bucket", "read", "fast window link down");
                     }
 
-                    IReadOnlyList<RawSample> raw = spans.SelectMany(s => s.Points)
+                    IReadOnlyList<RawSample> raw = spans
                         .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray();
 
@@ -1176,19 +1175,19 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 var call = Interlocked.Increment(ref owner._reads);
                 if (call == 1)
                 {
                     // 记录首轮点位集并交出交接点，然后阻塞到用例收尾，挡住后续轮次。
                     owner._firstPoints.TrySetResult(
-                        spans.SelectMany(s => s.Points).Select(p => p.Id).ToArray());
+                        spans.Select(p => p.Id).ToArray());
                     owner._firstRound.Release();
                     await owner._release.WaitAsync(ct).ConfigureAwait(false);
                 }
 
-                return spans.SelectMany(s => s.Points)
+                return spans
                     .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
@@ -1278,7 +1277,7 @@ internal static class EngineTests
             Timeout = TimeSpan.FromSeconds(20),
             Points = new List<Point>
             {
-                new() { Id = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                new() { Id = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
             },
         };
     }
@@ -1347,12 +1346,11 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 await owner.ReadAsync(ct).ConfigureAwait(false);
 
                 return spans
-                    .SelectMany(s => s.Points)
                     .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
@@ -1375,8 +1373,8 @@ internal static class EngineTests
         Retries = retries,
         Points = new List<Point>
         {
-            new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
-            new() { Id = "b", Address = Address.Register("holding", 1), DataType = DataType.UInt16 },
+            new() { Id = "a", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
+            new() { Id = "b", AddressName = AddressText.Format(PointAddress.Register("holding", 1)), DataType = DataType.UInt16 },
         },
     };
 
@@ -1411,7 +1409,7 @@ internal static class EngineTests
 
             // 采集在跑的同时下发一次写：写请求会插队，但绝不允许与读并行。
             var write = actor.WriteAsync(
-                new[] { new WriteCommand(actor.Spans[0].Points[0], DataValue.Number(DataType.UInt16, 7)) },
+                new[] { new WriteCommand(actor.Points[0], DataValue.Number(DataType.UInt16, 7)) },
                 t.Ct);
 
             // 等到采集确实跑起来再收敛，而不是「固定 150 ms 内至少几轮」：
@@ -1575,7 +1573,7 @@ internal static class EngineTests
                 FailureThreshold = 1,
                 Points = new List<Point>
                 {
-                    new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                    new() { Id = "a", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                 },
             };
 
@@ -1713,7 +1711,7 @@ internal static class EngineTests
                 RecoverInterval = TimeSpan.FromMilliseconds(400),
                 Points = new List<Point>
                 {
-                    new() { Id = "a", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                    new() { Id = "a", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                 },
             };
 
@@ -1855,7 +1853,7 @@ internal static class EngineTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 Interlocked.Increment(ref owner._reads);
                 owner._entered.Release();

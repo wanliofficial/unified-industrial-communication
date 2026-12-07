@@ -377,7 +377,7 @@ internal static class ContractTests
                     {
                         Id = "temp",
                         Name = "温度",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.Double,
                         Unit = "°C",
                     },
@@ -385,7 +385,7 @@ internal static class ContractTests
                     {
                         Id = "flag",
                         Name = "标志位",
-                        Address = Address.Register("coil", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("coil", 0)),
                         DataType = DataType.Bool,
                     },
                 },
@@ -974,7 +974,7 @@ internal static class ContractTests
             var points = Enumerable.Range(0, 1001).Select(i => new Point
             {
                 Id = $"p{i:0000}",
-                Address = Address.Register("holding", i),
+                AddressName = AddressText.Format(PointAddress.Register("holding", i)),
                 DataType = DataType.UInt16,
             }).ToList();
 
@@ -1362,7 +1362,7 @@ internal static class ContractTests
                         Labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["mode"] = "const" },
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                         },
                     },
                     new()
@@ -1377,7 +1377,7 @@ internal static class ContractTests
                         },
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                         },
                     },
                     new()
@@ -1387,7 +1387,7 @@ internal static class ContractTests
                         FailureThreshold = 1000,
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Symbol("plant/line1/temp"), DataType = DataType.Double },
+                            new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Symbol("plant/line1/temp")), DataType = DataType.Double },
                         },
                     },
                 },
@@ -1697,7 +1697,7 @@ internal static class ContractTests
                 {
                     Id = p.Id,
                     Name = p.Name,
-                    Address = Address.Register("holding", p.Addr),
+                    AddressName = AddressText.Format(PointAddress.Register("holding", p.Addr)),
                     DataType = DataType.Double,
                 }).ToList(),
             };
@@ -1803,7 +1803,7 @@ internal static class ContractTests
                 {
                     Id = p.Id,
                     Name = p.Name,
-                    Address = p.Address,
+                    AddressName = p.AddressName,
                     DataType = p.DataType,
                     Unit = p.Unit,
                 }).ToList(),
@@ -1936,12 +1936,12 @@ internal static class ContractTests
                         {
                             new()
                             {
-                                Id = "temp", Name = "温度", Address = Address.Register("holding", 0),
+                                Id = "temp", Name = "温度", AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                                 DataType = DataType.Double, Unit = "°C",
                             },
                             new()
                             {
-                                Id = "flag", Name = "标志位", Address = Address.Register("coil", 0),
+                                Id = "flag", Name = "标志位", AddressName = AddressText.Format(PointAddress.Register("coil", 0)),
                                 DataType = DataType.Bool,
                             },
                         },
@@ -3303,7 +3303,7 @@ internal static class ContractTests
                                         "points": [
                                           {
                                             "id": "voltage",
-                                            "address": { "kind": "register", "area": "holding", "offset": "{base}" },
+                                            "addressName": "holding:{base}",
                                             "dataType": "float64",
                                             "unit": "V"
                                           }
@@ -3336,9 +3336,9 @@ internal static class ContractTests
                 t.Equal(2, devices.GetArrayLength(), "two devices are previewed");
                 t.Equal("meter-1", devices[0].GetProperty("id").GetString(), "index is injected");
                 t.Equal("meter-2", devices[1].GetProperty("id").GetString(), "the second index is injected");
-                t.Equal(10, devices[0].GetProperty("points")[0]
-                    .GetProperty("address").GetProperty("offset").GetInt32(),
-                    "a numeric placeholder becomes a JSON number");
+                t.Equal("holding:10", devices[0].GetProperty("points")[0]
+                    .GetProperty("addressName").GetString(),
+                    "a numeric placeholder is substituted into the address text");
                 t.Equal("virtual-meter", devices[0].GetProperty("templateId").GetString(),
                     "the instance records its template");
             }
@@ -3438,7 +3438,7 @@ internal static class ContractTests
                                           "points": [
                                             {
                                               "id": "voltage",
-                                              "address": { "kind": "register", "area": "holding", "offset": 0 },
+                                              "addressName": "holding:0",
                                               "dataType": "float64"
                                             }
                                           ]
@@ -3482,7 +3482,7 @@ internal static class ContractTests
                                               "points": [
                                                 {
                                                   "id": "injected",
-                                                  "address": { "kind": "register", "area": "holding", "offset": 5 },
+                                                  "addressName": "holding:5",
                                                   "dataType": "float64"
                                                 }
                                               ]
@@ -7015,7 +7015,7 @@ internal static class ContractTests
                         Interval = TimeSpan.FromSeconds(30),
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                         },
                     },
                     new()
@@ -7024,7 +7024,7 @@ internal static class ContractTests
                         Interval = TimeSpan.FromSeconds(30),
                         Points = new List<Point>
                         {
-                            new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                            new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                         },
                     },
                 },
@@ -7150,7 +7150,7 @@ internal static class ContractTests
                             Id = "live-dev", Name = "在听", ChannelId = "tcp-live", Enabled = false,
                             Points = new List<Point>
                             {
-                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                                new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                             },
                         },
                         new()
@@ -7158,7 +7158,7 @@ internal static class ContractTests
                             Id = "dead-dev", Name = "没人听", ChannelId = "tcp-dead", Enabled = false,
                             Points = new List<Point>
                             {
-                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                                new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                             },
                         },
                         new()
@@ -7166,7 +7166,7 @@ internal static class ContractTests
                             Id = "nodns-dev", Name = "解析不了", ChannelId = "tcp-nodns", Enabled = false,
                             Points = new List<Point>
                             {
-                                new() { Id = "p", Name = "p", Address = Address.Register("holding", 0), DataType = DataType.UInt16 },
+                                new() { Id = "p", Name = "p", AddressName = AddressText.Format(PointAddress.Register("holding", 0)), DataType = DataType.UInt16 },
                             },
                         },
                     },

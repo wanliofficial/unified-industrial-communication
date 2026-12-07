@@ -303,29 +303,29 @@ internal static class BacnetCodecTests
     {
         // 寄存器/符号/文件寻址不能被 BACnet 驱动吞掉：静默当成某个对象会读错点位。
         t.Throws<DriverException>(
-            () => BacnetObjectId.From(Address.Register("holding", 0, 1)),
+            () => BacnetObjectId.From(PointAddress.Register("holding", 0)),
             "register addressing is rejected");
 
         // objectType 必须是整数：别名（"analog-input"）留给配置层，编解码层不猜。
         t.Throws<DriverException>(
-            () => BacnetObjectId.From(Address.Object("analog-input", 1, "85")),
+            () => BacnetObjectId.From(PointAddress.Object("analog-input", 1, "85")),
             "a non-numeric object type is rejected");
 
         // 10 位类型字段与 22 位实例字段都有上限。
         t.Throws<DriverException>(
-            () => BacnetObjectId.From(Address.Object("1024", 1, "85")),
+            () => BacnetObjectId.From(PointAddress.Object("1024", 1, "85")),
             "object type beyond 10 bits is rejected");
         t.Throws<DriverException>(
-            () => BacnetObjectId.From(Address.Object("0", 0x400000, "85")),
+            () => BacnetObjectId.From(PointAddress.Object("0", 0x400000, "85")),
             "instance beyond 22 bits is rejected");
 
         // property 缺省是 present-value：采集点位默认读当前值。
-        var noProperty = Address.Object("0", 1, "");
+        var noProperty = PointAddress.Object("0", 1, "");
         t.Equal(BacnetConstants.PropertyPresentValue, BacnetObjectId.PropertyOf(noProperty),
             "an empty property defaults to present-value");
 
         t.Throws<DriverException>(
-            () => BacnetObjectId.PropertyOf(Address.Object("0", 1, "present-value")),
+            () => BacnetObjectId.PropertyOf(PointAddress.Object("0", 1, "present-value")),
             "a named property is rejected rather than guessed");
 
         return Task.CompletedTask;

@@ -72,7 +72,7 @@ internal static class FaultTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public async Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 if (Interlocked.Increment(ref owner._calls) > 1)
                 {
@@ -80,7 +80,7 @@ internal static class FaultTests
                     await owner._release.Task.ConfigureAwait(false);
                 }
 
-                return spans.SelectMany(s => s.Points)
+                return spans
                     .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                     .ToArray();
             }
@@ -134,7 +134,7 @@ internal static class FaultTests
                         new Point
                         {
                             Id = "p1",
-                            Address = Address.Register("holding", 0),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                             DataType = DataType.UInt16,
                             Interval = pointInterval,
                         },
@@ -513,7 +513,7 @@ internal static class FaultTests
                     new Point
                     {
                         Id = "p1",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.UInt16,
                         Interval = TimeSpan.FromMilliseconds(50),
                     },
@@ -563,7 +563,7 @@ internal static class FaultTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
             {
                 if (Interlocked.Decrement(ref owner._failuresLeft) >= 0)
                 {
@@ -573,7 +573,7 @@ internal static class FaultTests
                 }
 
                 return Task.FromResult<IReadOnlyList<RawSample>>(
-                    spans.SelectMany(s => s.Points)
+                    spans
                         .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray());
             }

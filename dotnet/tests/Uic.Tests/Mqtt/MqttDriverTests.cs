@@ -553,7 +553,7 @@ internal static class MqttDriverTests
                 new Point
                 {
                     Id = pointId,
-                    Address = Address.Symbol(topic) with { Property = field == "value" ? null : field },
+                    AddressName = AddressText.Format(PointAddress.Symbol(topic, property: field == "value" ? null : field)),
                     DataType = DataType.Double,
                 },
             },
@@ -581,8 +581,8 @@ internal static class MqttDriverTests
 
     private static async Task<RawSample> ReadOneAsync(IDeviceSession session, Device device, Point point)
     {
-        var spans = new[] { new ReadSpan("span-0", new[] { PointRef.Of(device, point) }) };
-        var samples = await session.ReadAsync(spans, CancellationToken.None);
+        var points = new[] { PointRef.Of(device, point) };
+        var samples = await session.ReadAsync(points, CancellationToken.None);
         return samples[0];
     }
 

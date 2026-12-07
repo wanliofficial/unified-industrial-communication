@@ -45,21 +45,18 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var spans = new[]
+        var points = new[]
         {
-            new ReadSpan("s0", new[]
-            {
-                Pr("p1", DataType.UInt16),
-                Pr("p2", DataType.Bool),
-                Pr("p3", DataType.Double, count: 3),
-            }),
+            Pr("p1", DataType.UInt16),
+            Pr("p2", DataType.Bool),
+            Pr("p3", DataType.Double, count: 3),
         };
 
-        await session.ReadAsync(spans, t.Ct);
+        await session.ReadAsync(points, t.Ct);
 
         t.Ok(daq.LastAddress is not null, "读请求确实发出了 Address");
         var array = daq.LastAddress!.AddressArray;
-        t.Equal("p1,p2,p3", string.Join(",", array.Select(a => a.AddressName)), "AddressName 取点位 Id");
+        t.Equal($"{Addr("p1")},{Addr("p2")},{Addr("p3")}", string.Join(",", array.Select(a => a.AddressName)), "AddressName 取点位配置的协议地址");
         t.Equal(SnetEnum.DataType.UInt16, array[0].AddressDataType, "uint16 映射");
         t.Equal(SnetEnum.DataType.Bool, array[1].AddressDataType, "bool 映射");
         t.Equal(SnetEnum.DataType.Double, array[2].AddressDataType, "float64→Double");
@@ -71,9 +68,9 @@ internal static class DaqSessionTests
         // 去掉 AddressExtendParam = p 后，这里会立刻 FAIL，而不是等到某个协议驱动悄悄读空。
         t.Ok(array[0].AddressExtendParam is PointRef embedded
                 && embedded.Id == "p1"
-                && embedded.Address.Kind == AddressKind.Register
+                && embedded.Address.Kind == PointAddressKind.Register
                 && embedded.Address.Area == "holding"
-                && embedded.Address.Offset == 0,
+                && embedded.Address.Offset == 1,
             "AddressExtendParam 带着完整点位（area/offset/寄存器数/字节序）");
     }
 
@@ -147,7 +144,7 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(Span(Pr("p1", DataType.UInt16)), t.Ct);
 
         t.Equal(1, samples.Count, "一个点一个结果");
         t.Equal(QualityType.Exception, samples[0].Quality, "整批失败 → 坏值");
@@ -163,7 +160,7 @@ internal static class DaqSessionTests
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(Span(Pr("p1", DataType.UInt16)), t.Ct);
 
         t.Equal(QualityType.Exception, samples[0].Quality, "无数据成功 → 坏值");
         t.Contains(samples[0].Error ?? "", "read.no_value", "标明原因");
@@ -174,11 +171,11 @@ internal static class DaqSessionTests
         var daq = new FakeDaq
         {
             // 回包只有 p2，缺 p1。
-            OnRead = _ => Dict(SnetEnum.QualityType.Normal, ("p2", 1.0)),
+            OnRead = _ => Dict(SnetEnum.QualityType.Normal, (Addr("p2"), 1.0)),
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(Span(Pr("p1", DataType.UInt16)), t.Ct);
 
         t.Equal(QualityType.Exception, samples[0].Quality, "回包缺键 → 坏值");
     }
@@ -219,7 +216,7 @@ internal static class DaqSessionTests
     {
         var daq = new FakeDaq
         {
-            OnWrite = _ => Dict(SnetEnum.QualityType.Normal, ("p1", 1.0), ("p2", 2.0)),
+            OnWrite = _ => Dict(SnetEnum.QualityType.Normal, (Addr("p1"), 1.0), (Addr("p2"), 2.0)),
         };
         var session = new DaqSession(daq, "virtual");
 
@@ -234,7 +231,7 @@ internal static class DaqSessionTests
         t.Ok(results[0].Ok && results[1].Ok, "逐键 Normal → 都 Ok");
 
         // 反向：把回包质量改成 Exception，逐键质量必须反映失败。
-        daq.OnWrite = _ => Dict(SnetEnum.QualityType.Exception, ("p1", 1.0), ("p2", 2.0));
+        daq.OnWrite = _ => Dict(SnetEnum.QualityType.Exception, (Addr("p1"), 1.0), (Addr("p2"), 2.0));
         var bad = await session.WriteAsync(
             new[]
             {
@@ -249,7 +246,7 @@ internal static class DaqSessionTests
     {
         var daq = new FakeDaq
         {
-            OnWrite = _ => Dict(SnetEnum.QualityType.Normal, ("p2", 2.0)),
+            OnWrite = _ => Dict(SnetEnum.QualityType.Normal, (Addr("p2"), 2.0)),
         };
         var session = new DaqSession(daq, "virtual");
 
@@ -325,11 +322,11 @@ internal static class DaqSessionTests
             t.Ct);
 
         t.Ok(daq.SubscribedAddress is not null, "订阅真的下发到了驱动");
-        t.Equal("p1", daq.SubscribedAddress!.AddressArray[0].AddressName, "订阅地址名取点位 Id");
+        t.Equal(Addr("p1"), daq.SubscribedAddress!.AddressArray[0].AddressName, "订阅地址名取点位协议地址");
         t.Equal(TimeSpan.FromMilliseconds(250), subscription.PublishingInterval,
             "驱动回报的发布周期经 ResultData 带到订阅句柄");
 
-        await daq.PushAsync(("p1", 42.0));
+        await daq.PushAsync((Addr("p1"), 42.0));
 
         var sample = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), t.Ct);
         t.Equal("p1", sample.PointId, "推送样本带点位 Id");
@@ -344,7 +341,7 @@ internal static class DaqSessionTests
         t.Ok(daq.UnsubscribedAddress is not null, "释放订阅会调 UnSubscribeAsync");
 
         // 退订后再推一条：事件处理程序必须已摘掉，否则回调会继续冲进已释放的消费方。
-        await daq.PushAsync(("p1", 99.0));
+        await daq.PushAsync((Addr("p1"), 99.0));
         await Task.Delay(200, t.Ct);
         t.Equal(1, Volatile.Read(ref callbacks), "退订后事件处理程序已摘掉，不再回调");
 
@@ -361,7 +358,7 @@ internal static class DaqSessionTests
 
         t.Contains(failure.Message, "no subscription", "抛出的消息保留驱动的原因");
 
-        await daq.PushAsync(("p1", 100.0));
+        await daq.PushAsync((Addr("p1"), 100.0));
         await Task.Delay(200, t.Ct);
         t.Equal(0, Volatile.Read(ref failedCallbacks), "失败的订阅不留悬空事件处理程序");
     }
@@ -373,11 +370,11 @@ internal static class DaqSessionTests
     {
         var daq = new FakeDaq
         {
-            OnRead = _ => Dict(SnetEnum.QualityType.Normal, ("p1", value)),
+            OnRead = _ => Dict(SnetEnum.QualityType.Normal, (Addr("p1"), value)),
         };
         var session = new DaqSession(daq, "virtual");
 
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", type)) }, t.Ct);
+        var samples = await session.ReadAsync(Span(Pr("p1", type)), t.Ct);
         t.Ok(samples[0].Value is not null, $"{type} 值应非空");
         check(samples[0].Value!);
     }
@@ -386,10 +383,10 @@ internal static class DaqSessionTests
     {
         var daq = new FakeDaq
         {
-            OnRead = _ => Dict(q, ("p1", 1.0)),
+            OnRead = _ => Dict(q, (Addr("p1"), 1.0)),
         };
         var session = new DaqSession(daq, "virtual");
-        var samples = await session.ReadAsync(new[] { Span(Pr("p1", DataType.UInt16)) }, t.Ct);
+        var samples = await session.ReadAsync(Span(Pr("p1", DataType.UInt16)), t.Ct);
         return samples[0].Quality;
     }
 
@@ -413,10 +410,20 @@ internal static class DaqSessionTests
         return SnetData.OperateResult.CreateSuccessResult("ok", dict);
     }
 
-    private static PointRef Pr(string id, DataType type, int count = 0)
-        => new(id, Address.Register("holding", 0), type, ByteOrder.ABCD, 1, count);
+    /// <summary>
+    /// 由点位 Id 推一个稳定且唯一的协议地址。AddressName 必须能被 AddressText.Parse 解析，
+    /// 且同一批点位里互不相同——否则 DaqSession 按 AddressName 去重/取回包时会塌缩成一条。
+    /// </summary>
+    private static string Addr(string id)
+    {
+        var digits = new string(id.Where(char.IsDigit).ToArray());
+        return int.TryParse(digits, out var n) ? $"holding:{n}" : "holding:0";
+    }
 
-    private static ReadSpan Span(params PointRef[] points) => new("s0", points);
+    private static PointRef Pr(string id, DataType type, int count = 0)
+        => new(id, Addr(id), type, DataFormat.ABCD, 1, count);
+
+    private static PointRef[] Span(params PointRef[] points) => points;
 
     private sealed class FakeBasics { }
 

@@ -71,7 +71,7 @@ internal static class ShutdownTests
                                 new()
                                 {
                                     Id = "temp",
-                                    Address = Address.Register("holding", 0),
+                                    AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                                     DataType = DataType.Double,
                                 },
                             },
@@ -141,7 +141,7 @@ internal static class ShutdownTests
                                 new()
                                 {
                                     Id = "temp",
-                                    Address = Address.Register("holding", 0),
+                                    AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                                     DataType = DataType.Double,
                                 },
                             },

@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Uic.Domain;
+using Uic.Driver;
 
 namespace Uic.Config;
 
@@ -94,6 +96,7 @@ public static class ConfigMigrations
 
         MigrateChannels(root, applied);
         MigrateDevices(root, applied);
+        MigratePoints(root, applied);
 
         // v0 的 storage.dir → storage.dataDir。
         if (root["storage"] is JsonObject storage &&
@@ -235,6 +238,134 @@ public static class ConfigMigrations
             device.Remove("channel");
             applied.Add($"v0.devices[].channel -> channelId ({device["id"]})");
         }
+    }
+
+    /// <summary>
+    /// v0/1 的点位地址是结构化对象 <c>address: { kind, area, offset, bit, … }</c>；
+    /// 收口后配置里只存协议私有的文本 <c>addressName</c>。把结构化字段按各寻址形态
+    /// 拼成文本，再删掉旧字段——否则旧配置升级后每个点位都会因 addressName 为空被拒。
+    /// </summary>
+    private static void MigratePoints(JsonObject root, List<string> applied)
+    {
+        // 逐个设备取它的 points 数组再迁移。
+        if (root["devices"] is JsonArray devices)
+        {
+            foreach (var deviceItem in devices)
+            {
+                if (deviceItem is not JsonObject device) continue;
+                if (device["points"] is JsonArray devicePoints)
+                    MigratePointArray(devicePoints, applied);
+            }
+        }
+    }
+
+    private static void MigratePointArray(JsonArray points, List<string> applied)
+    {
+        foreach (var pointItem in points)
+        {
+            if (pointItem is not JsonObject point) continue;
+
+            // 已经是新写法（addressName 有值）就原样保留。
+            if (point["addressName"] is JsonValue existing &&
+                existing.TryGetValue<string>(out var existingText) &&
+                !string.IsNullOrWhiteSpace(existingText))
+            {
+                continue;
+            }
+
+            if (point["address"] is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+            {
+                // 极少数旧配置直接写了字符串地址，原样搬过去。
+                point["addressName"] = text;
+                point.Remove("address");
+                applied.Add($"v0.points[].address -> addressName ({point["id"]})");
+                continue;
+            }
+
+            if (point["address"] is not JsonObject address) continue;
+
+            var converted = TryFormatLegacyAddress(address);
+            if (converted is null) continue;
+
+            point["addressName"] = converted;
+            point.Remove("address");
+            applied.Add($"v0.points[].address -> addressName ({point["id"]})");
+        }
+    }
+
+    /// <summary>把旧结构化地址对象拼成 <see cref="AddressText"/> 文本；形状不认识返回 null。</summary>
+    private static string? TryFormatLegacyAddress(JsonObject address)
+    {
+        // 旧模型的 AddressKind 默认值是 Register：没写 kind 的地址当时就是寄存器寻址，
+        // 迁移必须沿用这个默认，否则「省略 kind」的历史配置会被误判成无法识别的形状。
+        var kind = ReadString(address, "kind")?.Trim().ToLowerInvariant() ?? "register";
+
+        switch (kind)
+        {
+            case "register":
+            {
+                var area = ReadString(address, "area");
+                if (string.IsNullOrWhiteSpace(area)) return null;
+
+                return AddressText.Format(PointAddress.Register(
+                    area,
+                    ReadInt(address, "offset", 0),
+                    ReadInt(address, "bit", -1)));
+            }
+
+            case "symbol":
+            {
+                var path = ReadString(address, "path");
+                if (string.IsNullOrWhiteSpace(path)) return null;
+
+                // property 是 MQTT 的载荷字段；OPC UA 的 index 是默认命名空间号，
+                // AddressText.Format 会把它折进 NodeId 文本（ns=<index>;…）。
+                return AddressText.Format(PointAddress.Symbol(
+                    path,
+                    ReadInt(address, "index", 0),
+                    ReadString(address, "property")));
+            }
+
+            case "object":
+            {
+                var objectType = ReadString(address, "objectType");
+                var property = ReadString(address, "property");
+                if (string.IsNullOrWhiteSpace(objectType) || string.IsNullOrWhiteSpace(property)) return null;
+
+                return AddressText.Format(PointAddress.Object(
+                    objectType,
+                    ReadInt(address, "instance", 0),
+                    property,
+                    ReadInt(address, "propIndex", 0)));
+            }
+
+            case "file":
+                return AddressText.Format(PointAddress.File(
+                    ReadInt(address, "fileId", 0),
+                    ReadInt(address, "recordId", 0),
+                    ReadInt(address, "offset", 0)));
+
+            default:
+                return null;
+        }
+    }
+
+    private static string? ReadString(JsonObject node, string field)
+        => node[field] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static int ReadInt(JsonObject node, string field, int fallback)
+    {
+        if (node[field] is not JsonValue value) return fallback;
+
+        if (value.TryGetValue<int>(out var number)) return number;
+
+        if (value.TryGetValue<string>(out var text) &&
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out number))
+        {
+            return number;
+        }
+
+        return fallback;
     }
 
     private static int ReadVersion(JsonObject root)

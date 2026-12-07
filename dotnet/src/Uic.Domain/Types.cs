@@ -1,23 +1,5 @@
 namespace Uic.Domain;
 
-/// <summary>地址的寻址范式。四类寻址统一到一个结构里，避免每加一个协议就改上层。</summary>
-public enum AddressKind
-{
-    Register,
-    Symbol,
-    Object,
-    File,
-}
-
-/// <summary>32/64 位值在 16 位寄存器之间的排列。四态是现场最常见的差异来源。</summary>
-public enum ByteOrder
-{
-    ABCD,
-    CDAB,
-    BADC,
-    DCBA,
-}
-
 /// <summary>设备的配置态。与运行态分离，是「配置了但没采」能被看见的前提。</summary>
 public enum ConfiguredState
 {

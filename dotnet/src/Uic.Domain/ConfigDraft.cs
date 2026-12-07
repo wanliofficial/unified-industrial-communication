@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace Uic.Domain;
@@ -120,19 +121,15 @@ public static class ConfigDraft
         int offset,
         int bit = -1)
     {
-        var address = new JsonObject
-        {
-            ["kind"] = "register",
-            ["area"] = area,
-            ["offset"] = offset,
-        };
-
-        if (bit >= 0) address["bit"] = bit;
+        // 地址是协议私有的不透明文本（area:offset[.bit]），不再是结构化对象。
+        var addressName = bit >= 0
+            ? $"{area}:{offset.ToString(CultureInfo.InvariantCulture)}.{bit.ToString(CultureInfo.InvariantCulture)}"
+            : $"{area}:{offset.ToString(CultureInfo.InvariantCulture)}";
 
         var point = new JsonObject
         {
             ["id"] = id,
-            ["address"] = address,
+            ["addressName"] = addressName,
             ["dataType"] = dataType,
         };
 
@@ -154,18 +151,20 @@ public static class ConfigDraft
         string path,
         int index = 0)
     {
-        var address = new JsonObject
+        // 命名空间号折进 NodeId 文本：文本是唯一真身，省得再维护「路径 + 默认 ns」两处。
+        var text = path.Trim();
+        if (index > 0 &&
+            !text.StartsWith("ns=", StringComparison.Ordinal) &&
+            !text.StartsWith("nsu=", StringComparison.Ordinal) &&
+            !text.StartsWith("svr=", StringComparison.Ordinal))
         {
-            ["kind"] = "symbol",
-            ["path"] = path.Trim(),
-        };
-
-        if (index > 0) address["index"] = index;
+            text = $"ns={index.ToString(CultureInfo.InvariantCulture)};{text}";
+        }
 
         var point = new JsonObject
         {
             ["id"] = id,
-            ["address"] = address,
+            ["addressName"] = $"symbol:{text}",
             ["dataType"] = dataType,
         };
 

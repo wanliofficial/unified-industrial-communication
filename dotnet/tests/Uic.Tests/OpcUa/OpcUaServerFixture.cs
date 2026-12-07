@@ -120,21 +120,21 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
             {
                 Id = "temp",
                 Name = "温度",
-                Address = Address.Register("holding", 0),
+                AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                 DataType = DataType.Double,
             },
             new()
             {
                 Id = "flag",
                 Name = "标志位",
-                Address = Address.Register("coil", 0),
+                AddressName = AddressText.Format(PointAddress.Register("coil", 0)),
                 DataType = DataType.Bool,
             },
             new()
             {
                 Id = "count",
                 Name = "计数",
-                Address = Address.Register("holding", 20),
+                AddressName = AddressText.Format(PointAddress.Register("holding", 20)),
                 DataType = DataType.UInt16,
             },
         },
@@ -159,7 +159,7 @@ internal sealed class OpcUaServerFixture : IAsyncDisposable
             {
                 Id = "wave",
                 Name = "波形",
-                Address = Address.Register("holding", 0),
+                AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                 DataType = DataType.Double,
             },
         },

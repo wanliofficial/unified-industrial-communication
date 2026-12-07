@@ -185,7 +185,7 @@ internal static class ScheduleTests
                         new Point
                         {
                             Id = "p",
-                            Address = Address.Register("holding", 0),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                             DataType = DataType.UInt16,
                         },
                     },
@@ -254,14 +254,14 @@ internal static class ScheduleTests
                         new Point
                         {
                             Id = "fast",
-                            Address = Address.Register("holding", 0),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                             DataType = DataType.UInt16,
                             Interval = TimeSpan.FromMilliseconds(100),
                         },
                         new Point
                         {
                             Id = "slow",
-                            Address = Address.Register("holding", 1),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 1)),
                             DataType = DataType.UInt16,
                         },
                     },
@@ -299,9 +299,9 @@ internal static class ScheduleTests
             public Task ProbeAsync(CancellationToken ct) => Task.CompletedTask;
 
             public Task<IReadOnlyList<RawSample>> ReadAsync(
-                IReadOnlyList<ReadSpan> spans, CancellationToken ct)
+                IReadOnlyList<PointRef> spans, CancellationToken ct)
                 => Task.FromResult<IReadOnlyList<RawSample>>(
-                    spans.SelectMany(s => s.Points)
+                    spans
                         .Select(p => new RawSample(p.Id, DataValue.Number(p.DataType, 1), QualityType.Normal, null))
                         .ToArray());
 

@@ -56,7 +56,7 @@ internal static class PipelineTests
         int count = 0) => new()
     {
         Id = id,
-        Address = Address.Register("holding", 0),
+        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
         DataType = type,
         Scale = scale,
         Offset = offset,

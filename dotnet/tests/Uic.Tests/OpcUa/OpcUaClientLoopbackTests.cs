@@ -47,15 +47,9 @@ internal static class OpcUaClientLoopbackTests
         // 一个不存在的节点：地址错误必须只影响它自己，不能拖垮同一轮里正确的点位。
         var missing = Point("missing", "ns=2;s=does.not.exist", DataType.Double);
 
-        var spans = new[]
-        {
-            new ReadSpan("span-0", new[] { temp }),
-            new ReadSpan("span-1", new[] { flag }),
-            new ReadSpan("span-2", new[] { count }),
-            new ReadSpan("span-3", new[] { missing }),
-        };
+        var points = new[] { temp, flag, count, missing };
 
-        var samples = await conn.ReadAsync(spans, t.Ct).ConfigureAwait(false);
+        var samples = await conn.ReadAsync(points, t.Ct).ConfigureAwait(false);
         var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
 
         t.Equal(4, samples.Count, "every point is reported back");
@@ -191,7 +185,7 @@ internal static class OpcUaClientLoopbackTests
                     Points = Enumerable.Range(0, 5).Select(i => new Point
                     {
                         Id = $"p{i}",
-                        Address = Address.Register("holding", i),
+                        AddressName = $"holding:{i}",
                         DataType = DataType.UInt16,
                     }).ToList(),
                 },
@@ -234,7 +228,7 @@ internal static class OpcUaClientLoopbackTests
             .Select(i => Point($"p{i}", $"ns=2;s={site}.d1.p{i}", DataType.UInt16))
             .ToArray();
 
-        var samples = await conn.ReadAsync(new[] { new ReadSpan("all", points) }, t.Ct)
+        var samples = await conn.ReadAsync(points, t.Ct)
             .ConfigureAwait(false);
 
         t.Equal(5, samples.Count, "every point comes back across the split calls");
@@ -279,7 +273,7 @@ internal static class OpcUaClientLoopbackTests
 
         var temp = Point("temp", server.NodeIdText("v1", "temp"), DataType.Double);
         var samples = await conn.ReadAsync(
-            new[] { new ReadSpan("auth", new[] { temp }) }, t.Ct).ConfigureAwait(false);
+            new[] { temp }, t.Ct).ConfigureAwait(false);
 
         t.Equal(QualityType.Normal, samples[0].Quality,
             "configured credentials did not trigger a login attempt; the session stayed anonymous");
@@ -299,13 +293,13 @@ internal static class OpcUaClientLoopbackTests
     private static async Task<RawSample> ReadEventuallyAsync(
         IDeviceSession conn, PointRef point, double expected, TestContext t)
     {
-        var span = new[] { new ReadSpan("poll", new[] { point }) };
+        var points = new[] { point };
         var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
 
         RawSample sample;
         do
         {
-            var samples = await conn.ReadAsync(span, t.Ct).ConfigureAwait(false);
+            var samples = await conn.ReadAsync(points, t.Ct).ConfigureAwait(false);
             sample = samples[0];
 
             if (sample.Value is not null && Math.Abs(sample.Value.AsNumber() - expected) < 1e-6)
@@ -370,8 +364,8 @@ internal static class OpcUaClientLoopbackTests
 
     private static PointRef Point(string id, string nodeIdText, DataType type) => new(
         id,
-        Address.Symbol(nodeIdText),
+        AddressText.Format(PointAddress.Symbol(nodeIdText)),
         type,
-        ByteOrder.ABCD,
+        DataFormat.ABCD,
         type == DataType.Double ? 4 : 2);
 }

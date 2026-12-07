@@ -93,7 +93,7 @@ internal static class LoopbackTests
     }
 
     private static PointRef U16(string id, int offset) =>
-        new(id, Address.Register("holding", offset, 1), DataType.UInt16, ByteOrder.ABCD, 1);
+        new(id, AddressText.Format(PointAddress.Register("holding", offset)), DataType.UInt16, DataFormat.ABCD, 1);
 
     private static Task ProbeSucceeds(TestContext t)
     {
@@ -127,19 +127,15 @@ internal static class LoopbackTests
                 U16("a", 100),
                 U16("b", 101),
                 U16("c", 102),
-                new PointRef("in-0", Address.Register("input", 0, 1), DataType.UInt16, ByteOrder.ABCD, 1),
-                new PointRef("coil-0", Address.Register("coil", 0, 1), DataType.Bool, ByteOrder.ABCD, 1),
-                new PointRef("coil-3", Address.Register("coil", 3, 1), DataType.Bool, ByteOrder.ABCD, 1),
+                new PointRef("in-0", AddressText.Format(PointAddress.Register("input", 0)), DataType.UInt16, DataFormat.ABCD, 1),
+                new PointRef("coil-0", AddressText.Format(PointAddress.Register("coil", 0)), DataType.Bool, DataFormat.ABCD, 1),
+                new PointRef("coil-3", AddressText.Format(PointAddress.Register("coil", 3)), DataType.Bool, DataFormat.ABCD, 1),
             };
 
             await using var conn = Open(channel, device);
 
-            var spans = ReadPlanner.Plan(points);
-
-            // holding 三点连续 → 1 个窗口；input → 1 个；coil 0 与 coil 3 之间有间隔 → 2 个。
-            t.Equal(4, spans.Count, "holding / input / non-adjacent coils produce four windows");
-
-            var samples = await conn.ReadAsync(spans, t.Ct);
+            // 窗口切分已下移到 Modbus 驱动内部；这里只关心「一轮读回所有点」。
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             // 结果数量必须与点位数量一致，顺序也必须对齐——上层按位置分配，不做按 id 查找。
             t.Equal(points.Length, samples.Count, "one sample per point");
@@ -171,9 +167,9 @@ internal static class LoopbackTests
             // 65535 起读 2 个寄存器越过从站地址空间：从站回异常码 02。
             var bad = new[]
             {
-                new PointRef("beyond", Address.Register("holding", 65535, 2), DataType.UInt32, ByteOrder.ABCD, 2),
+                new PointRef("beyond", AddressText.Format(PointAddress.Register("holding", 65535)), DataType.UInt32, DataFormat.ABCD, 2),
             };
-            var spans = ReadPlanner.Plan(bad);
+            var spans = bad;
 
             await using var conn = Open(channel, device);
             var samples = await conn.ReadAsync(spans, t.Ct);
@@ -212,7 +208,7 @@ internal static class LoopbackTests
             t.Equal((ushort)42, model.Holding[20], "the slave actually holds the new value");
 
             // T7：写后回读必须一致。
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(42d, samples[0].Value!.AsNumber(), "read-back matches what was written");
         });
     }
@@ -228,7 +224,7 @@ internal static class LoopbackTests
             await using var conn = Open(channel, device);
 
             // 写只读区（输入寄存器）必须在驱动层就被拦下，不能发到线上。
-            var readOnly = new PointRef("in", Address.Register("input", 0, 1), DataType.UInt16, ByteOrder.ABCD, 1);
+            var readOnly = new PointRef("in", AddressText.Format(PointAddress.Register("input", 0)), DataType.UInt16, DataFormat.ABCD, 1);
             var results = await conn.WriteAsync(new[]
             {
                 new WriteCommand(readOnly, DataValue.Number(DataType.UInt16, 1)),
@@ -281,7 +277,7 @@ internal static class LoopbackTests
                 await using var conn = Open(channel, device);
 
                 var clock = Stopwatch.StartNew();
-                var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
+                var samples = await conn.ReadAsync(new[] { U16("p", 0) }, t.Ct);
                 clock.Stop();
 
                 t.Equal(QualityType.Exception, samples[0].Quality,
@@ -386,7 +382,7 @@ internal static class LoopbackTests
             var clock = Stopwatch.StartNew();
             try
             {
-                await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), cts.Token);
+                await conn.ReadAsync(new[] { U16("p", 0) }, cts.Token);
                 t.Fail("a cancelled read must not succeed silently");
             }
             catch (OperationCanceledException)
@@ -430,13 +426,10 @@ internal static class LoopbackTests
             var (channel, device) = Setup(server.Port);
 
             var points = Enumerable.Range(0, 200).Select(i => U16("p" + i, i)).ToArray();
-            var spans = ReadPlanner.Plan(points);
-
-            t.Equal(2, spans.Count, "200 registers need two windows");
 
             await using var conn = Open(channel, device);
 
-            var samples = await conn.ReadAsync(spans, t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             t.Equal(200, samples.Count, "every point is read");
 
@@ -448,11 +441,11 @@ internal static class LoopbackTests
             }
 
             // 往返次数不退化：200 个连续寄存器必须被合并成 2 个窗口（125 + 75）。
-            // 若驱动把 ReadSpan 的边界当成窗口、或退化成「一点一帧」，这里会 FAIL。
+            // 若驱动退化成「一点一帧」，这里会 FAIL。
             var daq = DaqOf(channel, device);
             var before = daq.RoundTrips;
-            var again = await conn.ReadAsync(ReadPlanner.Plan(
-                Enumerable.Range(0, 200).Select(i => U16("p" + i, i)).ToArray()), t.Ct);
+            var again = await conn.ReadAsync(
+                Enumerable.Range(0, 200).Select(i => U16("p" + i, i)).ToArray(), t.Ct);
             t.Equal(2, (int)(daq.RoundTrips - before),
                 "200 registers are still merged into two windows, not one point-one-frame");
             t.Equal(200, again.Count, "the second pass reads every point again");
@@ -505,7 +498,7 @@ internal static class LoopbackTests
                 $"refusal is reported immediately, not after the connect timeout (took {clock.ElapsedMilliseconds} ms)");
 
             // 读路径不抛：每个点位各自得到一条带原因的 comm_error 样本，其余窗口照常返回。
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { U16("p", 0) }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { U16("p", 0) }, t.Ct);
 
             t.Equal(1, samples.Count, "the unreachable point still yields a sample");
             t.Equal(QualityType.Exception, samples[0].Quality, "a refused connection fails the whole batch");
@@ -579,7 +572,7 @@ internal static class LoopbackTests
             await using var conn = Open(channel, device);
 
             // T5：空批量既不能抛异常，也不能发一个功能码为 0 的帧出去。
-            var samples = await conn.ReadAsync(Array.Empty<ReadSpan>(), t.Ct);
+            var samples = await conn.ReadAsync(Array.Empty<PointRef>(), t.Ct);
             t.Equal(0, samples.Count, "reading nothing yields nothing");
 
             var writes = await conn.WriteAsync(Array.Empty<WriteCommand>(), t.Ct);
@@ -636,7 +629,7 @@ internal static class LoopbackTests
                 await using var conn = Open(channel, device);
 
                 var points = new[] { U16("p1", 100), U16("p2", 101) };
-                var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+                var samples = await conn.ReadAsync(points, t.Ct);
 
                 t.Equal(2, samples.Count, "both points are decoded from the fragmented response");
                 t.Equal(QualityType.Normal, samples[0].Quality, "quality is good despite the split");
@@ -728,7 +721,7 @@ internal static class LoopbackTests
     }
 
     private static PointRef FileU16(string id, int fileId, int recordId, int registers = 1) =>
-        new(id, Address.File(fileId, recordId), DataType.UInt16, ByteOrder.ABCD,
+        new(id, AddressText.Format(PointAddress.File(fileId, recordId)), DataType.UInt16, DataFormat.ABCD,
             Length: registers, Count: registers > 1 ? registers : 0);
 
     /// <summary>
@@ -752,7 +745,7 @@ internal static class LoopbackTests
             await using var conn = Open(channel, device);
 
             // 先读：从站模型里预置的是 100/200。
-            var read = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var read = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(1, read.Count, "one sample for a file point");
             t.Equal(QualityType.Normal, read[0].Quality, "file read quality");
             t.Equal(100d, read[0].Value!.NumberAt(0), "first register of the record");
@@ -772,7 +765,7 @@ internal static class LoopbackTests
             t.Equal((ushort)300, model.GetFileRecord(1, 0)![2], "the untouched third register is preserved");
 
             // 写后回读必须一致。
-            var again = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var again = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(7d, again[0].Value!.NumberAt(0), "read-back matches what was written");
             t.Equal(8d, again[0].Value!.NumberAt(1), "read-back matches what was written");
         });
@@ -839,7 +832,7 @@ internal static class LoopbackTests
             var point = FileU16("ghost", 9, 9);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
             t.Equal(QualityType.DataTypeError, samples[0].Quality, "a missing record maps to address_error");
@@ -861,11 +854,11 @@ internal static class LoopbackTests
             await using var server = await StartSlaveAsync(t, model);
             var (channel, device) = Setup(server.Port);
 
-            var point = new PointRef("shifted", Address.File(1, 0, offset: 1),
-                DataType.UInt16, ByteOrder.ABCD, 1);
+            var point = new PointRef("shifted", AddressText.Format(PointAddress.File(1, 0, offset: 1)),
+                DataType.UInt16, DataFormat.ABCD, 1);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "the rejected point still yields a sample");
             t.Ok(samples[0].Value is null, "no value is produced for a rejected offset");
@@ -890,7 +883,7 @@ internal static class LoopbackTests
             await using var server = await StartSlaveAsync(t, model);
             var (channel, device) = Setup(server.Port);
 
-            var point = new PointRef("f32", Address.Register("holding", 0, 2), DataType.Float, ByteOrder.CDAB, 2);
+            var point = new PointRef("f32", AddressText.Format(PointAddress.Register("holding", 0)), DataType.Float, DataFormat.CDAB, 2);
 
             await using var conn = Open(channel, device);
 
@@ -906,7 +899,7 @@ internal static class LoopbackTests
             t.Equal((ushort)0x3F80, model.Holding[1], "CDAB writes the high word second");
 
             // 回读同样按 CDAB 解释，必须得到 1.0。
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Equal(1, samples.Count, "one sample");
             t.Equal(QualityType.Normal, samples[0].Quality, "read quality");
             t.Close(1.0, samples[0].Value!.AsNumber(), 1e-9, "the declared CDAB byte order is applied");

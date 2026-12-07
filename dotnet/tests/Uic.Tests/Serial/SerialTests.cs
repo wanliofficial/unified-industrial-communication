@@ -62,8 +62,8 @@ internal static class SerialTests
         Timeout = TimeSpan.FromMilliseconds(800),
         Points = new List<Point>
         {
-            new() { Id = "p1", Address = Address.Register("holding", 100, 1), DataType = DataType.UInt16 },
-            new() { Id = "p2", Address = Address.Register("holding", 101, 1), DataType = DataType.UInt16 },
+            new() { Id = "p1", AddressName = AddressText.Format(PointAddress.Register("holding", 100)), DataType = DataType.UInt16 },
+            new() { Id = "p2", AddressName = AddressText.Format(PointAddress.Register("holding", 101)), DataType = DataType.UInt16 },
         },
     };
 
@@ -86,8 +86,8 @@ internal static class SerialTests
         return await session.ReadAsync(Plan(device), ct);
     }
 
-    private static IReadOnlyList<ReadSpan> Plan(Device device) =>
-        ReadPlanner.Plan(device.Points.Select(p => PointRef.Of(device, p)).ToArray());
+    private static IReadOnlyList<PointRef> Plan(Device device) =>
+        device.Points.Select(p => PointRef.Of(device, p)).ToArray();
 
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes);
 
@@ -451,10 +451,10 @@ internal static class SerialTests
             var daq = factory.Create(device, channel);
             var session = new DaqSession(daq, factory.Protocol);
 
-            var point = new PointRef("recipe", Address.File(1, 0), DataType.UInt16, ByteOrder.ABCD,
+            var point = new PointRef("recipe", AddressText.Format(PointAddress.File(1, 0)), DataType.UInt16, DataFormat.ABCD,
                 Length: 2, Count: 2);
 
-            var samples = await session.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await session.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "one sample over a real tty");
             t.Equal(QualityType.Normal, samples[0].Quality,

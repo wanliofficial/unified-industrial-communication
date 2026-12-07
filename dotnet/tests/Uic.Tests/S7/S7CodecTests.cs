@@ -130,7 +130,7 @@ internal static class S7CodecTests
         t.Ok(items[0].Ok, "return code is 0xFF");
         t.Equal("1234", Hex(items[0].Data), "two data bytes");
 
-        var value = ValueCodec.Decode(items[0].Data, DataType.UInt16, ByteOrder.ABCD, 1);
+        var value = ValueCodec.Decode(items[0].Data, DataType.UInt16, DataFormat.ABCD, 1);
         t.Equal(4660d, value.AsNumber(), "uint16 is big-endian on the wire");
 
         return Task.CompletedTask;
@@ -267,7 +267,7 @@ internal static class S7CodecTests
     private static Task AddressParsesAreas(TestContext t)
     {
         static S7Address Parse(string area, int offset = 0, int bit = -1) =>
-            S7Address.Parse(Address.Register(area, offset, 0, bit));
+            S7Address.Parse(PointAddress.Register(area, offset, bit));
 
         t.Equal(new S7Address(S7Constants.AreaDataBlock, 12, 8, -1), Parse("db12", 8), "db12");
         t.Equal(new S7Address(S7Constants.AreaDataBlock, 1, 0, -1), Parse("DB", 0), "bare db defaults to db1");
@@ -292,31 +292,31 @@ internal static class S7CodecTests
     private static Task AddressRejectsBadInput(TestContext t)
     {
         var unknown = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Register("xyz", 0)), "unknown area");
+            () => S7Address.Parse(PointAddress.Register("xyz", 0)), "unknown area");
         t.Equal(ErrorKind.Unsupported, unknown.Kind, "unknown area is a configuration error, not a comm error");
 
         var badDb = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Register("dbx1", 0)), "malformed db number");
+            () => S7Address.Parse(PointAddress.Register("dbx1", 0)), "malformed db number");
         t.Equal(ErrorKind.Address, badDb.Kind, "db<non-number> is an address error");
 
         var negative = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Register("db1", -1)), "negative offset");
+            () => S7Address.Parse(PointAddress.Register("db1", -1)), "negative offset");
         t.Equal(ErrorKind.Address, negative.Kind, "negative offset is an address error");
 
         var bit = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Register("db1", 0, 0, 8)), "bit 8");
+            () => S7Address.Parse(PointAddress.Register("db1", 0, 8)), "bit 8");
         t.Equal(ErrorKind.Address, bit.Kind, "S7 only has bits 0..7");
         t.Contains(bit.Message, "0..7", "the message names the valid range");
 
         var symbol = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Symbol("Motor.Speed")), "symbol addressing");
+            () => S7Address.Parse(PointAddress.Symbol("Motor.Speed")), "symbol addressing");
         t.Equal(ErrorKind.Unsupported, symbol.Kind, "symbol addressing is explicitly unsupported, not silently wrong");
 
         // 线上地址字段是 3 字节的位偏移，最大 0xFFFFFF 位 = 2 097 151 字节。
         // 超过后写帧时的 (byte) 截断会把地址绕回到另一处，点位质量仍然是 good，
         // 读到的却是另一个变量的值——比直接报错难发现得多。
         var tooFar = t.Throws<DriverException>(
-            () => S7Address.Parse(Address.Register("db1", 2_097_152)), "offset beyond the wire field");
+            () => S7Address.Parse(PointAddress.Register("db1", 2_097_152)), "offset beyond the wire field");
         t.Equal(ErrorKind.Address, tooFar.Kind, "an offset outside the address field is an address error");
         t.Contains(tooFar.Message, "2097151", "the message names the largest byte offset");
 
@@ -362,7 +362,7 @@ internal static class S7CodecTests
     /// </summary>
     private static Task ItemCountFitsInOneByte(TestContext t)
     {
-        var address = S7Address.Parse(Address.Register("db1", 0));
+        var address = S7Address.Parse(PointAddress.Register("db1", 0));
 
         static S7ReadItem ReadItem(S7Address address) => new(address, ByteCount: 2, IsBit: false);
 

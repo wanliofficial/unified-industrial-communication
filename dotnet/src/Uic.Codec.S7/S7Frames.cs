@@ -113,9 +113,9 @@ public readonly record struct S7Address(byte Area, int Db, int ByteOffset, int B
     /// 解析配置里的 <c>address.area</c>。接受德系外语混写的常见别名：
     /// 现场既有写 <c>db1</c> 的，也有写 <c>DB1</c> / <c>i</c> / <c>e</c> 的。
     /// </summary>
-    public static S7Address Parse(Address address, string protocol = "s7")
+    public static S7Address Parse(PointAddress address, string protocol = "s7")
     {
-        if (address.Kind != AddressKind.Register)
+        if (address.Kind != PointAddressKind.Register)
             throw DriverException.Unsupported(protocol, "encode",
                 $"address kind '{address.Kind}' is not supported by S7; use register addressing with a byte offset");
 

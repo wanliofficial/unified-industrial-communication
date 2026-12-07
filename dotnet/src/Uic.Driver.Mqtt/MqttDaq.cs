@@ -83,9 +83,17 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
     private void ApplyBasics(MqttBasics basics)
     {
         _watches.Clear();
+        _cache.Clear();
 
         foreach (var point in _points)
-            _watches[point.Id] = BuildWatch(PointRef.Of(_device, point));
+        {
+            var watch = BuildWatch(PointRef.Of(_device, point));
+
+            // 键必须是协议地址名（AddressName），与 DaqSession 读写/订阅取用的键一致。
+            // 用 point.Id 会让「驱动内部编号」与「配置里的协议地址」分家，回包逐点全部查不到，
+            // 表现为每个点位都是 DataTypeError「is not in this device's point list」。
+            _watches[watch.Point.AddressName] = watch;
+        }
 
         _topics = _watches.Values
             .Where(w => w.Topic is not null)
@@ -382,10 +390,10 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
 
             lock (_gate)
             {
-                if (!_cache.TryGetValue(watch.Point.Id, out var entry))
+                if (!_cache.TryGetValue(watch.Point.AddressName, out var entry))
                 {
                     entry = new Entry();
-                    _cache[watch.Point.Id] = entry;
+                    _cache[watch.Point.AddressName] = entry;
                 }
 
                 // 坏报文也要刷新 At/MonoAt：链路是通的，问题在载荷。过期判定看的是
@@ -403,15 +411,15 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
     }
 
     /// <summary>从缓存取一条样本：新鲜 → Normal；过期/未收到 → Exception；契约错保留逐点质量。</summary>
-    private SnetData.AddressValue FromCache(string pointId, string topic)
+    private SnetData.AddressValue FromCache(string addressName, string topic)
     {
         lock (_gate)
         {
-            if (!_cache.TryGetValue(pointId, out var entry))
+            if (!_cache.TryGetValue(addressName, out var entry))
             {
                 // 从未收到报文。旧模型这里是 Stale；Snet 没有 Stale，收敛到 Exception
                 // （「数据面有状况」而非链路故障，不参与熔断）。
-                return Bad(pointId, SnetEnum.QualityType.Exception,
+                return Bad(addressName, SnetEnum.QualityType.Exception,
                     $"no message received yet on '{topic}'");
             }
 
@@ -431,7 +439,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
 
             return new SnetData.AddressValue(quality, value, null, error)
             {
-                AddressName = pointId,
+                AddressName = addressName,
                 Time = entry.At.LocalDateTime,
             };
         }
@@ -446,7 +454,7 @@ public sealed class MqttDaq : DaqAbstract<MqttDaq, MqttBasics>
 
     private Watch BuildWatch(PointRef point)
     {
-        if (point.Address.Kind != AddressKind.Symbol)
+        if (point.Address.Kind != PointAddressKind.Symbol)
         {
             return new Watch(point, null, string.Empty,
                 $"point '{point.Id}' must use symbol addressing (address.path is the MQTT topic)");

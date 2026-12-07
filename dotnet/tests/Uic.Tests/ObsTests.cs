@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Uic.Domain;
+using Uic.Driver;
 using Uic.Obs;
 
 namespace Uic.Tests;
@@ -250,7 +251,7 @@ internal static class ObsTests
                         new Point
                         {
                             Id = "p",
-                            Address = Address.Register("holding", 0),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                             DataType = DataType.UInt16,
                         },
                     },
@@ -452,7 +453,7 @@ internal static class ObsTests
                         new Point
                         {
                             Id = "p",
-                            Address = Address.Register("holding", 0),
+                            AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                             DataType = DataType.UInt16,
                         },
                     },

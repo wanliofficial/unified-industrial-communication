@@ -51,7 +51,7 @@ internal static class BacnetSimModeTests
             // 点位必须全是 object 寻址：混进一个 register 点位会被驱动当成配置错误，
             // 而那种失败在「四个点位都 good」的断言里根本看不出来。
             foreach (var point in device.Points)
-                t.Equal(AddressKind.Object, point.Address.Kind, $"{point.Id} uses object addressing");
+                t.Equal(PointAddressKind.Object, point.Addr().Kind, $"{point.Id} uses object addressing");
 
             await using var conn = new DaqSession(new BacnetFactory().Create(device, channel), channel.Protocol);
 
@@ -60,7 +60,7 @@ internal static class BacnetSimModeTests
 
             var refs = device.Points.Select(p => PointRef.Of(device, p)).ToArray();
 
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(refs), t.Ct);
+            var samples = await conn.ReadAsync(refs, t.Ct);
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
 
             t.Equal(device.Points.Count, samples.Count, "one sample per demo point");

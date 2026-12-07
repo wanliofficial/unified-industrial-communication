@@ -68,17 +68,17 @@ internal static class CodecTests
     {
         var value = DataValue.Number(DataType.Float, 1.5);
 
-        t.Equal("3FC00000", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.ABCD, 2)), "ABCD");
-        t.Equal("00003FC0", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.CDAB, 2)), "CDAB");
-        t.Equal("C03F0000", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.BADC, 2)), "BADC");
-        t.Equal("0000C03F", Hex(ValueCodec.Encode(value, DataType.Float, ByteOrder.DCBA, 2)), "DCBA");
+        t.Equal("3FC00000", Hex(ValueCodec.Encode(value, DataType.Float, DataFormat.ABCD, 2)), "ABCD");
+        t.Equal("00003FC0", Hex(ValueCodec.Encode(value, DataType.Float, DataFormat.CDAB, 2)), "CDAB");
+        t.Equal("C03F0000", Hex(ValueCodec.Encode(value, DataType.Float, DataFormat.BADC, 2)), "BADC");
+        t.Equal("0000C03F", Hex(ValueCodec.Encode(value, DataType.Float, DataFormat.DCBA, 2)), "DCBA");
 
         return Task.CompletedTask;
     }
 
     private static Task ByteOrderRoundtrip(TestContext t)
     {
-        foreach (var order in Enum.GetValues<ByteOrder>())
+        foreach (var order in Enum.GetValues<DataFormat>())
         {
             foreach (var (type, value) in new (DataType, DataValue)[]
                      {
@@ -112,7 +112,7 @@ internal static class CodecTests
         // "ABCD" 在寄存器里就是 4 个字节的字节流，任何字序下都必须原样读回。
         var raw = Encoding.ASCII.GetBytes("ABCD");
 
-        foreach (var order in Enum.GetValues<ByteOrder>())
+        foreach (var order in Enum.GetValues<DataFormat>())
         {
             t.Equal("ABCD", ValueCodec.Decode(raw, DataType.String, order).Text,
                 $"{order}: a string is a raw byte sequence, not a word-ordered number");
@@ -123,7 +123,7 @@ internal static class CodecTests
 
         // bytes 类型同理：它是二进制载荷，重排会把它变成另一个值。
         var blob = Convert.FromHexString("0102030405060708");
-        foreach (var order in Enum.GetValues<ByteOrder>())
+        foreach (var order in Enum.GetValues<DataFormat>())
         {
             var decoded = ValueCodec.Decode(blob, DataType.ByteArray, order);
             t.Equal(Hex(blob), Hex(Convert.FromBase64String(decoded.Text!)),
@@ -157,16 +157,16 @@ internal static class CodecTests
 
         foreach (var (alias, canonical, value) in pairs)
         {
-            var aliasBytes = ValueCodec.Encode(DataValue.Number(alias, value), alias, ByteOrder.ABCD, 0);
+            var aliasBytes = ValueCodec.Encode(DataValue.Number(alias, value), alias, DataFormat.ABCD, 0);
             var canonicalBytes = ValueCodec.Encode(
-                DataValue.Number(canonical, value), canonical, ByteOrder.ABCD, 0);
+                DataValue.Number(canonical, value), canonical, DataFormat.ABCD, 0);
 
             t.Equal(Hex(canonicalBytes), Hex(aliasBytes),
                 $"{alias} and {canonical} put the same {value} on the wire");
             t.Equal(canonical.Registers(), alias.Registers(),
                 $"{alias} occupies the same register window as {canonical}");
 
-            var decoded = ValueCodec.Decode(aliasBytes, alias, ByteOrder.ABCD, 1);
+            var decoded = ValueCodec.Decode(aliasBytes, alias, DataFormat.ABCD, 1);
             t.Equal(value, decoded.AsNumber(), $"{alias} decodes back to {value}");
             t.Equal(alias, decoded.Type, $"{alias} keeps its own type instead of {canonical}");
         }
@@ -182,7 +182,7 @@ internal static class CodecTests
     private static Task EncodeRejectsOutOfRange(TestContext t)
     {
         static byte[] Encode(DataType type, double value, int registers)
-            => ValueCodec.Encode(DataValue.Number(type, value), type, ByteOrder.ABCD, registers);
+            => ValueCodec.Encode(DataValue.Number(type, value), type, DataFormat.ABCD, registers);
 
         t.Throws<FormatException>(() => Encode(DataType.UInt16, 70_000, 1), "uint16 overflow must not wrap");
         t.Throws<FormatException>(() => Encode(DataType.Int16, -40_000, 1), "int16 underflow must not wrap");
@@ -208,18 +208,18 @@ internal static class CodecTests
     private static Task EncodeRejectsOverlongText(TestContext t)
     {
         t.Throws<FormatException>(
-            () => ValueCodec.Encode(DataValue.String("ABCDE"), DataType.String, ByteOrder.ABCD, 2),
+            () => ValueCodec.Encode(DataValue.String("ABCDE"), DataType.String, DataFormat.ABCD, 2),
             "5 chars into 2 registers");
         t.Throws<FormatException>(
-            () => ValueCodec.Encode(DataValue.Bytes(new byte[5]), DataType.ByteArray, ByteOrder.ABCD, 2),
+            () => ValueCodec.Encode(DataValue.Bytes(new byte[5]), DataType.ByteArray, DataFormat.ABCD, 2),
             "5 bytes into 2 registers");
 
         // 恰好装满与不足（补 0）都仍然合法。
         t.Equal("41424344",
-            Hex(ValueCodec.Encode(DataValue.String("ABCD"), DataType.String, ByteOrder.ABCD, 2)),
+            Hex(ValueCodec.Encode(DataValue.String("ABCD"), DataType.String, DataFormat.ABCD, 2)),
             "exact fit");
         t.Equal("41420000",
-            Hex(ValueCodec.Encode(DataValue.String("AB"), DataType.String, ByteOrder.ABCD, 2)),
+            Hex(ValueCodec.Encode(DataValue.String("AB"), DataType.String, DataFormat.ABCD, 2)),
             "short text is padded");
 
         return Task.CompletedTask;
@@ -239,15 +239,15 @@ internal static class CodecTests
         t.Equal(4, DataType.DateTime.Registers(), "datetime occupies four registers");
         t.Ok(!DataType.DateTime.IsNumeric(), "datetime is not a numeric type, so scaling does not apply");
 
-        var raw = ValueCodec.Encode(value, DataType.DateTime, ByteOrder.ABCD, 4);
+        var raw = ValueCodec.Encode(value, DataType.DateTime, DataFormat.ABCD, 4);
         t.Equal("000001A1ABC041CB", Hex(raw), "int64 unix milliseconds, big-endian");
 
-        var decoded = ValueCodec.Decode(raw, DataType.DateTime, ByteOrder.ABCD);
+        var decoded = ValueCodec.Decode(raw, DataType.DateTime, DataFormat.ABCD);
         t.Equal("2026-11-05T12:47:46.123Z", decoded.Text, "decode returns the same instant");
         t.Ok(decoded.Matches(value), "encoder and decoder agree");
 
         // 四态字节序同样适用于 64 位时间值；只验证往返，具体排列与 Int64 一致。
-        foreach (var order in Enum.GetValues<ByteOrder>())
+        foreach (var order in Enum.GetValues<DataFormat>())
         {
             var round = ValueCodec.Decode(
                 ValueCodec.Encode(value, DataType.DateTime, order, 4), DataType.DateTime, order);
@@ -258,7 +258,7 @@ internal static class CodecTests
         t.Throws<FormatException>(
             () => ValueCodec.Encode(
                 new DataValue { Type = DataType.DateTime, Text = "not-a-timestamp" },
-                DataType.DateTime, ByteOrder.ABCD, 4),
+                DataType.DateTime, DataFormat.ABCD, 4),
             "an invalid datetime is rejected instead of encoded as the epoch");
 
         return Task.CompletedTask;
@@ -267,7 +267,7 @@ internal static class CodecTests
     private static Task WindowRejectsInvalidSpans(TestContext t)
     {
         PointRef Point(string id, string area, int offset, DataType type = DataType.UInt16, int length = 1)
-            => new(id, Address.Register(area, offset, length), type, ByteOrder.ABCD, length);
+            => new(id, AddressText.Format(PointAddress.Register(area, offset)), type, DataFormat.ABCD, length);
 
         t.Throws<DriverException>(() => ModbusCodec.Window(Array.Empty<PointRef>()), "empty span");
 
@@ -289,8 +289,9 @@ internal static class CodecTests
             }),
             "window larger than 125 registers");
 
-        var noArea = new PointRef("a", new Address { Kind = AddressKind.Register }, DataType.UInt16, ByteOrder.ABCD, 1);
-        t.Throws<DriverException>(() => ModbusCodec.Window(new[] { noArea }), "missing area");
+        // 结构化地址收口后，缺少区域的名字在解析阶段就被拒；不会再流到窗口规划。
+        t.Throws<DriverException>(
+            () => new PointRef("a", ":", DataType.UInt16, DataFormat.ABCD, 1), "missing area");
 
         return Task.CompletedTask;
     }
@@ -298,7 +299,7 @@ internal static class CodecTests
     private static Task WindowMergesAndMeasures(TestContext t)
     {
         PointRef Point(string id, string area, int offset, int length = 1)
-            => new(id, Address.Register(area, offset, length), DataType.UInt16, ByteOrder.ABCD, length);
+            => new(id, AddressText.Format(PointAddress.Register(area, offset)), DataType.UInt16, DataFormat.ABCD, length);
 
         var merged = ModbusCodec.Window(new[] { Point("a", "holding", 10), Point("b", "holding", 12) });
         t.Equal(10, merged.Start, "start");
@@ -307,8 +308,8 @@ internal static class CodecTests
 
         var bits = ModbusCodec.Window(new[]
         {
-            new PointRef("a", Address.Register("coil", 0), DataType.Bool, ByteOrder.ABCD, 1),
-            new PointRef("b", Address.Register("coil", 9), DataType.Bool, ByteOrder.ABCD, 1),
+            new PointRef("a", AddressText.Format(PointAddress.Register("coil", 0)), DataType.Bool, DataFormat.ABCD, 1),
+            new PointRef("b", AddressText.Format(PointAddress.Register("coil", 9)), DataType.Bool, DataFormat.ABCD, 1),
         });
         t.Equal(10, bits.Quantity, "bit quantity");
         t.Equal(2, bits.ByteCount, "two bytes for ten bits");
@@ -320,18 +321,18 @@ internal static class CodecTests
     {
         var codec = new ModbusCodec("t");
 
-        var inputPoint = new PointRef("p", Address.Register("input", 0), DataType.UInt16, ByteOrder.ABCD, 1);
+        var inputPoint = new PointRef("p", AddressText.Format(PointAddress.Register("input", 0)), DataType.UInt16, DataFormat.ABCD, 1);
         t.Throws<DriverException>(
             () => codec.EncodeWrite(new WriteCommand(inputPoint, DataValue.Number(DataType.UInt16, 1))),
             "write to input registers");
 
-        var holdingBool = new PointRef("p", Address.Register("holding", 0), DataType.Bool, ByteOrder.ABCD, 1);
+        var holdingBool = new PointRef("p", AddressText.Format(PointAddress.Register("holding", 0)), DataType.Bool, DataFormat.ABCD, 1);
         t.Throws<DriverException>(
             () => codec.EncodeWrite(new WriteCommand(holdingBool, DataValue.Boolean(true))),
             "bool write outside coil area");
 
         // 32 位写必须走 FC16，且寄存器数不能超限。
-        var wide = new PointRef("p", Address.Register("holding", 4), DataType.UInt64, ByteOrder.ABCD, 4);
+        var wide = new PointRef("p", AddressText.Format(PointAddress.Register("holding", 4)), DataType.UInt64, DataFormat.ABCD, 4);
         t.Equal("1000040004", Hex(codec.EncodeWrite(new WriteCommand(wide, DataValue.Number(DataType.UInt64, 1)))[..5]),
             "64-bit write uses FC16");
 
@@ -347,7 +348,7 @@ internal static class CodecTests
     {
         var codec = new ModbusCodec("t");
 
-        var register = new PointRef("p", Address.Register("holding", 100), DataType.UInt16, ByteOrder.ABCD, 1);
+        var register = new PointRef("p", AddressText.Format(PointAddress.Register("holding", 100)), DataType.UInt16, DataFormat.ABCD, 1);
         var single = new WriteCommand(register, DataValue.Number(DataType.UInt16, 1234));
 
         // 正确的回显要通过，别把正常响应一起挡掉。
@@ -363,13 +364,13 @@ internal static class CodecTests
         t.Throws<DriverException>(
             () => codec.DecodeWrite(single, Convert.FromHexString("06006504D2")), "FC06 address echo differs");
 
-        var coil = new PointRef("p", Address.Register("coil", 3), DataType.Bool, ByteOrder.ABCD, 1);
+        var coil = new PointRef("p", AddressText.Format(PointAddress.Register("coil", 3)), DataType.Bool, DataFormat.ABCD, 1);
         codec.DecodeWrite(new WriteCommand(coil, DataValue.Boolean(true)), Convert.FromHexString("050003FF00"));
         t.Throws<DriverException>(
             () => codec.DecodeWrite(new WriteCommand(coil, DataValue.Boolean(true)),
                 Convert.FromHexString("0500030000")), "FC05 coil echo says off");
 
-        var wide = new PointRef("p", Address.Register("holding", 4), DataType.Float, ByteOrder.ABCD, 2);
+        var wide = new PointRef("p", AddressText.Format(PointAddress.Register("holding", 4)), DataType.Float, DataFormat.ABCD, 2);
         var multi = new WriteCommand(wide, DataValue.Number(DataType.Float, 1.5));
         t.Equal("p", codec.DecodeWrite(multi, Convert.FromHexString("1000040002")).PointId, "FC16 echo matches");
         t.Throws<DriverException>(
@@ -383,7 +384,7 @@ internal static class CodecTests
         var codec = new ModbusCodec("t");
         var points = new[]
         {
-            new PointRef("p", Address.Register("holding", 0), DataType.UInt16, ByteOrder.ABCD, 1),
+            new PointRef("p", AddressText.Format(PointAddress.Register("holding", 0)), DataType.UInt16, DataFormat.ABCD, 1),
         };
 
         var expected = new (byte Code, ErrorKind Kind)[]
@@ -422,8 +423,8 @@ internal static class CodecTests
         var codec = new ModbusCodec("t");
         var points = new[]
         {
-            new PointRef("a", Address.Register("holding", 0), DataType.UInt16, ByteOrder.ABCD, 1),
-            new PointRef("b", Address.Register("holding", 1), DataType.UInt16, ByteOrder.ABCD, 1),
+            new PointRef("a", AddressText.Format(PointAddress.Register("holding", 0)), DataType.UInt16, DataFormat.ABCD, 1),
+            new PointRef("b", AddressText.Format(PointAddress.Register("holding", 1)), DataType.UInt16, DataFormat.ABCD, 1),
         };
 
         // 字节数比窗口少：帧边界错了，不能「按需截取」。
@@ -442,7 +443,7 @@ internal static class CodecTests
             "truncated payload");
 
         // 写响应回显的地址不一致。
-        var point = new PointRef("a", Address.Register("holding", 5), DataType.UInt16, ByteOrder.ABCD, 1);
+        var point = new PointRef("a", AddressText.Format(PointAddress.Register("holding", 5)), DataType.UInt16, DataFormat.ABCD, 1);
         var command = new WriteCommand(point, DataValue.Number(DataType.UInt16, 7));
         t.Throws<DriverException>(
             () => codec.DecodeWrite(command, Convert.FromHexString("0600060007")),
@@ -488,8 +489,8 @@ internal static class CodecTests
         // 单次读 125 个寄存器是上限，再多必须由规划层切开。
         var atLimit = new[]
         {
-            new PointRef("a", Address.Register("holding", 0), DataType.UInt16, ByteOrder.ABCD, 1),
-            new PointRef("b", Address.Register("holding", 124), DataType.UInt16, ByteOrder.ABCD, 1),
+            new PointRef("a", AddressText.Format(PointAddress.Register("holding", 0)), DataType.UInt16, DataFormat.ABCD, 1),
+            new PointRef("b", AddressText.Format(PointAddress.Register("holding", 124)), DataType.UInt16, DataFormat.ABCD, 1),
         };
 
         var pdu = codec.EncodeRead(atLimit);
@@ -497,8 +498,8 @@ internal static class CodecTests
 
         var bits = new[]
         {
-            new PointRef("a", Address.Register("coil", 0), DataType.Bool, ByteOrder.ABCD, 1),
-            new PointRef("b", Address.Register("coil", 1999), DataType.Bool, ByteOrder.ABCD, 1),
+            new PointRef("a", AddressText.Format(PointAddress.Register("coil", 0)), DataType.Bool, DataFormat.ABCD, 1),
+            new PointRef("b", AddressText.Format(PointAddress.Register("coil", 1999)), DataType.Bool, DataFormat.ABCD, 1),
         };
 
         t.Equal("01000007D0", Hex(codec.EncodeRead(bits)), "2000-bit read request");
@@ -517,7 +518,7 @@ internal static class CodecTests
     {
         var values = new[] { 1.5, -2.25, 0.125 };
 
-        foreach (var order in Enum.GetValues<ByteOrder>())
+        foreach (var order in Enum.GetValues<DataFormat>())
         {
             var value = DataValue.Numbers(DataType.Float, values);
             var raw = ValueCodec.Encode(value, DataType.Float, order, 2 * values.Length);
@@ -534,17 +535,17 @@ internal static class CodecTests
 
         // ABCD 的线上字节必须是逐元素的大端拼接，与手工计算一致。
         t.Equal("3FC00000C01000003E000000", Hex(ValueCodec.Encode(
-            DataValue.Numbers(DataType.Float, values), DataType.Float, ByteOrder.ABCD, 6)),
+            DataValue.Numbers(DataType.Float, values), DataType.Float, DataFormat.ABCD, 6)),
             "ABCD array bytes");
 
         // CDAB 只交换每个元素内部的两个字，元素顺序不变。
         t.Equal("00003FC00000C01000003E00", Hex(ValueCodec.Encode(
-            DataValue.Numbers(DataType.Float, values), DataType.Float, ByteOrder.CDAB, 6)),
+            DataValue.Numbers(DataType.Float, values), DataType.Float, DataFormat.CDAB, 6)),
             "CDAB array bytes are swapped per element");
 
         // uint16 数组占 3 个寄存器，读窗口按元素个数算。
         var words = DataValue.Numbers(DataType.UInt16, new double[] { 10, 11, 12 });
-        t.Equal("000A000B000C", Hex(ValueCodec.Encode(words, DataType.UInt16, ByteOrder.ABCD, 3)),
+        t.Equal("000A000B000C", Hex(ValueCodec.Encode(words, DataType.UInt16, DataFormat.ABCD, 3)),
             "uint16 array bytes");
 
         return Task.CompletedTask;
@@ -557,7 +558,7 @@ internal static class CodecTests
         t.Throws<FormatException>(
             () => ValueCodec.Encode(
                 DataValue.Numbers(DataType.UInt16, new double[] { 1, 2 }),
-                DataType.UInt16, ByteOrder.ABCD, registers: 3),
+                DataType.UInt16, DataFormat.ABCD, registers: 3),
             "element count does not match the declared registers");
 
         return Task.CompletedTask;
@@ -566,7 +567,7 @@ internal static class CodecTests
     private static Task ArrayDecodeRequiresEnoughBytes(TestContext t)
     {
         t.Throws<FormatException>(
-            () => ValueCodec.Decode(Convert.FromHexString("000A000B"), DataType.UInt16, ByteOrder.ABCD, 3),
+            () => ValueCodec.Decode(Convert.FromHexString("000A000B"), DataType.UInt16, DataFormat.ABCD, 3),
             "truncated array payload");
 
         return Task.CompletedTask;
@@ -584,7 +585,7 @@ internal static class CodecTests
             t.Ok(!type.SupportsArray(), $"{type} is not an array element type");
 
             t.Throws<NotSupportedException>(
-                () => ValueCodec.Decode(new byte[16], type, ByteOrder.ABCD, 2),
+                () => ValueCodec.Decode(new byte[16], type, DataFormat.ABCD, 2),
                 $"{type}: array decode is rejected");
         }
 
@@ -607,7 +608,7 @@ internal static class CodecTests
     private static Task FileRecordReadFrameShape(TestContext t)
     {
         var codec = new ModbusCodec("t");
-        var point = new PointRef("r0", Address.File(1, 0), DataType.UInt16, ByteOrder.ABCD, Length: 2, Count: 2);
+        var point = new PointRef("r0", AddressText.Format(PointAddress.File(1, 0)), DataType.UInt16, DataFormat.ABCD, Length: 2, Count: 2);
 
         var pdu = codec.EncodeRead(new[] { point });
 
@@ -624,7 +625,7 @@ internal static class CodecTests
     private static Task FileRecordWriteFrameShape(TestContext t)
     {
         var codec = new ModbusCodec("t");
-        var point = new PointRef("r0", Address.File(2, 3), DataType.UInt16, ByteOrder.ABCD, Length: 2, Count: 2);
+        var point = new PointRef("r0", AddressText.Format(PointAddress.File(2, 3)), DataType.UInt16, DataFormat.ABCD, Length: 2, Count: 2);
 
         var cmd = new WriteCommand(point, DataValue.Numbers(DataType.UInt16, new double[] { 0x1122, 0x3344 }));
         var pdu = codec.EncodeWrite(cmd);
@@ -643,7 +644,7 @@ internal static class CodecTests
     private static Task FileRecordDecodeRejectsBadFrames(TestContext t)
     {
         var codec = new ModbusCodec("t");
-        var point = new PointRef("r0", Address.File(1, 0), DataType.UInt16, ByteOrder.ABCD, Length: 2, Count: 2);
+        var point = new PointRef("r0", AddressText.Format(PointAddress.File(1, 0)), DataType.UInt16, DataFormat.ABCD, Length: 2, Count: 2);
 
         // 正常帧：14 | 06 | 06 | 04 | 0007 0008
         var good = Convert.FromHexString("1406060400070008");

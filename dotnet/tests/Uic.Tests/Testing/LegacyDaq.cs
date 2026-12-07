@@ -71,16 +71,23 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
 
         try
         {
-            var samples = await Conn.ReadAsync(new[] { new ReadSpan("all", points) }, token)
+            var samples = await Conn.ReadAsync(points, token)
                 .ConfigureAwait(false);
+
+            // 回包必须按 AddressName 键（DaqSession 用它逐点取结果），
+            // 而驱动的 RawSample 用 PointId 标识。这里把 Id 映射回同一批点位视图的 AddressName，
+            // 否则每个点位都查不到回包、整台设备被误判为读失败。
+            var byId = new Dictionary<string, PointRef>(points.Count, StringComparer.Ordinal);
+            foreach (var p in points) byId[p.Id] = p;
 
             var data = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
             foreach (var sample in samples)
             {
-                data[sample.PointId] = new SnetData.AddressValue(
+                var addressName = byId.TryGetValue(sample.PointId, out var p) ? p.AddressName : sample.PointId;
+                data[addressName] = new SnetData.AddressValue(
                     ToQuality(sample.Quality), sample.Value, null, sample.Error)
                 {
-                    AddressName = sample.PointId,
+                    AddressName = addressName,
                     Time = sample.DeviceTime?.UtcDateTime ?? default,
                 };
             }
@@ -109,14 +116,21 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
         try
         {
             var results = await Conn.WriteAsync(commands, token).ConfigureAwait(false);
+
+            // 写入回包同样按 AddressName 键（DaqSession 用 cmd.Point.AddressName 逐点取结果）；
+            // 驱动的 WriteResult 用 PointId 标识，这里映射回同一批命令的 AddressName。
+            var byId = new Dictionary<string, string>(commands.Count, StringComparer.Ordinal);
+            foreach (var c in commands) byId[c.Point.Id] = c.Point.AddressName;
+
             var data = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
             foreach (var result in results)
             {
-                data[result.PointId] = new SnetData.AddressValue(
+                var addressName = byId.TryGetValue(result.PointId, out var n) ? n : result.PointId;
+                data[addressName] = new SnetData.AddressValue(
                     result.Ok ? SnetEnum.QualityType.Normal : SnetEnum.QualityType.Exception,
                     null, null, result.Error)
                 {
-                    AddressName = result.PointId,
+                    AddressName = addressName,
                 };
             }
 
@@ -293,7 +307,11 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
         {
             if (details.AddressExtendParam is PointRef point) points.Add(point);
             else if (details.AddressName is { } name)
-                points.Add(new PointRef(name, Address.Symbol(name), DataType.Double, ByteOrder.ABCD, 1));
+            {
+                // 回包键必须与 DaqSession 的查找键（AddressName）一致，故两者都取这段文本。
+                var addressName = AddressText.TryParse(name, out _, out _) ? name : "symbol:" + name;
+                points.Add(new PointRef(addressName, addressName, DataType.Double, DataFormat.ABCD, 1));
+            }
         }
         return points;
     }
@@ -314,8 +332,8 @@ internal sealed class LegacyDaq : SnetInterface.IDaq
 internal sealed class LegacySession(IConn conn) : IDeviceSession
 {
     public Task ProbeAsync(CancellationToken ct) => conn.ProbeAsync(ct);
-    public Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<ReadSpan> spans, CancellationToken ct)
-        => conn.ReadAsync(spans, ct);
+    public Task<IReadOnlyList<RawSample>> ReadAsync(IReadOnlyList<PointRef> points, CancellationToken ct)
+        => conn.ReadAsync(points, ct);
     public Task<IReadOnlyList<WriteResult>> WriteAsync(IReadOnlyList<WriteCommand> commands, CancellationToken ct)
         => conn.WriteAsync(commands, ct);
     public ValueTask DisposeAsync() => conn.DisposeAsync();

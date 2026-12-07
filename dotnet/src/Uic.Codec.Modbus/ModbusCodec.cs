@@ -109,7 +109,7 @@ public sealed class ModbusCodec
 
         foreach (var p in points)
         {
-            if (p.Address.Kind != AddressKind.Register)
+            if (p.Address.Kind != PointAddressKind.Register)
                 throw DriverException.Unsupported("modbus", "encode",
                     $"address kind '{p.Address.Kind}' is not supported");
 
@@ -145,7 +145,7 @@ public sealed class ModbusCodec
     /// 混在一起会生成一个两种语义都错的帧。
     /// </summary>
     public static bool IsFileSpan(ReadOnlySpan<PointRef> points)
-        => points.Length > 0 && points[0].Address.Kind == AddressKind.File;
+        => points.Length > 0 && points[0].Address.Kind == PointAddressKind.File;
 
     public byte[] EncodeRead(IReadOnlyList<PointRef> points)
     {
@@ -374,10 +374,10 @@ public sealed class ModbusCodec
     {
         var p = cmd.Point;
 
-        if (p.Address.Kind == AddressKind.File)
+        if (p.Address.Kind == PointAddressKind.File)
             return EncodeWriteFile(cmd);
 
-        if (p.Address.Kind != AddressKind.Register)
+        if (p.Address.Kind != PointAddressKind.Register)
             throw DriverException.Unsupported("modbus", "encode", "only register addresses are writable");
         if (p.Address.Offset is < 0 or > 0xFFFF)
             throw DriverException.Address("modbus", "encode", $"offset {p.Address.Offset} out of range");
@@ -473,7 +473,7 @@ public sealed class ModbusCodec
         if ((response[0] & 0x80) != 0)
             throw ExceptionError(response, "write");
 
-        var expected = cmd.Point.Address.Kind == AddressKind.File
+        var expected = cmd.Point.Address.Kind == PointAddressKind.File
             ? ModbusConstants.FcWriteFileRecord
             : cmd.Point.DataType == DataType.Bool
                 ? ModbusConstants.FcWriteSingleCoil

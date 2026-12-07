@@ -420,7 +420,7 @@ internal static class OpcUaTests
                     {
                         Id = "temp",
                         Name = "温度",
-                        Address = Address.Register("holding", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 0)),
                         DataType = DataType.Double,
                         Unit = "°C",
                     },
@@ -428,21 +428,21 @@ internal static class OpcUaTests
                     {
                         Id = "flag",
                         Name = "标志位",
-                        Address = Address.Register("coil", 0),
+                        AddressName = AddressText.Format(PointAddress.Register("coil", 0)),
                         DataType = DataType.Bool,
                     },
                     new()
                     {
                         Id = "stamp",
                         Name = "采集时间戳",
-                        Address = Address.Register("holding", 10),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 10)),
                         DataType = DataType.DateTime,
                     },
                     new()
                     {
                         Id = "ro",
                         Name = "只读测点",
-                        Address = Address.Register("holding", 20),
+                        AddressName = AddressText.Format(PointAddress.Register("holding", 20)),
                         DataType = DataType.UInt16,
                         // 显式只读：验收「可写性只在点位可写时才开放 CurrentWrite」这条闸门。
                         Writable = false,

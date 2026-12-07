@@ -1,5 +1,6 @@
 using Opc.Ua;
 using Uic.Domain;
+using Uic.Driver;
 
 namespace Uic.Driver.OpcUa;
 
@@ -27,9 +28,9 @@ public static class OpcUaAddress
     public const string Protocol = "opcua";
 
     /// <summary>解析点位地址；格式不对时抛 <see cref="DriverException"/> 的 address 类错误。</summary>
-    public static NodeId Parse(Address address)
+    public static NodeId Parse(PointAddress address)
     {
-        if (address.Kind != AddressKind.Symbol)
+        if (address.Kind != PointAddressKind.Symbol)
         {
             throw DriverException.Address(Protocol, "encode",
                 $"OPC UA points use symbol addressing; got kind '{address.Kind}' " +

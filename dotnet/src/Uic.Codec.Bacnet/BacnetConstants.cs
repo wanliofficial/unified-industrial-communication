@@ -179,9 +179,9 @@ public readonly record struct BacnetObjectId(int Type, int Instance)
     /// 从平台 Address 构造对象标识符。objectType 必须是整数（配置里写数字，
     /// 与 BACnet 线上一致；别名映射留给驱动的配置解析层，不在这里做）。
     /// </summary>
-    public static BacnetObjectId From(Address address)
+    public static BacnetObjectId From(PointAddress address)
     {
-        if (address.Kind != AddressKind.Object)
+        if (address.Kind != PointAddressKind.Object)
             throw DriverException.Unsupported("bacnet", "encode",
                 $"address kind '{address.Kind}' is not supported by BACnet; use object addressing " +
                 "(objectType as an integer, instance, property)");
@@ -206,7 +206,7 @@ public readonly record struct BacnetObjectId(int Type, int Instance)
     }
 
     /// <summary>属性标识符来自 address.property。缺省 present-value：采集点位默认读当前值。</summary>
-    public static int PropertyOf(Address address)
+    public static int PropertyOf(PointAddress address)
     {
         if (string.IsNullOrWhiteSpace(address.Property)) return BacnetConstants.PropertyPresentValue;
         if (!int.TryParse(address.Property, out var property))

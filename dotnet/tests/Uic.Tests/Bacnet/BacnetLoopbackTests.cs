@@ -64,7 +64,7 @@ internal static class BacnetLoopbackTests
     }
 
     private static PointRef Point(string id, int objectType, int instance, int property, DataType type) =>
-        new(id, Address.Object(objectType.ToString(), instance, property.ToString()), type, ByteOrder.ABCD, 1);
+        new(id, AddressText.Format(PointAddress.Object(objectType.ToString(), instance, property.ToString())), type, DataFormat.ABCD, 1);
 
     private static Task ProbeGetsIAm(TestContext t)
     {
@@ -101,7 +101,7 @@ internal static class BacnetLoopbackTests
                 BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "one sample per point");
             t.Equal(QualityType.Normal, samples[0].Quality, $"quality ({samples[0].Error})");
@@ -132,7 +132,7 @@ internal static class BacnetLoopbackTests
             };
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
             t.Equal(3, samples.Count, "one sample per point");
@@ -166,7 +166,7 @@ internal static class BacnetLoopbackTests
             };
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(points), t.Ct);
+            var samples = await conn.ReadAsync(points, t.Ct);
 
             var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
             t.Equal(true, byId["fan-run"].Value!.Bool, "binary-input present-value");
@@ -206,7 +206,7 @@ internal static class BacnetLoopbackTests
                 BacnetConstants.PropertyPresentValue, out var stored), "the slave stored the value");
             t.Equal("44427A0000", Convert.ToHexString(stored), "real 62.5 with its application tag");
 
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
             t.Close(62.5, samples[0].Value!.AsNumber(), 1e-6, "read back");
         });
     }
@@ -229,10 +229,8 @@ internal static class BacnetLoopbackTests
         // 驱动必须自己拒绝，不能靠「配置里不会出现」来回避）。
         var arrayPoint = new PointRef(
             "av-array",
-            Address.Object(
-                BacnetConstants.ObjectTypeAnalogValue.ToString(), 3,
-                BacnetConstants.PropertyPresentValue.ToString()),
-            DataType.Float, ByteOrder.ABCD, 1, Count: 2);
+            AddressText.Format(PointAddress.Object(BacnetConstants.ObjectTypeAnalogValue.ToString(), 3, BacnetConstants.PropertyPresentValue.ToString())),
+            DataType.Float, DataFormat.ABCD, 1, Count: 2);
 
         await using var conn = Open(channel, device);
 
@@ -266,7 +264,7 @@ internal static class BacnetLoopbackTests
                 BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "the failing point still yields a sample");
             // 点表写错与链路故障必须分开：前者重试无意义，后者才该熔断。
@@ -294,7 +292,7 @@ internal static class BacnetLoopbackTests
                 BacnetConstants.PropertyEventState, DataType.UInt16);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(QualityType.DataTypeError, samples[0].Quality, "an unknown property is an address problem");
             t.Contains(samples[0].Error ?? string.Empty, "unknown-property", "the reason is preserved");
@@ -319,7 +317,7 @@ internal static class BacnetLoopbackTests
                     BacnetConstants.PropertyPresentValue, DataType.Float);
 
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+                var samples = await conn.ReadAsync(new[] { point }, t.Ct);
                 clock.Stop();
 
                 t.Equal(1, samples.Count, "one sample");
@@ -406,7 +404,7 @@ internal static class BacnetLoopbackTests
                 BacnetConstants.PropertyPresentValue, DataType.Float);
 
             await using var conn = Open(channel, device);
-            var samples = await conn.ReadAsync(ReadPlanner.Plan(new[] { point }), t.Ct);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
 
             t.Equal(1, samples.Count, "one sample");
             t.Equal(QualityType.Normal, samples[0].Quality, $"the real response was used ({samples[0].Error})");

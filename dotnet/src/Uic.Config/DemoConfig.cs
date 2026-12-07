@@ -98,7 +98,7 @@ public static class DemoConfig
                     {
                         Id = "temperature",
                         Name = "温度",
-                        Address = Address.Register("holding", 0),
+                        AddressName = "holding:0",
                         DataType = DataType.Double,
                         Unit = "°C",
                         Scale = 1,
@@ -107,7 +107,7 @@ public static class DemoConfig
                     {
                         Id = "pressure",
                         Name = "压力",
-                        Address = Address.Register("holding", 4),
+                        AddressName = "holding:4",
                         DataType = DataType.Double,
                         Unit = "kPa",
                         Scale = 1,
@@ -117,14 +117,14 @@ public static class DemoConfig
                     {
                         Id = "running",
                         Name = "运行状态",
-                        Address = Address.Register("coil", 0),
+                        AddressName = "coil:0",
                         DataType = DataType.Bool,
                     },
                     new()
                     {
                         Id = "counter",
                         Name = "累计计数",
-                        Address = Address.Register("holding", 8),
+                        AddressName = "holding:8",
                         DataType = DataType.UInt32,
                         Unit = "pcs",
                     },
@@ -138,7 +138,7 @@ public static class DemoConfig
                 Enabled = enableLocalModbus,
                 Interval = TimeSpan.FromMilliseconds(500),
                 UnitId = 1,
-                ByteOrder = ByteOrder.ABCD,
+                ByteOrder = DataFormat.ABCD,
                 Timeout = TimeSpan.FromSeconds(2),
                 FailureThreshold = 3,
                 RecoverInterval = TimeSpan.FromSeconds(10),
@@ -148,14 +148,14 @@ public static class DemoConfig
                     {
                         Id = "holding-0",
                         Name = "保持寄存器 0",
-                        Address = Address.Register("holding", 0),
+                        AddressName = "holding:0",
                         DataType = DataType.UInt16,
                     },
                     new()
                     {
                         Id = "flow",
                         Name = "流量",
-                        Address = Address.Register("holding", 10, 2),
+                        AddressName = "holding:10",
                         DataType = DataType.Float,
                         Unit = "m³/h",
                         Scale = 0.1,
@@ -165,7 +165,7 @@ public static class DemoConfig
                     {
                         Id = "alarm",
                         Name = "报警位",
-                        Address = Address.Register("coil", 3),
+                        AddressName = "coil:3",
                         DataType = DataType.Bool,
                     },
                 },
@@ -178,7 +178,7 @@ public static class DemoConfig
                 Enabled = enableLocalS7,
                 Interval = TimeSpan.FromMilliseconds(500),
                 UnitId = 1,
-                ByteOrder = ByteOrder.ABCD,
+                ByteOrder = DataFormat.ABCD,
                 Timeout = TimeSpan.FromSeconds(2),
                 FailureThreshold = 3,
                 RecoverInterval = TimeSpan.FromSeconds(10),
@@ -196,7 +196,7 @@ public static class DemoConfig
                         Id = "temperature",
                         Name = "温度",
                         // S7 的 offset 是**字节**偏移，不是寄存器序号。
-                        Address = Address.Register("db1", 0),
+                        AddressName = "db1:0",
                         DataType = DataType.Double,
                         Unit = "°C",
                         Deadband = 0.05,
@@ -205,7 +205,7 @@ public static class DemoConfig
                     {
                         Id = "pressure",
                         Name = "压力",
-                        Address = Address.Register("db1", 8),
+                        AddressName = "db1:8",
                         DataType = DataType.Double,
                         Unit = "kPa",
                         Deadband = 0.1,
@@ -214,7 +214,7 @@ public static class DemoConfig
                     {
                         Id = "counter",
                         Name = "累计计数",
-                        Address = Address.Register("db1", 16),
+                        AddressName = "db1:16",
                         DataType = DataType.UInt32,
                         Unit = "pcs",
                     },
@@ -223,7 +223,7 @@ public static class DemoConfig
                         Id = "running",
                         Name = "运行状态",
                         // 位地址：M0.0。bool 点位必须带 bit，否则驱动会拒绝。
-                        Address = Address.Register("m", 0, bit: 0),
+                        AddressName = "m:0.0",
                         DataType = DataType.Bool,
                     },
                 },
@@ -253,7 +253,7 @@ public static class DemoConfig
                     {
                         Id = "temperature",
                         Name = "温度",
-                        Address = Address.Object("0", 1, "85"),
+                        AddressName = "object:0:1:85",
                         DataType = DataType.Float,
                         Unit = "°C",
                         Deadband = 0.05,
@@ -262,7 +262,7 @@ public static class DemoConfig
                     {
                         Id = "pressure",
                         Name = "压力",
-                        Address = Address.Object("0", 2, "85"),
+                        AddressName = "object:0:2:85",
                         DataType = DataType.Float,
                         Unit = "kPa",
                         Deadband = 0.1,
@@ -271,7 +271,7 @@ public static class DemoConfig
                     {
                         Id = "counter",
                         Name = "累计计数",
-                        Address = Address.Object("0", 3, "85"),
+                        AddressName = "object:0:3:85",
                         DataType = DataType.UInt32,
                         Unit = "pcs",
                     },
@@ -281,7 +281,7 @@ public static class DemoConfig
                         Name = "运行状态",
                         // 3 = binary-input：布尔值在 BACnet 里是「值就在标签头里」的应用标签，
                         // 没有载荷字节，与寄存器线圈是完全不同的编码。
-                        Address = Address.Object("3", 1, "85"),
+                        AddressName = "object:3:1:85",
                         DataType = DataType.Bool,
                     },
                 },

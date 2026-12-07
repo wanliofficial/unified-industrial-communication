@@ -74,7 +74,7 @@ internal static class OpcUaClientTests
             "the ByteString survives");
 
         // 配置里的点位必须走符号寻址：寄存器寻址落到 UA 上没有任何含义。
-        var wrongKind = new Address { Kind = AddressKind.Register, Area = "holding", Offset = 0 };
+        var wrongKind = new PointAddress { Kind = PointAddressKind.Register, Area = "holding", Offset = 0 };
         var ex = t.Throws<DriverException>(() => OpcUaAddress.Parse(wrongKind),
             "register addressing is rejected");
         t.Equal(ErrorKind.Address, ex.Kind, "wrong addressing kind is an address error");
@@ -98,7 +98,7 @@ internal static class OpcUaClientTests
         Rejects(t, "ns=2;b=!!!", 0, "invalid base64");
 
         // 默认命名空间越界与文本内容无关，必须在解析前就拒绝。
-        var ex = t.Throws<DriverException>(() => OpcUaAddress.Parse(Address.Symbol("s=Foo", index: 70_000)),
+        var ex = t.Throws<DriverException>(() => OpcUaAddress.Parse(PointAddress.Symbol("s=Foo", index: 70_000)),
             "address.index above 65535 is rejected");
         t.Contains(ex.Message, "0..65535", "the error names the valid range");
 
@@ -171,41 +171,34 @@ internal static class OpcUaClientTests
 
     private static Task VariantDecodesScalars(TestContext t)
     {
-        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
-            ByteOrder.ABCD, 2);
+        var f32 = new PointRef("temp", AddressText.Format(PointAddress.Symbol("ns=2;s=Temp")), DataType.Float, DataFormat.ABCD, 2);
         t.Close(12.5, OpcUaValues.Decode(new Variant(12.5f), f32).AsNumber(), 1e-6,
             "float32 keeps its value");
 
         // 整数点位的服务端常给 int16/uint16 的原生类型；只要装得下就该接受。
-        var u16 = new PointRef("speed", Address.Symbol("ns=2;s=Speed"), DataType.UInt16,
-            ByteOrder.ABCD, 2);
+        var u16 = new PointRef("speed", AddressText.Format(PointAddress.Symbol("ns=2;s=Speed")), DataType.UInt16, DataFormat.ABCD, 2);
         t.Close(300, OpcUaValues.Decode(new Variant((ushort)300), u16).AsNumber(), 0,
             "uint16 keeps its value");
         t.Close(300, OpcUaValues.Decode(new Variant(300), u16).AsNumber(), 0,
             "an int32 that fits the declared uint16 is accepted");
 
-        var boolean = new PointRef("run", Address.Symbol("ns=2;s=Run"), DataType.Bool,
-            ByteOrder.ABCD, 1);
+        var boolean = new PointRef("run", AddressText.Format(PointAddress.Symbol("ns=2;s=Run")), DataType.Bool, DataFormat.ABCD, 1);
         t.Equal(true, OpcUaValues.Decode(new Variant(true), boolean).AsBool(), "booleans survive");
 
-        var text = new PointRef("name", Address.Symbol("ns=2;s=Name"), DataType.String,
-            ByteOrder.ABCD, 0);
+        var text = new PointRef("name", AddressText.Format(PointAddress.Symbol("ns=2;s=Name")), DataType.String, DataFormat.ABCD, 0);
         t.Equal("line-1", OpcUaValues.Decode(new Variant("line-1"), text).Text, "strings survive");
         t.Equal("hello", OpcUaValues.Decode(new Variant(new LocalizedText("hello")), text).Text,
             "LocalizedText collapses to its text");
 
         var stamp = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
-        var when = new PointRef("at", Address.Symbol("ns=2;s=At"), DataType.DateTime,
-            ByteOrder.ABCD, 8);
+        var when = new PointRef("at", AddressText.Format(PointAddress.Symbol("ns=2;s=At")), DataType.DateTime, DataFormat.ABCD, 8);
         var decoded = OpcUaValues.Decode(new Variant(stamp), when);
         t.Ok(decoded.TryGetDateTime(out var at), "the datetime decodes");
         t.Equal(stamp, at.UtcDateTime, "the instant is preserved");
         t.Equal(DateTimeKind.Utc, at.UtcDateTime.Kind, "the timestamp is UTC, not local");
 
-        var blob = new PointRef("blob", Address.Symbol("ns=2;s=Blob"), DataType.ByteArray,
-            ByteOrder.ABCD, 0);
-        var arrayPoint = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.UInt16,
-            ByteOrder.ABCD, 2, Count: 3);
+        var blob = new PointRef("blob", AddressText.Format(PointAddress.Symbol("ns=2;s=Blob")), DataType.ByteArray, DataFormat.ABCD, 0);
+        var arrayPoint = new PointRef("profile", AddressText.Format(PointAddress.Symbol("ns=2;s=Profile")), DataType.UInt16, DataFormat.ABCD, 2, Count: 3);
         t.Equal(Convert.ToBase64String(new byte[] { 9, 8, 7 }),
             OpcUaValues.Decode(new Variant(new byte[] { 9, 8, 7 }), blob).Text,
             "ByteStrings keep their bytes");
@@ -220,8 +213,7 @@ internal static class OpcUaClientTests
 
     private static Task VariantDecodesArrays(TestContext t)
     {
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
-            ByteOrder.ABCD, 2, Count: 3);
+        var array = new PointRef("profile", AddressText.Format(PointAddress.Symbol("ns=2;s=Profile")), DataType.Float, DataFormat.ABCD, 2, Count: 3);
 
         var decoded = OpcUaValues.Decode(new Variant(new[] { 1f, 2f, 3f }), array);
         t.Ok(decoded.IsArray, "an array point decodes to an array");
@@ -237,12 +229,9 @@ internal static class OpcUaClientTests
 
     private static Task VariantRejectsShapeMismatch(TestContext t)
     {
-        var scalar = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
-            ByteOrder.ABCD, 2);
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
-            ByteOrder.ABCD, 2, Count: 3);
-        var u16 = new PointRef("speed", Address.Symbol("ns=2;s=Speed"), DataType.UInt16,
-            ByteOrder.ABCD, 2);
+        var scalar = new PointRef("temp", AddressText.Format(PointAddress.Symbol("ns=2;s=Temp")), DataType.Float, DataFormat.ABCD, 2);
+        var array = new PointRef("profile", AddressText.Format(PointAddress.Symbol("ns=2;s=Profile")), DataType.Float, DataFormat.ABCD, 2, Count: 3);
+        var u16 = new PointRef("speed", AddressText.Format(PointAddress.Symbol("ns=2;s=Speed")), DataType.UInt16, DataFormat.ABCD, 2);
 
         t.Throws<FormatException>(
             () => OpcUaValues.Decode(new Variant(new[] { 1f, 2f }), scalar),
@@ -278,15 +267,13 @@ internal static class OpcUaClientTests
 
     private static Task EncodeWritesValues(TestContext t)
     {
-        var f32 = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
-            ByteOrder.ABCD, 2);
+        var f32 = new PointRef("temp", AddressText.Format(PointAddress.Symbol("ns=2;s=Temp")), DataType.Float, DataFormat.ABCD, 2);
 
         var encoded = OpcUaValues.Encode(DomainValue.Number(DataType.Float, 4.5), f32);
         t.Equal(typeof(float), encoded.Value.GetType(), "float32 writes as a CLR float, not a double");
         t.Close(4.5, (float)encoded.Value, 1e-6, "the value survives encoding");
 
-        var u16 = new PointRef("speed", Address.Symbol("ns=2;s=Speed"), DataType.UInt16,
-            ByteOrder.ABCD, 2);
+        var u16 = new PointRef("speed", AddressText.Format(PointAddress.Symbol("ns=2;s=Speed")), DataType.UInt16, DataFormat.ABCD, 2);
         t.Equal(typeof(ushort), OpcUaValues.Encode(DomainValue.Number(DataType.UInt16, 300), u16)
             .Value.GetType(), "uint16 writes as a CLR ushort");
 
@@ -295,8 +282,7 @@ internal static class OpcUaClientTests
             "an out-of-range write is rejected");
         t.Equal(ErrorKind.Address, outOfRange.Kind, "an out-of-range write is an address error");
 
-        var array = new PointRef("profile", Address.Symbol("ns=2;s=Profile"), DataType.Float,
-            ByteOrder.ABCD, 2, Count: 3);
+        var array = new PointRef("profile", AddressText.Format(PointAddress.Symbol("ns=2;s=Profile")), DataType.Float, DataFormat.ABCD, 2, Count: 3);
 
         var encodedArray = OpcUaValues.Encode(
             DomainValue.Numbers(DataType.Float, new double[] { 1, 2, 3 }), array);
@@ -327,8 +313,7 @@ internal static class OpcUaClientTests
 
     private static Task SampleKeepsDeviceTimestamp(TestContext t)
     {
-        var point = new PointRef("temp", Address.Symbol("ns=2;s=Temp"), DataType.Float,
-            ByteOrder.ABCD, 2);
+        var point = new PointRef("temp", AddressText.Format(PointAddress.Symbol("ns=2;s=Temp")), DataType.Float, DataFormat.ABCD, 2);
 
         var source = new DateTime(2026, 5, 6, 7, 8, 9, DateTimeKind.Utc);
         var good = new Opc.Ua.DataValue
