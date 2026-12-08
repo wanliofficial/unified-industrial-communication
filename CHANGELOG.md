@@ -663,6 +663,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   丢位 nibble、`BuildResponseErr` 漏算错误码字节、`errFromCode` 0x06→ErrCount、`Reader` 丢弃计数
   多加一、`ParseResponse` 字步进 2→1——七个变异体各自让对应用例变红、还原复绿。至此
   `codec/vigor` 包总覆盖率 **41.8%→100%**，全部函数 100%。纯函数、零外部输入、零依赖。
+- **`codec/inovancelink` 主站↔从站对称性与分帧补强（质量补强，53.6%→99.6%）**：汇川 FX-Links
+  兼容编解码此前只覆盖主站组帧/解应答，从站侧（`ParseRequest`/`BuildResponse`/`BuildErrorResponse`）、
+  应答分帧 Reader、十六进制/站号辅助、`DecodeWords`/`EncodeWords` 均有 0% 分支。补两个测试文件：
+  - `inovancelink_slave_test.go`：`BuildReadWords`/`BuildWriteWords` → `ParseRequest` 往返逐字段
+    保真（站号十六进制、软元件字母/十进制点序、写字数据区）；`BuildResponse`/`BuildErrorResponse`
+    → `ParseResponse` 往返（含空数据应答）；两侧 fail-closed 错误路径（过短、头错、SUM 非 hex、
+    SUM 不符、站号越界、PLC id 错、未知软元件、地址非法、数量非法、未实现命令 BR、写字数据
+    非 4 倍数；应答侧过短/站号/PLC id/SUM 各错误）；`ChecksumError.Error()` 文本；构造侧错误
+    （奇数字节、>MaxWords、非软元件字母、站号越界）。
+  - `inovancelink_io_device_test.go`：`ParseStation`（大写/小写/短/非 hex/越界）、`parseHexByte`/
+    `parseHex2`/`toUpper`/`isDeviceLetter`、`FrameLen`/`RequestLen` 边界（无 ETX、ETX 缺 SUM、
+    超 maxFrame、非 ENQ、数量非 hex、BR、截断）、`DecodeWords`/`EncodeWords`（非 4 倍数、
+    高低字节、奇数字节）、`Kind.String`/`Lookup`/`Keys`、`Reader`（丢噪声取帧、缓冲区前导噪声、
+    截断 EOF、超 maxFrame、纯噪声 EOF，用内存 `transport.Stream`）。
+  变异体验证：`ParseRequest` 软元件取错字节、地址切片偏一位、`BuildResponse` 漏 ETX、`FrameLen`
+  帧长 +3→+2、`RequestLen` 数据长 ×4→×2、`DecodeWords` 高低字节互换、`toUpper` 失效、`ParseStation`
+  上界 0x0F→0xFF——八个变异体各自变红、还原复绿。包总覆盖率 **53.6%→99.6%**；唯一剩余
+  `BuildWriteWords` 里 `EncodeWords` 的错误返回是**不可达死代码**（其奇数字节已被入口守卫先行
+  拒绝），如实记录、不强行凑覆盖。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
