@@ -959,6 +959,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     已保证进入该函数的数据类型要么早返回、要么被后续数值 switch 全覆盖，**不可达死代码**，
     如实记录、不强行凑覆盖。
 
+  - **`codec/iec60870` 点位语义层与 ASDU 边角补强（质量补强，76.6%→99.6%）**：
+    IEC 60870-5-104 远动既有测试钉了金帧与全类型往返、时标、归一化稳定性、召唤/命令请求，
+    但**「点位语义层」（point.go：规划校验/值折算/命令构造）几乎全 0%、`CauseName` 全表
+    仅 42.1%、ASDU 的入口校验/标志位/上限/解码器错误分支**没被测到。补三个测试文件
+    `point_extra_test.go` / `asdu_extra_test.go` / `names_extra_test.go`：
+    - 点位语义层：`PlanPoint` 逐条拒绝路径（非寄存器寻址/未知 area/IOA 越界含 0/误用
+      length-bit/不支持的 dataType）与成功路径（area 大小写归一、9 种数值/布尔类型全放行）；
+      `Convert` 测量值族/步位置暂态位折 uncertain/位串与累计量/单点与双点（1=分、2=合、
+      0/3 折 uncertain 不报 good）/类型标识与目标平台类型对不上时拒绝；`Worse` 质量排序；
+      `Numeric`/`DoubleState`/`StepDirection` 的合法映射与 0/3/小数/越界拒绝；`CommandASDU`
+      逐命令 area 构造 + 按平台类型推导（bool→单点、float→短浮点、其它→标度化）+ 回填值；
+      `BuildCommand`/`BuildCommandProfile` 走 104 剖面完整往返、IOA 越界包装成内部错误。
+    - ASDU 边角：`encodeQDS` 品质位逐位（OV bit0/IV bit7）；`encodeNormalized` 越界夹紧与
+      32768 分母互逆；`ParseASDUProfile`/`BuildASDUProfile` 的剖面对外校验、无 IOA 类型多对象
+      拒绝、ORG 无字节拒绝、零对象/尾随字节、SQ 连续 IOA 越界、阴/阳位与测试位写入、
+      `MaxASDU` 超限拒绝、非 104 剖面（ORG0/CA1/IOA2）往返；`decodeElement` 未知类型与截断；
+      `appendElement` 双点/双点命令/步命令越界拒绝、归一化/短浮点点位 select 位、未知类型。
+    - 命名：`CauseName` 全表（含各召唤组组偏移 21..36 与未知兜底）；`TypeFromName` 十进制
+      编号分支（已知编号命中、未知编号/负数/越界拒绝）。
+    变异体验证（24 个变异体各自变红、还原复绿）：归一化分母 32768→32767、归一化上界夹紧、
+    QDS 的 OV/IV 位映射、`Convert` 双点 0/3 由 uncertain 改 good、步位置暂态位忽略、`Worse`
+    排序方向、`Numeric` 布尔 0/1、`DoubleState`/`StepDirection` 映射、`CommandASDU` 的
+    bool/float 命令推导、`PlanPoint` IOA 下限与 dataType 白名单、`CauseName` 组召唤偏移与
+    未知兜底、双点位串掩码、双点命令 select 位。包总覆盖率 **76.6%→99.6%**；剩余 4 处是
+    `decodeElement` 末尾 `unsupported` 兜底（`ElementSize` 已保证进入 switch 的类型全覆盖）
+    与 `encodeNormalized` 下界 int16 夹紧（`v` 已先夹到 -1..1，`n ≥ MinInt16` 不可再低），
+    均为**不可达死代码**，如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
