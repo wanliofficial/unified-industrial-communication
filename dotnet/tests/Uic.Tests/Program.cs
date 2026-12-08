@@ -49,6 +49,7 @@ LimiterTests.Register(tests);
 LoopbackTests.Register(tests);
 S7CodecTests.Register(tests);
 S7LoopbackTests.Register(tests);
+McCodecTests.Register(tests);
 BacnetCodecTests.Register(tests);
 BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);

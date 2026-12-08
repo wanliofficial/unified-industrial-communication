@@ -1,0 +1,86 @@
+using System.Buffers.Binary;
+using Uic.Driver;
+
+namespace Uic.Codec.Mitsubishi;
+
+/// <summary>3E 帧头里的站参数。默认「本机直连」：网络 0、PC 0xFF、I/O 0x03FF、站 0。</summary>
+public readonly record struct McStation(
+    byte Network,
+    byte Pc,
+    ushort IoModule,
+    byte Station,
+    ushort MonitorTimer)
+{
+    public static McStation Default => new(
+        McConstants.DefaultNetwork,
+        McConstants.DefaultPc,
+        McConstants.DefaultIoModule,
+        McConstants.DefaultStation,
+        McConstants.DefaultMonitorTimer);
+}
+
+/// <summary>
+/// 3E 二进制帧的封拆。请求 9 字节头 + 监视定时器 + 命令区；响应 9 字节头 + 端码 + 数据。
+///
+/// 长度字段的口径最容易写错：请求数据长度从**监视定时器**算起（含定时器 2 字节），
+/// 响应数据长度从**端码**算起（含端码 2 字节）。两边都不是「整帧长度」，也都不是
+/// 「命令区长度」。这里只实现一次，读/写共用。
+/// </summary>
+public static class McFrame
+{
+    /// <summary>组一个请求帧。<paramref name="commandAndData"/> 是命令区（命令起至帧尾）。</summary>
+    public static byte[] BuildRequest(McStation station, ReadOnlySpan<byte> commandAndData)
+    {
+        var requestDataLength = 2 + commandAndData.Length; // 监视定时器 + 命令区
+        var frame = new byte[McConstants.HeaderLength + requestDataLength];
+
+        frame[0] = McConstants.RequestSubheader0;
+        frame[1] = McConstants.RequestSubheader1;
+        frame[2] = station.Network;
+        frame[3] = station.Pc;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4, 2), station.IoModule);
+        frame[6] = station.Station;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(7, 2), (ushort)requestDataLength);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(9, 2), station.MonitorTimer);
+        commandAndData.CopyTo(frame.AsSpan(McConstants.HeaderLength + 2));
+
+        return frame;
+    }
+
+    /// <summary>
+    /// 校验响应头并给出「端码 + 数据」的字节数。驱动先读 9 字节头，再用它决定还要读多少。
+    /// </summary>
+    public static int ResponseDataLength(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < McConstants.HeaderLength)
+            throw DriverException.ProtocolError(Protocol, "read",
+                $"response header is {header.Length} byte(s), expected {McConstants.HeaderLength}");
+
+        if (header[0] != McConstants.ResponseSubheader0 || header[1] != McConstants.ResponseSubheader1)
+            throw DriverException.ProtocolError(Protocol, "read",
+                $"unexpected response subheader 0x{header[0]:X2}{header[1]:X2}, expected 0xD000");
+
+        var length = BinaryPrimitives.ReadUInt16LittleEndian(header.Slice(7, 2));
+
+        // 端码 2 字节是下限；上限定在 16 KiB，避免一个坏长度字段让驱动去分配/等待海量字节。
+        if (length < 2 || length > 0x4000)
+            throw DriverException.ProtocolError(Protocol, "read",
+                $"implausible response data length {length}");
+
+        return length;
+    }
+
+    /// <summary>解析完整响应帧，返回端码之后的读数据（写响应为空）。</summary>
+    public static byte[] ParseResponse(ReadOnlySpan<byte> frame, out ushort endCode)
+    {
+        var length = ResponseDataLength(frame);
+        if (frame.Length != McConstants.HeaderLength + length)
+            throw DriverException.ProtocolError(Protocol, "read",
+                $"frame is {frame.Length} byte(s), the header promised {McConstants.HeaderLength + length}");
+
+        endCode = BinaryPrimitives.ReadUInt16LittleEndian(frame.Slice(McConstants.HeaderLength, 2));
+        return frame[(McConstants.HeaderLength + 2)..].ToArray();
+    }
+
+    internal const string Protocol = "mc-3e";
+}
