@@ -824,6 +824,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `start > 0`（`ReadFull(1)` 逐字节读且非 `@` 字节立即丢弃，非空缓冲区恒以 `@` 起头）。
   如实记录、不强行凑覆盖。
 
+- **`codec/dnp3` 链路/传输/应用三层与对象解析补强（质量补强，73.8%→98.0%）**：
+  DNP3（IEEE 1815）单文件编解码此前只覆盖 CRC 标准值、复位帧金帧、三层往返与已修复的
+  对象布局错位；链路帧预算、`Decoder.Buffered` 与坏长度/坏头 CRC、传输空负载与重组序号、
+  应用控制位、`DecodeApp` 截断、对象头/范围/索引解析、`bitLayout`/`parseBits`、
+  `numericSpecOf` 变体表、`readNumeric`、`skipFixed`、`decodeTime48` 与构造辅助（含各限定词
+  越界）均为 0% 或半覆盖。补 `dnp3_extra_test.go`：
+  - 链路：`EncodeFrame` 超 `MaxUserData`、`Decoder.Buffered`、无成对起始符时保留末尾 0x05
+    与清空、`LEN<5` 报错并跳两个起始字节、头 CRC（改控制字节）拒绝。
+  - 传输/应用：`EncodeTransport` 空负载（仍产出 `FIR|FIN` 空片）与序号低 6 位掩码、
+    `Reassembler` 未激活忽略/序号不连续/6 位回绕、`AppControl.Byte` 全位与
+    `ParseAppControl` 逐位、`DecodeApp` 请求/响应截断、`UnsupportedError` 文本。
+  - 对象头：`ParseObjects`/`ParseRequestHeaders` 头截断、坏前缀/坏范围码、时间组 All 计数、
+    请求头 StartStop8/16/32 的 stop 计算与范围错误上抛。
+  - 范围/索引：`consumeRange` 各限定词截断、stop<start、零数量、All、不支持码、16/32 位合法
+    返回；`consumeIndex` 1/2/4 位与不支持宽度、截断。
+  - 位对象：`bitLayout` 全支持组合与不支持组合、`bitValue` 双点/单点、`parseBits` 带前缀
+    逐点（绝对/相对时标）、无前缀打包（单/双点位图）、事件无前缀拒绝、打包位与
+    索引/值截断、`bitLayout` 报错与「带前缀但无品质位」拒绝。
+  - 数值对象：`numericSpecOf` 遍历各组变体（20/21/22/23/30/32/40/41/12）断言 size/kind/
+    time/cmdStatus 并覆盖不支持组合；`parseNumericKinds` 六种 kind、带时标、`CmdStatus`
+    回显、Count/All 计数、零计数拒绝、前缀 `consumeIndex` 与值截断。
+  - 时间/构造：`skipFixed` 组 50/51/52 与截断、`decodeTime48` 往返/短入/48 位小端、`EncodeTime48`；
+    `EncodeHeader` 全限定词与各宽度越界、不支持限定词；`ClassObjects` 合法/类越界；
+    `CROBObjects` 往返与 8/16/32 位索引、控制码常量金值；`AnalogOutputObjects` 变体 1..4
+    往返、variation 0/5 拒绝。
+  变异体验证：CRC 多项式/取反/移位方向、传输 FIR/FIN/序号掩码、应用控制 FIN/CON/UNS 位、
+  IIN 字节序、前缀宽度映射、范围 stop<start 守卫、48 位时标移位序、双点量移位、带时标
+  计数器尺寸 11→4、模拟量输出 CommandStatus、CROB 状态字节偏移、索引限定词边界、
+  `EncodeHeader` 计数取 start、CROB 四个控制码——共二十余个变异体各自变红、还原复绿。
+  包总覆盖率 **73.8%→98.0%**；剩余 10 处是**不可达死代码**：`parseBits`/`parseNumericGroup`
+  的 `count<0 && pos>=len` 与 `count<0` 兜底（带前缀的限定词低半字节恒为 Count8/16 → 计数
+  ≥1；不带前缀时 `-1` 只来自 `QualAllObjects` 且同时置 `all=true`）、`parseNumericGroup` 的
+  `spec.size<=0`（受支持的 spec 尺寸恒 2..15）、`valueWidth` 的 `default`（仅对带时标/
+  CommandStatus 的 kind 调用，均为 i/I/u/U/f/d）、`skipFixed` 的 `size==0`（`ParseObjects`
+  只把组 50/51/52 路由进来，三者都设 size）与 `count<0` 兜底、`CROBObjects`/
+  `AnalogOutputObjects` 的 `EncodeHeader` 错误返回（`indexQualifier` 恒产出合法限定词、
+  count=1 不越界）。如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
