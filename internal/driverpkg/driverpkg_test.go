@@ -311,6 +311,60 @@ func TestBindsToRejectsLookalikeFile(t *testing.T) {
 	}
 }
 
+func TestBindsToErrorPaths(t *testing.T) {
+	f := newFixture(t)
+	pkg, err := f.load(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// dir 传空：回退到 pkg.Dir（校验时解析出的包目录绝对路径），应绑定成功。
+	t.Run("empty dir defaults to package dir", func(t *testing.T) {
+		if err := pkg.BindsTo(f.bin, ""); err != nil {
+			t.Fatalf("empty dir should default to pkg.Dir and bind: %v", err)
+		}
+	})
+
+	// dir 传相对名：应被解析为绝对路径再拼出声明文件。指向一个不含 guest 的
+	// 相对目录，stat 声明文件必然失败——覆盖「相对 dir → filepath.Abs」与
+	// 「stat declared 失败」两条分支。
+	t.Run("relative dir resolves then stat declared fails", func(t *testing.T) {
+		rel := "some-relative-dir"
+		err := pkg.BindsTo(f.bin, rel)
+		if err == nil {
+			t.Fatal("relative dir without declared binary should fail to bind")
+		}
+		if !strings.Contains(err.Error(), "stat declared binary") {
+			t.Fatalf("want stat declared failure, got %v", err)
+		}
+	})
+
+	// exec 路径指向不存在文件：stat exec 失败，应被拒（不是静默通过）。
+	t.Run("missing exec binary", func(t *testing.T) {
+		missing := filepath.Join(f.dir, "does-not-exist")
+		err := pkg.BindsTo(missing, f.dir)
+		if err == nil {
+			t.Fatal("missing exec binary should fail to bind")
+		}
+		if !strings.Contains(err.Error(), "stat exec binary") {
+			t.Fatalf("want stat exec failure, got %v", err)
+		}
+	})
+
+	// 声明文件缺失（清单声明的 binary.path 在包目录里不存在）：stat declared
+	// 失败。把 declared 指向一个空目录触发。
+	t.Run("missing declared binary", func(t *testing.T) {
+		empty := t.TempDir()
+		err := pkg.BindsTo(filepath.Join(empty, "guest"), empty)
+		if err == nil {
+			t.Fatal("missing declared binary should fail to bind")
+		}
+		if !strings.Contains(err.Error(), "stat declared binary") {
+			t.Fatalf("want stat declared failure, got %v", err)
+		}
+	})
+}
+
 func TestParseVersion(t *testing.T) {
 	good := map[string]Version{
 		"1.2.3":       {1, 2, 3},
@@ -349,6 +403,35 @@ func TestDigestRejectsDirectory(t *testing.T) {
 	sum, size, err := Digest(fixtureBinary(t))
 	if err != nil || len(sum) != 64 || size == 0 {
 		t.Fatalf("digest: %q %d %v", sum, size, err)
+	}
+}
+
+func TestDigestRejectsMissingFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-binary")
+	if _, _, err := Digest(missing); err == nil {
+		t.Fatal("missing file accepted as driver binary")
+	}
+}
+
+func TestVerifyFileErrorPaths(t *testing.T) {
+	f := newFixture(t)
+	// 指向不存在的文件：stat 失败。
+	if err := f.m.VerifyFile(filepath.Join(f.dir, "no-such-binary")); err == nil {
+		t.Fatal("missing file passed VerifyFile")
+	}
+	// 指向目录（非 regular 文件）：stat 成功但 IsRegular 为假，应被拒。断言
+	// 错误确实来自「非 regular 文件」检查，而非恰好在大小检查上跌倒——这样
+	// 将来有人删掉 IsRegular 判定，目录会改走大小分支报 ErrDigest，本用例即变红。
+	if err := f.m.VerifyFile(f.dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("directory should be rejected as not a regular file, got %v", err)
+	}
+	// 大小不符：stat 成功、regular、但 size 与声明不一致，应报 ErrDigest。
+	wrongSize := filepath.Join(f.dir, "wrong-size")
+	if err := os.WriteFile(wrongSize, []byte("too short"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.VerifyFile(wrongSize); !errors.Is(err, ErrDigest) {
+		t.Fatalf("size mismatch: want ErrDigest, got %v", err)
 	}
 }
 

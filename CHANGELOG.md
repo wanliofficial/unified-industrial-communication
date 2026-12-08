@@ -550,20 +550,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
-- **驱动包清单校验链补齐进程内分支覆盖（质量补强，无外部输入）**：ADR-0015 落地后
-  `internal/driverpkg.DecodePublicKeyHex`（信任根解析器）与 `internal/runtime.checkExtManifest`
-  （`uic -check` 静态清单校验）各留有未覆盖分支——前者是安全敏感函数却只经 CLI/子进程被间接
-  触发（逐包覆盖率因此统计不到），后者有 5% 盲区。补两组单测把它们补齐：
+- **驱动包清单/完整性校验链补齐进程内分支覆盖（质量补强，无外部输入）**：ADR-0015 落地后
+  `internal/driverpkg` 的部分安全相关函数留有未覆盖分支——它们只经 CLI/子进程被间接触发
+  （逐包覆盖率因此统计不到），或错误路径缺进程内单测。补单测把它们补齐：
   - `TestDecodePublicKeyHex`：正例（含首尾空白修剪，配置手工粘贴常见）、非 hex、长度不符三类
     输入，`DecodePublicKeyHex` 在本包内从 0% 升到 **100%**。
   - `TestCheckExtManifestStaticValidation` 增两个子用例：`explicit manifest sig path`（`ext.manifestSig`
     非空，覆盖校验链按 `ext.dir` 解析显式签名而非写死 `<manifest>.sig`）与 `empty dir resolves
     relative names`（`ext.dir` 为空时相对清单/签名名回退当前目录），`checkExtManifest` 从 94.7%
     升到 **100%**。
+  - `TestBindsToErrorPaths`：`BindsTo` 的 `os.SameFile` TOCTOU 防线是本包最关键的绑定校验，
+    原测只覆盖正例 + 形态相似的副本；补齐 `dir` 传空回退 `pkg.Dir`、相对 dir 解析后 stat 声明
+    文件失败、stat exec 文件失败、声明文件缺失四类错误分支，`BindsTo` 从 60% 升到 **90%**。
+  - `TestVerifyFileErrorPaths` / `TestDigestRejectsMissingFile`：二进制完整性与摘要函数补 stat
+    失败、非 regular 文件（目录）、大小不符三类错误分支，`VerifyFile` 77.8%→**88.9%**、
+    `Digest` 76.9%→**84.6%**；`driverpkg` 包总覆盖率 86.3%→**90.9%**。目录分支断言钉在
+    「not a regular file」错误文本上，确保删掉 `IsRegular` 判定的变异体立即变红（否则目录
+    会改走大小分支报 `ErrDigest`，用例仍会误放行）。
   变异体验证：把 `checkExtManifest` 的显式签名路径改回写死、把空-dir 回退改成不存在目录、
-  把 `DecodePublicKeyHex` 的 `TrimSpace` 去掉，三个变异体各自让对应新用例变红，还原复绿——
-  新测试确实能捕获回归而非凑数。`make check`（`build vet fmt race`）EXIT=0、160 包全绿、race 干净。
-  零 CGO、零第三方依赖。
+  把 `DecodePublicKeyHex` 的 `TrimSpace` 去掉、把 `BindsTo` 的 stat 声明错误吞成 `nil`、
+  把 `VerifyFile` 的 `IsRegular` 判定改成恒假、把 `Digest` 的 open 错误吞成返回 `nil`——
+  六个变异体各自让对应新用例变红，还原复绿——新测试确实能捕获回归而非凑数。剩余未覆盖
+  均为 `io.Copy`/open 后 `Stat`/`filepath.Abs` 失败等需 mock `os` 才能触发的 OS 错误注入路径，
+  用真实文件无法构造，诚实地留空。`make check`（`build vet fmt race`）EXIT=0、160 包全绿、
+  race 干净。零 CGO、零第三方依赖。
+
+### Security
 
 ### Security
 - **升级包解压上限（防压缩炸弹）**：`upgrade.Open` 此前对 tar 条目直接
