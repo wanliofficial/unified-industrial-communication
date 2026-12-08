@@ -630,6 +630,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   各自让对应用例变红、还原复绿（其中一个最初因 `if false` 删掉唯一的 `errors` 引用而编译失败，
   改成 `false && (errors.Is…)` 保留引用后正确变红）。`res.Err.toError()` 分支需子进程真实应答，
   属子进程侧、由端到端用例覆盖，这里不追。
+- **`telemetry.go` 埋点有界与日志呈现边界补强（质量补强）**：`addCounter` 在缓冲满时的
+  丢弃、无标签 counter 的聚合键、slog 记录零时间的呈现几处边界只在子进程侧被走到，逐包
+  覆盖率统计不到，但分别对应「埋点无界增长吃内存 / 同名 counter 被错误合并 / 日志时间被
+  伪造成负的 UnixNano 巨值」。补 `telemetry_paths_test.go`：
+  - `TestAddCounterDropsWhenBufferFull`：用 observe 填满 `maxBufferedMetrics` 后再加一个
+    新 key 的 counter，断言不追加、`MetricsDropped++`，`addCounter` 81.8%→**100%**。
+  - `TestMetricKeyWithoutLabels`：无/空标签聚合成 name、有标签按排序拼接（键稳定），
+    `metricKey` 92.9%→**100%**。
+  - `TestHandleZeroTimeAndWarnLevel`：零时间 `slog.Record` 落 0、`LevelWarn` 呈现为 "warn"、
+    `levelName` 四档逐一对齐，`Handle` 90.9%→**100%**、`levelName` 80%→**100%**。
+  至此 `telemetry.go` 全部函数 **100%**。变异体验证：counter 满不计数、counter 满仍追加、
+  去掉零时间 clamp、warn→info——四个变异体各自变红、还原复绿；`metricKey` 的空标签捷径是
+  **等价变异体**（无标签时循环不追加任何东西，`WriteString(name)` 已产出同样结果，捷径只是
+  省一次 map 长度判断），如实记录不谎称捕捉。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
