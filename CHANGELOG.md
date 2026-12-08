@@ -861,6 +861,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   只把组 50/51/52 路由进来，三者都设 size）与 `count<0` 兜底、`CROBObjects`/
   `AnalogOutputObjects` 的 `EncodeHeader` 错误返回（`indexQualifier` 恒产出合法限定词、
   count=1 不越界）。如实记录、不强行凑覆盖。
+ - **`codec/mewtocol` 主站/从站两侧与错误类型补强（质量补强，78.4%→98.2%）**：
+   Mewtocol（松下计算机链接方式）单文件编解码此前覆盖了金帧、站号、各 Build 正向组帧、
+   接点编号、值编解码与应答解析，但**几乎所有错误/拒绝分支与几个纯函数**都没被测到：
+   各 `Build*` 的非法站号、越界地址、非该区、超字数、奇数/空数据，`ParseRequest` 的
+   每条命令正文分支，应答/请求的错误类型文本，以及 `Keys`/`Words`/`ErrorClass.String`/
+   `Reader.Buffered` 等一直没被调用的函数。补 `mewtocol_extra_test.go`：
+   - 纯函数与诊断：`Keys` 列全规范区、`ErrorClass.String` 五类文本、`Words` 按 4 字符
+     计字、`Reader.Buffered` 反映缓冲区残余（含一次性交货留整帧的 `bulkStream`）。
+   - 组帧拒绝面：12 个 `Build*`/`BuildResponse`/`BuildErrorResponse` 统一验非法站号；
+     RCC/WCC 的 4 位地址越界与非字区/非接点区、SV/EV 的 `timerCommand` 四映射与非法区、
+     奇数/空/超字数数据、写越界；`BuildWriteWords` 用在接点区上被拒。
+   - 接点与编号：`ContactNumber` 负字地址、`ParseContactNumber` 的进制/长度拒绝、
+     `EchoCode` 短输入。
+   - 请求解析正文分支：`ParseRequest` 外层结构（过短/无 CR/坏头/坏站号/坏 BCC）、
+     三字符命令回退、RD/WD 的结束字段错误、WD 索引寄存器写（IX/ID 宽度与截断数据）、
+     RCC/WCC 结束字与数据长度、RCS/WCS 缺数据位与坏位、RCP/WCP 个数位越界与逐点错误、
+     RS/WS/RK 结束地址与截断数据、`parseDec` 短字段。
+   - 应答与错误类型：`Response.Err` 正常返回 nil、`ChecksumError.Error` 无 Note 文本、
+     非法错误码十六进制、坏响应符号、正常 WCC 走通 `req.Data` 赋值。
+   变异体验证：站号 `s<1` 守卫、`ErrorClass.String` 文本、`Words` 除数、`ContactNumber`
+   末位进制、`BuildWriteWords` 接点区放行、WD 索引结束公式、RD 索引 ID 结束字、
+   `timerCommand` 读写映射、`Reader` 噪声计数与 `Buffered` 偏移、响应符号分发——
+   共十二个变异体各自变红、还原复绿。
+   包总覆盖率 **78.4%→98.2%**；剩余 11 处是**不可达死代码/防御性守卫**：`Lookup` 的
+   `EqualFold(a.Code,name)`（别名表已覆盖每个小写区码，键匹配恒先命中）、三处
+   `EncodeWords` 错误返回（调用方已先校验偶数长度）、`MaxFramePct` 上限（受 `MaxWords`
+   约束，最长帧 116<118，组帧前恒不触发）、两处 `body<7`（`MinFrame=9` 保证 body≥8）、
+   `ParseRequest` 的 `rest<2`（同理 rest≥2）、SV/EV 的 `Lookup` 失败分支（表恒含 sv/ev）、
+   `parseDec` 的 `Atoi` 错误返回（逐位十进制校验已排除非数字）。如实记录、不强行凑覆盖。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
