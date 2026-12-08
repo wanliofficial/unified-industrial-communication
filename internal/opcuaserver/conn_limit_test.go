@@ -38,6 +38,14 @@ func (b *logBuf) contains(msg string) bool {
 	return false
 }
 
+// snapshot 在锁内复制当前日志。诊断信息绝不能直接 `%v` 这个结构体——acceptLoop
+// 可能正并发 logf，reflect 读字段会与写竞争（-race 下会被判成数据竞争）。
+func (b *logBuf) snapshot() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.str...)
+}
+
 // newLimitedServer 起一个 MaxClients=1 的最小服务端。
 func newLimitedServer(t *testing.T) (*Server, *logBuf) {
 	t.Helper()
@@ -95,8 +103,16 @@ func TestConnLimitRejectsBeyondMax(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !logs.contains("opcua_conn_rejected") {
-		t.Fatalf("rejected connection not logged: %v", logs)
+	// 拒绝日志由 acceptLoop 在 conn.Close() 之后写：客户端先观测到 EOF、日志后落，
+	// 因此不能「一读到 EOF 就断言日志已在」——那是高负载下必现的假红。这里给日志
+	// 一个短暂的落盘窗口（判据不变：拒绝必须被记录），失败时用 snapshot 避免与
+	// 并发的 logf 产生 reflect 读竞争。
+	rejectDeadline := time.Now().Add(2 * time.Second)
+	for !logs.contains("opcua_conn_rejected") {
+		if time.Now().After(rejectDeadline) {
+			t.Fatalf("rejected connection not logged: %v", logs.snapshot())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 释放槽位后，新连接应被接受（不是永久拒绝）。
