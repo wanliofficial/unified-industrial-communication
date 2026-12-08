@@ -34,7 +34,8 @@
 | S7comm | 从站 | 已实现（仅仿真） | `Uic.Sim.S7` | FR-COL-04 的自测 |
 | BACnet/IP | 主站 | 部分实现（核心闭环） | `Uic.Codec.Bacnet` + `Uic.Driver.Bacnet` | FR-CFG-01 的 object 寻址 |
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
-| MC 3E（三菱） | 主站 | 未实现 | — | Wave 2 |
+| 三菱 MC 3E | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
+| 三菱 MC 3E | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
 | FINS（欧姆龙） | 主站 | 未实现 | — | Wave 2 |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 未实现 | — | Wave 2 |
 | IEC 60870-5-104 | 主站 | 未实现 | — | PRD §6.1 明确不做 |
@@ -46,7 +47,7 @@
 先给结论：
 
 - **能用的是 Modbus 三个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
-  OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是 REST/SSE/MQTT/OPC UA 服务端。
+  三菱 MC 3E 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是 REST/SSE/MQTT/OPC UA 服务端。
   这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -55,7 +56,11 @@
 - **BACnet/IP 已落核心闭环**（ReadProperty/WriteProperty/Who-Is），把 `object` 寻址
   从「有模型没驱动」变成有驱动消费；COV、分段、ReadPropertyMultiple、数组与跨路由
   明确不支持并报错（见 §2.4）。
-- **IEC 104、CIP、MC、FINS 是 PRD §6.1 明确不做**，属于产品范围决定。
+- **三菱 MC 3E 已落主站**（Q/L 系列 3E 二进制帧），字/位软元件批量读写 + `D:n.bit` 位寻址，
+  黄金帧与主站↔内置从站回环验证；只有 TCP、只有 3E 变体，无 UDP/4E、`.bit` 写是
+  读-改-写非原子（见 §2.5）。
+- **IEC 104、CIP、FINS 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E 不在其列——它已
+  经在 §2.5 实现了。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -198,6 +203,49 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 是这类改动最常见的坏法。
 回环里有一条专测 invoke-id 配对（从站故意先回一条 invoke-id 不对的响应），
 还原成「收到就用」会立刻失败。
+
+## 2.5 MC 3E（三菱）主站
+
+`protocol: "mitsubishi-mc-3e"` 表示网关作为主站，走三菱 MC 协议的 **3E 帧（二进制）**。
+只做 TCP + 3E：不做 UDP、不做 4E 的站号扩展头，也不做 FX 串行/A1E 等老变体——
+每一种都是另一套帧格式，混在一起会让「看起来支持 MC」变成「支持了其中一小部分」。
+
+| 能力 | 实现情况 |
+|---|---|
+| 帧 | 请求副头 `50 00`、响应副头 `D0 00`；批量读 `0x0401`、批量写 `0x1401`；子命令 `0x0000` 字 / `0x0001` 位 |
+| 站参数 | 设备标签 `networkNo`/`pcNo`/`ioNo`/`stationNo`/`monitorTimer`，默认 `00`/`FF`/`0x03FF`/`00`/`0x0010`；十进制、`0x`、`h` 都收，越界报 `Unsupported` |
+| 软元件 | 字：D/W/R/ZR/Z/TN/CN/SD/SW；位：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS。未列出的名字在组帧前被拒，不静默降级成某个字区 |
+| 地址 | `addressName` 形如 `<device>:<number>[.bit]`，如 `D:100`、`D:100.3`、`M:0`；数字默认十进制，`0x` 前缀或 `h` 后缀为十六进制 |
+| 批量窗口 | 读/写字 ≤480 字、位 ≤3584 位（协议上限）；同软元件、同访问形态、首尾相接才合并，跨空洞另起一窗 |
+| 字节序 | 线上每字小端，驱动先把每个 16 位寄存器字节对调再交给 `ValueCodec`；16 位默认 `abcd`，32 位三菱低字在前用 `cdab` |
+| 端码 | `0xC050..0xC052`/`0xC056`/`0xC05B`/`0xC05C` → `address_error`；`0xC059` → `unsupported`；其余非零 → `protocol`。**原始端码始终进消息**，现场据此查手册补表 |
+
+**为什么 `.bit` 必须显式写**：字软元件上配 `bool` 却不带 `.bit`，驱动只能猜「整字是否为 0」；
+这条猜测一旦猜错，读回来的值看着有量、位置全错。因此字软元件的 bool 点位缺 `.bit` 直接报
+`address_error`；反过来，位软元件本身就是一位，带 `.bit` 也要拒绝。
+
+**`.bit` 写是读-改-写、不是原子操作**：MC 的位写子命令只对位软元件有效；对字软元件的某一位
+写入，驱动先读整字、改那一位、再整字写回。两次往返之间 PLC 侧若改了同字的其它位，会被这次
+回写覆盖。需要严格原子性的场景请把该字当整体读写，或由 PLC 侧保证单写者。
+
+**从站只在测试里**：`Uic.Sim.Mitsubishi` 是进程内 MC 3E 从站，用于黄金帧回环与主站↔从站
+端到端用例；本版**没有**把它接进 `uic sim` 与示例配置（与 Modbus/S7/BACnet 不同），
+所以现场联调仍是对真实 PLC。
+
+证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、
+`mc/write_bit_request_frame`、`mc/error_end_code_frame`、`mc/address_resolves_devices`、
+`mc/words_swap_and_float32`、`mc/end_code_table`（纯函数黄金帧）；主站↔从站回环
+`mc/probe_establishes_full_session`、`mc/read_word_registers`、`mc/read_mixed_word_and_bit_devices`、
+`mc/read_word_bit`、`mc/write_then_read_back`、`mc/write_bit_toggles_only_that_bit`、
+`mc/write_word_bit_preserves_neighbours`、`mc/bool_without_bit_is_rejected`、
+`mc/wrong_type_for_device_is_rejected`、`mc/out_of_range_is_address_error`、
+`mc/array_point_reads_all_elements`、`mc/many_words_split_into_windows`、
+`mc/oversized_single_point_names_limit`、`mc/silent_slave_times_out`、
+`mc/reconnect_after_peer_closes`、`mc/label_out_of_range_is_rejected`、
+`mc/devices_do_not_share_a_session`。
+
+**明确不支持并报错**：UDP、4E 帧、FX 串行/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
+读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。
 
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
@@ -354,8 +402,9 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | BACnet/IP | Wave 2 | `docs/03-product/07-roadmap.md` |
 | IEC 60870-5-104 | Wave 2 | 同上 |
 | EtherNet/IP + CIP | Wave 2 | 同上 |
-| MC 3E（三菱） | Wave 2 | 同上 |
 | FINS（欧姆龙） | Wave 2 | 同上 |
+
+**MC 3E（三菱）已在本版落地**，不再是路线图缺口，见 §2.5。本表其余各行仍是未做或只做了核心闭环（BACnet 的 COV/分段）的部分。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
 北向或 UI。差别只在协议本身的复杂度（CIP 的标签/结构体、BACnet 的对象模型、
@@ -389,7 +438,9 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
    不做调度；地址语法由驱动在解析 `addressName` 时解释。能力四态等自述元数据已删除，协议参数以文档为准。
 5. **注册 + 用例**：在 `Program.cs` 注册驱动，补一致性用例（T1–T18 中适用的部分）
    与一条端到端回环（有仿真的协议优先用仿真）。S7 的四步是
-   `Uic.Codec.S7` + `Uic.Driver.S7` + `Uic.Sim.S7` + `s7/*` 用例。
+   `Uic.Codec.S7` + `Uic.Driver.S7` + `Uic.Sim.S7` + `s7/*` 用例。MC 3E 走的是同一条路，
+   而且证明「寄存器寻址」这一形态可以承载完全不同的协议语义：`D:100` 里的 `D` 是软元件名、
+   偏移是软元件编号，配置层只看到 `area:offset` 文本。
 
 ## 6. 怎么核对这份文档
 

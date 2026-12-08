@@ -56,6 +56,44 @@ N passed, 0 failed, 0 skipped · <耗时>
 无 --opcua  537 passed, 0 failed, 5 skipped · 196.6 s
 ```
 
+### 子项目 2：三菱 MC 3E（当前基线）
+
+补第一个 Wave 2 缺失协议后，全量实测（同一份代码）：
+
+```
+--opcua    583 passed, 0 failed, 0 skipped · 209.1 s
+无 --opcua  578 passed, 0 failed, 5 skipped · 203.2 s
+```
+
+增量 = 41 条：地址文本十六进制 3 条（`address/hex_offset_variants` 等）、MC 编解码 16 条（`mc/read_word_request_frame`
+等纯函数黄金帧）、驱动基础 4 条（`mc/basics_*`）、从站 smoke 1 条（`mc/slave_round_trips_one_frame`）、
+主站↔从站回环 17 条（`mc/probe_*` … `mc/devices_do_not_share_a_session`）。`mc/` 整组 38 条。
+
+回环 17 条的逐条扰动（每项**独立**改坏 → 只跑相关用例确认 FAIL → 还原，16 项全部验过）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| 窗口合并条件改成「只比对起点」（`Offset != startOffset`） | `mc/read_word_registers` 的 `contiguous words share one request: expected <1>, got <2>`；`mc/many_words_split_into_windows` 的 `expected <2>, got <500>` |
+| 位点也按字窗口切（`AppendWindows(bitPoints, bits:false)`） | `mc/read_mixed_word_and_bit_devices` 抛 `NullReferenceException`（位回包被当字解码） |
+| `.bit` 提取读相邻位（`Bit(word, bit+1)`） | `mc/read_word_bit` 的 `D20.3 is set: expected <True>, got <False>` |
+| 读回包不做每字字节对调 | `mc/read_word_registers` 的 `D100 = 0x1234: expected <4660>, got <13330>` |
+| 写请求不把寄存器对调成线上小端 | `mc/write_then_read_back` 的 `D50 holds the low word: expected <22136>, got <30806>` |
+| `.bit` 写整字覆盖而不是读-改-写 | `mc/write_word_bit_preserves_neighbours` 的 `only bit 2 was cleared: expected <251>, got <0>` |
+| 字软元件 `bool` 缺 `.bit` 不拒绝 | `mc/bool_without_bit_is_rejected` 的 `expected <DataTypeError>, got <Normal>` |
+| 位软元件不要求 `bool` | `mc/wrong_type_for_device_is_rejected` 的 `expected <DataTypeError>, got <Normal>` |
+| 端码类异常落进泛 catch（`Address` → `Exception`） | `mc/out_of_range_is_address_error` 的 `expected <DataTypeError>, got <Exception>` |
+| 单点超 480 字的质量改成 `Exception` | `mc/oversized_single_point_names_limit` 的 `expected <DataTypeError>, got <Exception>` |
+| 读窗口上限从 480 改成 1000 | `mc/many_words_split_into_windows` 的 `p0: quality (… 500 point(s) exceed the 480-unit request limit)` |
+| 断线后既不拆流也不重开（`CloseStreamAsync` 空转 + `_stream is not null` 直接返回） | `mc/reconnect_after_peer_closes` 的 `last error: tcp/write Connection: … Broken pipe` |
+| `pcNo` 上限放宽到 0xFFFF | `mc/label_out_of_range_is_rejected` 的 `labels.pcNo=300 越界被拒: expected DriverException, nothing was thrown` |
+| `DeviceId` 置空（所有设备同一池键） | `mc/devices_do_not_share_a_session` 的 `distinct devices never share an IDaq instance` |
+| 单 bit 写恒打包成 ON（`PackSingleBit` 恒 0x10） | `mc/write_bit_toggles_only_that_bit` 的 `M1 was cleared: expected <False>, got <True>` |
+| 数组点解码长度固定 2 字节 | `mc/array_point_reads_all_elements` 抛 `NullReferenceException`（数组退化成标量） |
+
+断线重连这一项要**同时**关掉「拆流」与「重开」才会 FAIL：只关其中一个，另一条机制仍然
+能把会话救回来——这正是它值得单列的原因。沉默超时没有单独扰动：超时来自传输层
+（`TcpByteStream` 读超时取 `channel.ConnectTimeout`），不是 MC 自己的分支。
+
 任务 15 的逐条扰动（改坏 → 只跑相关用例确认 FAIL → 还原，已全部还原并复跑）：
 
 | 改坏点 | 命中用例与报错 |

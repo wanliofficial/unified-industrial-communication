@@ -24,7 +24,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（8 个驱动）
+## 2. 现有能力基线（9 个驱动）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -32,12 +32,13 @@
 | `modbus-rtu` | Master | serial | register, file | 同上 |
 | `modbus-ascii` | Master | serial | register, file | 同上 |
 | `s7` | Master | tcp | register（symbol 部分） | 自研，符号寻址 0xB2 / S7Plus / TPDU 切片，明确不支持 S7-300/400 |
+| `mitsubishi-mc-3e` | Master | tcp | register（软元件名） | 自研，3E 二进制帧；字/位软元件批量读写 + `D:n.bit`，黄金帧 + 内置从站回环 |
 | `bacnet` | Master | udp | object | 自研，16 黄金帧 + 主站↔内置从站回环 |
 | `opcua` | Master + Server | tcp | symbol | 南向客户端用官方栈；北向服务端暴露为北向通道 |
 | `mqtt` | Master（南向） | tcp | symbol | 主题过滤器 + JSON 字段提取 |
 | `virtual` | Both | none | register, symbol | 波形模拟 |
 
-**关键**：Modbus / S7 / BACnet 是自研、逐字节黄金帧验证过的。这三块和 Snet **直接重叠**，没有理由换——Snet 不会比你的验证更可信。
+**关键**：Modbus / S7 / MC 3E / BACnet 是自研、逐字节黄金帧验证过的。这四块和 Snet **直接重叠**，没有理由换——Snet 不会比你的验证更可信。
 
 ## 3. Snet 全协议清单 vs 你的缺口
 
@@ -53,7 +54,7 @@
 
 | Snet 包 | 协议 | 你当前 | 桥接难度 |
 |---|---|---|---|
-| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 无 | 中 |
+| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（Q/L 字/位批量读写） | 低：只剩 UDP/4E、FX 串行与 A1E/A3C/A4C 等老变体，按需再补 |
 | `Snet.Omron` | 欧姆龙 FINS/CIP/HostLink/CMode（8 变体） | 无 | 中 |
 | `Snet.AllenBradley` | AB CIP/PCCC/SLC/DF1/Micro800 | 无 | 中 |
 | `Snet.Keyence` | 基恩士 MC/KV Nano | 无 | 中 |
@@ -70,11 +71,16 @@
 | `Snet.Turck` | 图尔克 I/O | 无 | 中 |
 | `Snet.PQDIF` | 电力规约取证 | 无 | 高 |
 
+表中 `Snet.Mitsubishi` 一行已不再是增量：3E 变体已自研落地（见 §2、§3.3），保留该行只为
+说明它还剩哪些变体没做。
+
 ### 3.3 你已有、Snet 没有或弱的
 
 - **BACnet/IP**：Snet 清单里没有 BACnet 驱动。你有，且黄金帧验证过。
+- **三菱 MC 3E**：Snet 有 16 个三菱变体，但你的 3E 是自研、黄金帧 + 主站↔从站回环验证过的，
+  且只有一条干净路径（不做 FX 串行/A1E 老变体）。要换等于把一个验证过的实现退回黑盒。
 - **MQTT 南向**（主题过滤 + JSON 字段提取）：Snet 的 `Snet.Mqtt` 是完整 broker，模型完全不同。
-- **内置从站 / 模拟器**：你有 `virtual` 驱动 + Modbus/S7/BACnet 内置从站用于回环测试。Snet 有 `Sim` 虚拟地址，但形态不同。
+- **内置从站 / 模拟器**：你有 `virtual` 驱动 + Modbus/S7/MC 3E/BACnet 内置从站用于回环测试。Snet 有 `Sim` 虚拟地址，但形态不同。
 
 ## 4. 三条集成路径对比
 
@@ -89,7 +95,7 @@
 
 ## 5. 关键判断点
 
-1. **协议清单重叠度**：缺的全是 Snet 独有的日系-国产 PLC + 仪表规约 → 桥接有意义；缺的重叠协议 → 没意义。
+1. **协议清单重叠度**：缺的仍主要是 Snet 独有的日系-国产 PLC（FINS/EtherNet-IP 等）+ 仪表规约 → 桥接有意义；MC 3E 已自研补齐，剩下的重叠协议再桥接就没意义了。
 2. **`Snet.Core` 运行时成本**：它自带 WebAPI 宿主，而你自己就是 WebAPI，这是最刺眼的重叠点。方案 B 能规避但工作量翻倍。版本强约束（所有包同主版本，混用 `MissingMethodException`），升级节奏由它定。
 3. **验证哲学倒退**：Snet 是黑盒第三方，只能靠它自己的 `Sim` 冒烟，拿不到你习惯的逐字节黄金帧。
 
@@ -97,10 +103,11 @@
 
 - **缺几个特定 PLC 厂商协议** → 走**方案 A 适配器**，只桥接缺的那几个；`Snet.Core` 的 WebAPI 宿主副作用要先做 PoC 验证它会不会抢占端口/抢日志。
 - **缺的是仪表规约（电表/水表/IEC104）** → 这些和现有 PLC 模型差异最大，更适合**独立微服务**对接，而不是塞进主网关驱动层。
-- **缺 1–3 个协议** → 自研可能比引入 47 包框架 + 写适配器 + 收拾运行时冲突更省。
+- **缺 1–3 个协议** → 自研可能比引入 47 包框架 + 写适配器 + 收拾运行时冲突更省。MC 3E 就是
+  现成证据：一个变体从编解码、驱动到内置从站与 17 条回环，全程可逐字节验证，没有引入任何外部运行时。
 - **只是想要「统一驱动框架」理念** → 1c 之后你的 `IDaq`/`DaqSession`/`addressName` **已经是**一套统一抽象（而且就是 Snet 形状的），Snet 的 `DaqAbstract` 不会让你更统一，只会是第二套。
 
 ## 7. 建议的下一步（二选一，都还不动代码）
 
-1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Mitsubishi`），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。
+1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Omron` 的 FINS，或 `Snet.Driver` 里的电表规约 DLT645/CJT188），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。**不要再用 `Snet.Mitsubishi` 当例子**——MC 3E 已自研落地并有用例覆盖，它恰好证明了「自研一个变体」比桥接一个 47 包框架更可控；剩余缺口是 FINS、EtherNet/IP、仪表规约这些。
 2. **先定清单**：先明确你到底缺哪几个协议，用第 3 节的增量表对齐，再决定 A/B/C。

@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `bacnet` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none` |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -276,6 +276,73 @@ BACnet/IP 从站（端口用 `--bacnet-port` 改；默认不取 47808 是为了�
 ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路由器的多跳（NPDU
 控制字节固定为 0）。遇到都明确报错，见 [protocol-status.md](protocol-status.md) §2.4。
 
+### 三菱 MC 3E 通道（主站）
+
+`protocol: "mitsubishi-mc-3e"` 表示网关作为主站，走三菱 MC 协议的 **3E 帧（二进制）**，
+`transport` 取 `tcp`（3E 只跑在以太网上），端口默认 **5000**（三菱 MC 的通行端口，不是
+Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定时器，建链就是一次普通 TCP 连接。
+
+```json
+{
+  "id": "mc-1",
+  "name": "三菱 Q 系列",
+  "protocol": "mitsubishi-mc-3e",
+  "transport": "tcp",
+  "host": "192.168.1.50",
+  "port": 5000
+}
+```
+
+设备 `labels` 里放站参数（都可省略，省略即用默认值；支持十进制、`0x`、`h` 三种写法，
+越界会让驱动创建失败并点名是哪个标签、合法范围是多少）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `networkNo` | `0` | 网络号（0..255） |
+| `pcNo` | `0xFF` | PC 号 / 对方站号（0..255），默认即「本站直连」 |
+| `ioNo` | `0x03FF` | 模块 I/O 号（0..65535），默认 0x03FF 表示 CPU |
+| `stationNo` | `0` | 站号（0..255） |
+| `monitorTimer` | `0x0010` | 监视定时器，单位 250 ms（0..65535）；默认 4 s |
+
+点位用 register 寻址，`addressName` 形如 `<软元件>:<编号>[.<位>]`：
+
+| 写法 | 含义 |
+|---|---|
+| `D:100` | 数据寄存器 D100，按 `dataType` 解一个或多个字 |
+| `D:100.3` | D100 的第 3 位（`dataType` 必须是 `bool`；位号 0..15） |
+| `M:0` | 内部继电器 M0（位软元件，`dataType` 必须是 `bool`） |
+| `D:0x64` / `D:64h` | 十六进制编号，等价于 `D:100` |
+
+软元件名不区分大小写。字软元件：D/W/R/ZR/Z/TN/CN/SD/SW；位软元件：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS。
+名字不在表里会在组帧前被拒（`address_error`），不会「当成某个字区读回一堆 0」。
+
+```json
+{
+  "id": "tank-level",
+  "name": "罐位",
+  "channelId": "mc-1",
+  "addressName": "D:100",
+  "dataType": "float32",
+  "byteOrder": "cdab"
+}
+```
+
+**字节序**：MC 线上每个 16 位寄存器是小端，驱动先把字节对调成大端寄存器序列，再交给
+通用 `ValueCodec`。因此 16 位类型用默认 `abcd` 即可；32 位类型在三菱里是**低字在前**，
+对应 `byteOrder: "cdab"`。64 位值跨 4 个字时「4 字整体小端」这一形态现有四态表达不了，
+请拆成两个 32 位点读（四态语义见下文「字节序」小节）。
+
+**`.bit` 写是读-改-写，不是原子操作**：写 D100.3 会先读 D100、改第 3 位、再整字写回；
+两次往返之间 PLC 若改了同字其它位，会被这次回写覆盖。需要严格原子性的场景请整字读写。
+
+**批量窗口**：读/写字 ≤480 字、位 ≤3584 位；同软元件、同访问形态、首尾相接的点才合并进
+一帧，跨空洞另起一帧。单个字点自身超过 480 字（如声明 481 个寄存器的数组）无法切窗，
+发帧前就把该点标成 `address_error` 并点名上限，同批其它点照常读。
+
+从站侧（`Uic.Sim.Mitsubishi`）本版只用于测试回环，**没有**接进 `uic sim` 与示例配置；
+现场联调请直接对真实 PLC。端码与不支持项的完整清单见
+[protocol-status.md](protocol-status.md) §2.5。
+
 ## 设备 `devices[]`
 
 | 字段 | 默认 | 说明 |
@@ -413,6 +480,7 @@ ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路
 "addressName": "symbol:ns=2;s=Demo.Temp"            // OPC UA：symbol: + NodeId 文本
 "addressName": "symbol:plant/line1/temp#data.temp"  // MQTT：symbol: + 主题#字段路径
 "addressName": "object:0:1:85"                      // BACnet：object:类型号:实例:属性号[:属性索引]
+"addressName": "D:100"                              // 三菱 MC 3E：软元件:编号[.位号]
 "addressName": "file:1:0"                           // 文件记录：file:文件号:记录号[:记录内偏移]
 ```
 
@@ -466,6 +534,8 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
   字段——旧 `address.length` 迁移后不再出现。
 - **Modbus 参考号只在点表 CSV 的地址列支持**（`40001` 等，1 基）；导入时转成 `area:offset`
   文本。`addressName` 本身只认 `area:offset` 写法。
+- 偏移默认十进制；`0x` 前缀或 `h` 后缀表示十六进制（`holding:0x64`、`holding:64h` 都等于
+  `holding:100`）。裸写 `1F` 这种不带前缀的十六进制会被拒绝——不能靠「看起来像」去猜进制。
 
 #### S7 的区名与偏移
 
@@ -499,6 +569,13 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 - 读请求会按协商出的 PDU 自动切片（请求项 12 字节 + 响应项都计入预算）。
   单个点位本身就装不下时**只让那个点位失败**并说明 PDU 上限，不拖垮整窗。
 - S7 只走寄存器式 `area:offset[.bit]`；符号/对象寻址在 S7 上未实现，配成那样会在运行期明确报错。
+
+#### 三菱 MC 3E 的软元件名
+
+`protocol: "mitsubishi-mc-3e"` 同样用 `area:offset[.bit]` 的文本形状，但 `area` 是**三菱的
+软元件名**（`D`/`W`/`M`/`X`…），`offset` 是该软元件的编号。软元件表、字/位规则、位号范围
+（0..15）与 `.bit` 读-改-写语义见前文「三菱 MC 3E 通道」；字软元件的 `bool` 点位必须带
+`.bit`，位软元件只能按 `bool` 读，两者配错都在组帧前报 `address_error`。
 
 #### OPC UA 的 NodeId
 

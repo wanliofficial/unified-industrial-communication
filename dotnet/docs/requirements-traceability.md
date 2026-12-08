@@ -11,6 +11,8 @@ PRD 中 M 级的采集协议已全部落地，FR-CFG-01 的四类寻址模型也
 （register/symbol/file/object 都有驱动消费；object 由 BACnet/IP 核心闭环实现，
 COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) §4.1）。非 M 级验收里的 12 类故障注入同样全部有了
 可自动跑的用例（见 §7）。
+子项目 2 起再往前走一步：在 PRD 范围之外补了**三菱 MC 3E 主站**（FR-COL-13），是 Wave 2 里
+第一个真正落地的协议；它不改变 PRD 的验收口径，只把「加一个协议要做什么」这条扩展点走了一遍。
 
 > **1c 收口（自建 Snet 体系）**：本仓库把驱动抽象从旧 `IDriver`/`IConn` 整体换成 Snet 的
 > `IDaq`/`DaqSession`，并伴随三处收口——质量码 9→6（`stale`/`timeout`/`comm_error`/`not_connected`/
@@ -22,8 +24,10 @@ COV/分段/多属性读仍不做，见 [protocol-status.md](protocol-status.md) 
 > `IDriver`/`address.*`/`planner/*`/`metadata_declares_*`/`drivers_expose_capability_states` 等
 > 均已随 1c 删除；以 §1–§8 的表格（已同步到收口后的口径）为准。
 
-当前测试基线：**542 条**（带 `--opcua` 全量；不带 `--opcua` 为 537 passed + 5 skipped，差值 8 条是 1c 删除了 `PlannerTests`，见 [testing.md](testing.md)）。
-  全量实测数字以 [testing.md](testing.md) 最新一轮为准）。本轮补的是 **OPC UA 写计数器的 Prometheus 导出**一处
+当前测试基线：**583 条**（带 `--opcua` 全量；不带 `--opcua` 为 578 passed + 5 skipped，差值 5 条是需 `--opcua` 的回环验收）。1c 收口时是 542/537；子项目 2 补 MC 3E 后为 583/578，见 [testing.md](testing.md)。
+
+  本轮（子项目 2）新增 41 条 MC 3E 与地址十六进制用例并全部通过，明细见 [testing.md](testing.md) 的「子项目 2」小节。
+  上一轮补的是 **OPC UA 写计数器的 Prometheus 导出**一处
   **文档点名、此前零断言**的缺口：FR-OPS-05 明列 `uic_opcua_writes_total` / `uic_opcua_write_failures_total`
   「OPC UA...有序列」，`GatewayRuntime` 也特意把 `OpcUaServer` 暴露出来注释「能被断言」——但两条 gauge 的
   **导出值**此前零断言：`opcua/anonymous_session_read_write_subscribe` 只断言了 node manager 内部的
@@ -1327,6 +1331,7 @@ FAIL；把 virtual 的 Write 改成 Unsupported → 在「the virtual device acc
 | FR-COL-10 | 每点位独立采集周期 | 已实现 | `Point.interval` 覆盖设备周期（空/0 表示继承，非 0 时 100ms..24h）；`DeviceActor` 按有效周期分桶，每轮只读到期的桶并合并成一次串行读取，快慢变量互不拖累。证据 `engine/point_interval_overrides_device_period`（1s 设备 + 100ms 点位）、`engine/point_interval_failure_is_scoped_to_due_bucket`、`csv/imports_point_interval`、`schedule/phase_follows_fastest_point`、`contract/points_expose_effective_interval`；看门狗阈值取设备内最慢周期，启动相位取最快周期，点位 DTO 暴露 `interval` 与 `effectiveInterval` |
 | FR-COL-11 | 写入（单点/多点），写后校验与超时 | 已实现 | 单点/多点、逐点裁决已实现；写入结果分为成功 `ok` 与失败（失败质量落到 6 态），各类失败各自点名到**真正断言它**的用例（此前 FR 错称三态都由 `contract/write_returns_per_point_results` 钉住——那个用例只断言「有一条结果、带 ok/quality 字段、未知设备 404」，三态一个都没碰）：`ok` 由 `contract/write_returns_per_point_results`（成功写入后 `ok` 字段存在、`appliedAt` 带 Z）；只读点由 `contract/point_write_to_readonly_is_rejected`（向 `writable=false` 的点位写入 → 逐条 `ok=false` / `quality="bad"` / `error="point.not_writable"`，HTTP 仍 200）；超时由 `loopback/write_to_silent_slave_times_out`（向只 accept、永不回包的从站写入 → 逐条 `ok=false` / `QualityType.Exception`，而不是把传输层 `DriverException` 抛给调用方）。`confirm: true` 在同一个通道租约内立即回读并比较，结果带 `verified`；不一致返回 `ok=false` + `uncertain` + `verify.mismatch`：`engine/write_confirmation_reads_back`、`engine/write_confirmation_detects_mismatch`、`engine/write_without_confirmation_skips_readback`。回读这一步本身抛异常时**绝不谎报成「写入失败」**——写已下发、回读读不出只能是「不确定」，质量折成回读异常的 comm_error、错误打 `verify.readback_failed` 前缀（区别于 `verify.mismatch`/`verify.quality`），现场据此查回读链路而非写命令：`engine/write_readback_failure_is_not_a_write_failure`。回读读回来了但**质量坏**（值对、质量不是 Good）只能算没确认、质量原样透出、**不得误报成**值不一致（两者排查方向相反），错误打 `verify.quality`：`engine/write_readback_bad_quality_is_unconfirmed`；回读**一个值都没返回**时质量固定 `Uncertain`、错误打 `verify.no_value`（连值都没有、谈不上比对）：`engine/write_readback_no_value_is_unconfirmed`——至此 `VerifyWriteAsync` 五个回读裁决分支全部有用例点名。数组点位的元素个数在**建链前**校验，不符直接拒绝而不是交给驱动：`engine/array_write_shape_is_validated_before_the_device`。值越界（如 70000 写 uint16）与超长文本直接逐点拒绝，不静默取模/截断：`codec/encode_rejects_out_of_range`、`codec/encode_rejects_overlong_text` |
 | FR-COL-12 | 订阅型协议（COV/事件/通知） | 刻意没做（C） | 路线图 Wave 2。OPC UA 客户端已通过 `ISubscriptionSession` 提供真实的 MonitoredItem 订阅（`opcua/client_read_write_subscribe`），1c 起驱动不再自述能力四态；但**采集主路径仍是按周期轮询**，与 Modbus/S7 一致：把订阅接到调度器需要另一套「推送驱动的重试/熔断/死区」语义，不在本版范围内。BACnet 的 COV 同样没做，驱动不会假装订阅成功 |
+| FR-COL-13 | 三菱 MC 3E 主站（PRD 之外，Wave 2 首个补齐协议） | 已实现 | `Uic.Codec.Mitsubishi`（3E 帧/软元件表/端码纯函数）+ `Uic.Driver.Mitsubishi`（会话、窗口、`.bit` 读-改-写）+ `Uic.Sim.Mitsubishi`（进程内从站，仅测试用）。字软元件 D/W/R/ZR/Z/TN/CN/SD/SW 与位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS 的批量读写，`addressName` 形如 `D:100` / `D:100.3`；读/写字 ≤480、位 ≤3584 自动切窗；站参数走设备标签 `networkNo`/`pcNo`/`ioNo`/`stationNo`/`monitorTimer`。证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、`mc/write_bit_request_frame`、`mc/error_end_code_frame`、`mc/request_data_length_counts_from_timer`、`mc/address_resolves_devices`、`mc/address_rejects_unknown_device`、`mc/words_swap_and_float32`、`mc/end_code_table`（纯函数黄金帧）；`mc/basics_carries_device_id`、`mc/basics_defaults_port_and_station`、`mc/basics_reads_hex_labels`、`mc/basics_rejects_out_of_range_labels`（驱动基础）；`mc/slave_round_trips_one_frame`（从站）；主站↔从站回环 `mc/probe_establishes_full_session`、`mc/read_word_registers`、`mc/read_mixed_word_and_bit_devices`、`mc/read_word_bit`、`mc/write_then_read_back`、`mc/write_bit_toggles_only_that_bit`、`mc/write_word_bit_preserves_neighbours`、`mc/bool_without_bit_is_rejected`、`mc/wrong_type_for_device_is_rejected`、`mc/out_of_range_is_address_error`、`mc/array_point_reads_all_elements`、`mc/many_words_split_into_windows`、`mc/oversized_single_point_names_limit`、`mc/silent_slave_times_out`、`mc/reconnect_after_peer_closes`、`mc/label_out_of_range_is_rejected`、`mc/devices_do_not_share_a_session`。明确不支持并报错：UDP、4E 帧、FX 串行/A1E/A3C/A4C、远程控制命令与其它子命令、订阅。`.bit` 写是读-改-写，非原子，见 [protocol-status.md](protocol-status.md) §2.5 |
 
 ## 2. 数据模型与配置（FR-CFG）
 
