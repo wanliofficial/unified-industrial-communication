@@ -1292,6 +1292,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     偶数，到不了 <4）、`spanWindow` 的 `qty<=0`（每点 l≥1、end>start 恒成立）、DecodeRead
     位路径的 `bit<0`（Go 整数除法向零截断，负 rel 仍得 bit/8==0，走正常路径）。
 
+  - **`codec/iec104` IEC 60870-5-104 APCI 帧层补强（质量补强，88.2%→100.0%）**：
+    iec104 只做 APCI 组帧/解帧与序号校验（ASDU 应用层已抽到 iec60870 单份实现），
+    既有测试钉了 I/S/U 帧的黄金帧与往返、序号位布局、ASDU 空/超限拒绝、畸形帧
+    拒绝与 S/U 帧判别，但 **UName 六个功能码的可读名与未知兜底格式**没有正向覆盖
+    （只在错误信息里被间接调用）。补 `iec104_extra_test.go`：
+
+    - UName：STARTDT/STOPDT/TESTFR 的 act/con 六个名称逐个钉住，外加未知功能码
+      `U(0x03)` / `U(0xFF)` 的十六进制兜底。
+
+    变异体验证（7 个变异体各自变红、还原复绿）：六个名称逐一改字、未知兜底的
+    `%02X` 改 `%02x`（大小写）均被抓。包总覆盖率 **88.2%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
