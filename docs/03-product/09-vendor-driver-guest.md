@@ -86,6 +86,27 @@ guest 必须实现 net/rpc 服务 `Service`，方法：`Handshake / Meta / Open 
 
 ---
 
-## 6. 参考配置片段（示例占位）
+## 6. 参考配置与可运行的参考 guest
 
-示例里的 `command` 是**占位路径**，需替换为合作方实际 guest 可执行文件；`sha256` 需填真实摘要。示例只用于说明 `ext` 块的形状，不能直接运行。
+仓库内提供了两个**可直接跑通**的示例（用仓库自带的参考 guest 做仿真）：
+
+- `examples/focas-ext.json`（寄存器寻址，`protocol=focas`）
+- `examples/euromap-ext.json`（符号寻址，`protocol=euromap`）
+
+它们引用 `./vendorguest` 这个**参考/仿真** guest。构建它：
+
+```bash
+go build -o ./vendorguest ./internal/driverproc/testdata/vendorguest
+```
+
+然后在仓库根目录启动即可（`ext.env` 里的 `VENDORGUEST_PROTO` 让它以 `focas`/`euromap` 注册）：
+
+```bash
+./uic -config examples/focas-ext.json      # 或 euromap-ext.json
+```
+
+> 这两个示例与参考 guest 证明的是「`ext` 接入面对 FOCAS/Euromap 形态成立」——
+> **它们是仿真，不是真实 vendor codec**。真实部署时把 `ext.command` 换成合作方
+> 实现本 RPC 契约的 guest 可执行文件（FOCAS DLL 封装 / Euromap 63 文件处理器），
+> 并用 `ext.sha256` 锁版本哈希（或 `ext.pubkey`+`ext.sigfile` 验签）。
+> 端到端回归见 `internal/driverproc/vendorguest_e2e_test.go`（`TestVendorGuestExtFocas` / `TestVendorGuestExtEuromap`）。

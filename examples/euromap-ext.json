@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "site": "euromap-ext-demo",
+  "server": {
+    "listen": "127.0.0.1:8096",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-euromap-ext",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-euromap",
+      "protocol": "euromap",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:8080"
+      },
+      "concurrency": 1,
+      "timeout": "3s",
+      "ext": {
+        "command": ["./vendorguest"],
+        "env": ["VENDORGUEST_PROTO=euromap"]
+      }
+    }
+  ],
+  "devices": [
+    {
+      "id": "inj01",
+      "name": "Euromap 参考 guest（仿真；Euromap 63 文件处理器由合作方在 ext 进程实现；77 直接用 opcua 驱动，见 ADR-0014）",
+      "channel": "ch-euromap",
+      "interval": "1s",
+      "timeout": "3s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "weight",
+          "name": "MAIN.value（符号；Euromap 63 的键/字段形态）",
+          "address": { "kind": "symbol", "path": "MAIN.value" },
+          "dataType": "float32",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

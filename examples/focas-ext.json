@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "site": "focas-ext-demo",
+  "server": {
+    "listen": "127.0.0.1:8095",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-focas-ext",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-focas",
+      "protocol": "focas",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:8193"
+      },
+      "concurrency": 1,
+      "timeout": "3s",
+      "ext": {
+        "command": ["./vendorguest"],
+        "env": ["VENDORGUEST_PROTO=focas"]
+      }
+    }
+  ],
+  "devices": [
+    {
+      "id": "cnc01",
+      "name": "FOCAS 参考 guest（仿真；真实 codec 由合作方在 ext 进程实现，见 docs/03-product/09-vendor-driver-guest.md）",
+      "channel": "ch-focas",
+      "interval": "1s",
+      "timeout": "3s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "d0_f32",
+          "name": "D0..D1（float32；FOCAS 寄存器/参数形态）",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 2, "bit": -1 },
+          "dataType": "float32",
+          "enabled": true
+        },
+        {
+          "id": "d100_u16",
+          "name": "D100（uint16，可写）",
+          "address": { "kind": "register", "area": "d", "offset": 100, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "writable": true,
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

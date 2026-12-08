@@ -1,6 +1,9 @@
 # ---- 构建产物 ----
 /uic
 uic.exe
+# 参考 vendor guest 构建产物（examples/focas-ext.json / euromap-ext.json 引用 ./vendorguest）
+/vendorguest
+vendorguest.exe
 dist/
 target/
 *.class

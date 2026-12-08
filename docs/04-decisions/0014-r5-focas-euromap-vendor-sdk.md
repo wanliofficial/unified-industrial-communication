@@ -76,7 +76,7 @@
 | 子轮 | 内容 | 形态 | 诚实标记 |
 |---|---|---|---|
 | R5-5d | FOCAS 接入面（本 ADR） | `ext` 配置 + `pointtable` 策略 + guest 指南 | ⚠️ ext 接入面；vendor codec 合作方侧、未验证 |
-| R5-5d-ref（后续） | FOCAS 参考 guest + 端到端测试 | 模拟寄存器 guest（模板） | ⚠️ 参考/仿真，非真实 FOCAS |
+| R5-5d-ref（2026-12-08 完成） | 参考 vendor guest + 端到端测试 | `testdata/vendorguest`（仿真寄存器/符号内存）+ `vendorguest_e2e_test.go` | ⚠️ 参考/仿真，非真实 FOCAS |
 | R5-5g | Euromap 63 接入面 | 同 5d（`ext`）；77 用 `opcua` 驱动 | ⚠️ ext 接入面；63 codec 合作方侧、未验证 |
 | ~~旧结论~~ | ~~5d/5g 明确不做~~ | — | 本 ADR 推翻；改走 ext |
 
@@ -86,9 +86,10 @@
 
 | 项 | 结果 |
 |---|---|
-| `pointtable.PolicyFor("focas")`/`("euromap")` 接受符号/对象/文件/寄存器地址，且不强迫 `length` | 单测钉住 |
-| 含 `protocol=focas`+`ext` 的示例配置通过 `config.Validate()` | `TestExamplesAreValid`（后续加示例） |
+| `pointtable.PolicyFor("focas")`/`("euromap")` 接受符号/对象/文件/寄存器地址，且不强迫 `length` | 单测钉住（`TestPolicyForFocasEuromap`） |
+| 含 `protocol=focas`/`euromap`+`ext` 的示例配置通过 `config.Validate()` | `examples/focas-ext.json`、`examples/euromap-ext.json`，`TestExamplesAreValid` 通过 |
 | `ext` 通道 + 非注册 protocol 通过校验 | 既有 `TestValidateExtChannel` 已覆盖 |
+| 参考 guest 以 `protocol=focas` / `euromap` 拉起、握手、Open/Probe/Read/Write/Close 全链路 | `TestVendorGuestExtFocas` / `TestVendorGuestExtEuromap`（真实子进程 + net/rpc + gob） |
 | `gofmt` / `go build ./...` / `go vet ./...` | 通过 |
 | `make check` | 退出 0 |
 
