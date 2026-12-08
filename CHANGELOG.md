@@ -921,6 +921,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     `strings.Split` 恒非空；`ber.go` 的 3 字节长度上限恰等 `maxBERLength` 等），
     如实记录、不强行凑覆盖。
 
+  - **`codec/opcua` 编解码全链路补强（质量补强，71.1%→99.9%）**：
+    OPC UA 二进制（IEC 62541）最小子集（连接握手/安全通道/会话/读/写/浏览/订阅）
+    既有测试钉了金帧与数值/字符串 NodeId、Variant/DataValue、Hello/Ack/SecureMessage、
+    Read/Write/Browse/CreateSession/ActivateSession/ServiceFault 等正向路径，但**大量
+    服务的 Encode/Decode 完全没被调用（0%）、解码器错误分支、全内置类型编解码、
+    解码诊断跳过循环**没被测到。分六批补 `buffer_test.go` / `nodeid_extra_test.go` /
+    `types_extra_test.go` / `messages_extra_test.go` / `value_extra_test.go` /
+    `opcua_extra2_test.go`：
+    - 解码器边界：`take` 越界与错误后短路、`String`/`ByteString` 非法负长度与正文截断、
+      `Time` 截断、`decodeArrayLen` 上界拒绝与恰好等于上界的接受、编码器 `Skip`/`Bool(false)`。
+    - 连接/安全层：`ConnHeader`/`SecureHeader` 往返与非法尺寸（过短、<下限、>64MB）、
+      `ErrorMessage` 组帧与解析、`DecodeSecureMessage` 的头/尺寸/未知类型/正文截断错误、
+      `EncodedService` 服务体包装。
+    - 服务编解码往返：OpenSecureChannel、CreateSession（含 ClientDescription/DiscoveryURLs）、
+      ActivateSession（签名/软件证书/LocaleIDs/匿名令牌）、CloseSession、CloseSecureChannel、
+      ReadResponse（值+状态+源时间混排）、WriteRequest/WriteResponse、Browse（View/
+      BrowseDescription/ReferenceDescription/ExpandedNodeID）、GetEndpoints（端点/用户令牌）。
+    - NodeID：`IsNull`、GUID/ByteString 的字符串形式、ByteString 编解码与线序、GUID 线序
+      逐字节（Data1/2/3 小端、Data4 原样）、未知编码拒绝、`parseGUID` 错误、ParseNodeID
+      非法 namespace/未知标识、`ExpandedNodeID` 的 URI/ServerIndex 标志与提前失败。
+    - 类型层：`StatusCode` 全表 `Text()` 与 Good/Uncertain/Bad 分类、`LocalizedText` 语言位、
+      `ExtensionObject` 的 XML/无体/超大正文/负长度、`diagnosticInfo` 全掩码与嵌套深度上限、
+      `encodeBare`/`decodeBare` 各内置类型（含 DateTime/NodeID/ByteString/StatusCode/
+      QualifiedName/LocalizedText/Extension/GUID/ExpandedNodeID/Dialog/DataValue/Variant）、
+      `Variant` 空掩码与数组维度、`DataValue` 全掩码往返与皮秒字段跳过。
+    - 订阅与服务响应：各响应「非空 diagnosticInfos」解码循环（手工注入一条空诊断）、
+      `DecodeNotificationData` 的状态变化分派与数据/状态体畸形包装。
+    - 平台值映射：`PlatformType` 未知类型、数值↔布尔/字符串转换、`variantNumber` 布尔、
+      `checkRange` 的 int64/uint64 整数与严格上界、`EncodeValue` 布尔非数值与 BCD 拒绝、
+      `QualityOf` 的 type-mismatch→address_error 与通用坏值兜底。
+    变异体验证（14 个变异体各自变红、还原复绿）：GUID 线序大小端（编/解双侧）、DateTime
+    纪元偏移（编/解双侧 +1）、`decodeArrayLen` 上界 `>`→`>=`、Variant 数组位 0x80→0x40、
+    Status 的 Good/Bad 分类掩码、`checkRange` int64/uint64 严格上界 `>=`→`>`、QualifiedName
+    命名空间位移 16→8、NodeID 数值紧凑宽度阈值、DataValue 值掩码、LocalizedText 文本位。
+    包总覆盖率 **71.1%→99.9%**；剩余 1 处是 `EncodeValue` 末尾的 `default` 返回——`VariantType`
+    已保证进入该函数的数据类型要么早返回、要么被后续数值 switch 全覆盖，**不可达死代码**，
+    如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
