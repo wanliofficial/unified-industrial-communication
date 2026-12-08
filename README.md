@@ -64,7 +64,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/vigor.jpg" alt="丰炜" width="64"> | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |
 | <img src="docs/assets/logos/xinje.png" alt="信捷" width="64"> | 信捷 Xinje | ✅ | Modbus（XC/XD/XL，RTU/ASCII/TCP；专用驱动 profile：系列相关区映射 + X/Y 八进制）+ InternalNet（私有 Modbus 扩展，⚠️ **逆向、未经真机验证**，DataCode 表未公开须显式配置） |
 | <img src="docs/assets/logos/wecon.svg" alt="维控" width="64"> | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
-| <img src="docs/assets/logos/megmeet.png" alt="麦格米特" width="64"> | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅） |
+| <img src="docs/assets/logos/megmeet.png" alt="麦格米特" width="64"> | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅）。提供 `examples/megmeet-loopback.json` 回环示例（配 `uic sim -protocol modbus`），可无真机演示厂商区翻译 |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="64"> | 丰田 Toyota | ❌ | 无专用驱动 |
 
 > 说明：`✅` 表示本仓库有该品牌的**专用协议驱动**（非仅 Modbus 兜底）。`❌` 表示暂无专用驱动；标注「可经 Modbus 通用接入」的品牌，其设备通常暴露 Modbus 寄存器映射，可由现有 Modbus 主站读取，但无品牌私有协议语义。
@@ -86,7 +86,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/abb.svg" alt="ABB" width="64"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写。提供**虚拟控制器** `uic sim -protocol abb-rws` + `examples/abb-rws-loopback.json` + 自检 `uic abbread`，可无真机回环自检 |
 | <img src="docs/assets/logos/kuka.svg" alt="KUKA" width="64"> | 库卡 KUKA | ⚠️ | **仅骨架、缺一手帧规范、未实现编解码**；缺一手来源，请改用 KUKA 的 OPC UA 路径或提供所选变体规范 |
 | <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="64"> | 发那科 FANUC | ⚠️ | **FOCAS 经进程外驱动 SDK 接入**（`ext` 通道，ADR-0014）：vendor codec（`Fwlib32.dll` 封装）由持授权 SDK 的合作方在 guest 进程实现，本仓库不内置 FOCAS codec（Windows DLL / 需授权 / 零 CGO）；接入面已就绪、**未经真机、不标 ✅** |
-| <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ⚠️ | MEMOBUS **配置式 profile**（承载为标准 Modbus，RTU/ASCII/TCP；厂商寄存器 → Modbus 四区 + base 由设备 `labels.areas` 现场给出）；⚠️ 无经确认的地址表、**未经真机验证、不标 ✅**；未配置厂商区名时可用标准 Modbus 区直连 |
+| <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ⚠️ | MEMOBUS **配置式 profile**（承载为标准 Modbus，RTU/ASCII/TCP；厂商寄存器 → Modbus 四区 + base 由设备 `labels.areas` 现场给出）；⚠️ 无经确认的地址表、**未经真机验证、不标 ✅**；未配置厂商区名时可用标准 Modbus 区直连。提供 `examples/yaskawa-loopback.json` 回环示例（配 `uic sim -protocol modbus`），可无真机演示厂商区翻译 |
 | <img src="docs/assets/logos/ur.svg" alt="Universal Robots" width="64"> | 优傲 Universal Robots | ❌ | 无驱动（原为竞品工具项，本仓库未做） |
 | <img src="docs/assets/logos/hyundai.svg" alt="现代" width="64"> | 现代 Hyundai | ❌ | 无驱动 |
 | — | 海德汉 Heidenhain | ❌ | 无 LSV2 驱动（**暂缓**：非范围问题，但仓库唯一参考 PA-19 中 LSV2 即桩实现，无一手规范/样本可逐字节核对） |

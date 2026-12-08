@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "site": "megmeet-loopback",
+  "server": {
+    "listen": "127.0.0.1:8096",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-megmeet-loopback",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-megmeet",
+      "protocol": "megmeet",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:15020"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "plc01",
+      "name": "麦格米特（回环自检：uic sim -protocol modbus -listen 127.0.0.1:15020；区映射与虚拟从站种子值对齐，只证 profile 翻译+modbus 栈自洽，非真机）",
+      "channel": "ch-megmeet",
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": {
+        "areas": "d=holding:0,m=coil:0,x=discrete:0"
+      },
+      "points": [
+        {
+          "id": "d0_u32",
+          "name": "D0..D1（uint32 ← 虚拟从站 holding[0..1]=1234,5678）",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 2, "bit": -1 },
+          "dataType": "uint32",
+          "enabled": true
+        },
+        {
+          "id": "d4_u16",
+          "name": "D4（uint16 ← holding[4]）",
+          "address": { "kind": "register", "area": "d", "offset": 4, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "m0",
+          "name": "M0（线圈 ← coil[0]=true）",
+          "address": { "kind": "register", "area": "m", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "x0",
+          "name": "X0（离散输入 ← discrete[0]）",
+          "address": { "kind": "register", "area": "x", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "d5_w",
+          "name": "D5（uint16，可写 ← holding[5]）",
+          "address": { "kind": "register", "area": "d", "offset": 5, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "holding10_u16",
+          "name": "标准 Modbus 保持寄存器 10（← holding[10]，虚拟从站每秒自增，可观察变化）",
+          "address": { "kind": "register", "area": "holding", "offset": 10, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}
