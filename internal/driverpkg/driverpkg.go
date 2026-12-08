@@ -428,6 +428,20 @@ type Version struct {
 
 var versionRe = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+][0-9A-Za-z.-]+)?$`)
 
+// DecodePublicKeyHex 解析十六进制 ed25519 公钥并校验长度。CLI 与
+// 静态配置校验共用，避免多处各自解码出错。
+func DecodePublicKeyHex(s string) (ed25519.PublicKey, error) {
+	b, err := hex.DecodeString(strings.TrimSpace(s))
+	if err != nil {
+		return nil, fmt.Errorf("driverpkg: public key is not valid hex: %w", err)
+	}
+	if len(b) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("driverpkg: public key must be %d bytes, got %d",
+			ed25519.PublicKeySize, len(b))
+	}
+	return ed25519.PublicKey(b), nil
+}
+
 // ParseVersion 解析严格三段语义版本。不满足即报错，不做「尽量猜」。
 func ParseVersion(s string) (Version, error) {
 	mt := versionRe.FindStringSubmatch(strings.TrimSpace(s))

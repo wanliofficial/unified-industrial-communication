@@ -110,6 +110,8 @@ var zhCatalog = map[string]string{
 	"at most %d ids per request (use all=true to acknowledge everything)":                     "单个请求最多 %d 个 ids（如需全部确认请用 all=true）",
 	"at most %d ids per acknowledgement (use all=true to acknowledge everything)":             "单次确认最多 %d 个 ids（如需全部确认请用 all=true）",
 	"channel %q: ext.command required":                                                        "通道 %q: 需要 ext.command",
+	"channel %q: ext.manifest requires ext.pubkey: %v":                                        "通道 %q: ext.manifest 需要 ext.pubkey 作为信任根: %v",
+	"channel %q: driver package check: %v":                                                    "通道 %q: 驱动包校验失败: %v",
 	"channel %q: driver process manager not initialized":                                      "通道 %q: 驱动进程管理器未初始化",
 	"channel %q: protocol %q does not support TLS over %q (declared TLS transports: %v)":      "通道 %q: 协议 %q 不支持在 %q 上使用 TLS（已声明的 TLS 传输方式: %v）",
 	"channel %q: start driver process %q: %v":                                                 "通道 %q: 启动驱动进程 %q 失败: %v",
