@@ -410,9 +410,24 @@ func TestSubscribeCountsNotifications(t *testing.T) {
 	srv.Set("ns=2;s=Plant.Temperature", ua.Variant{Type: ua.TypeDouble, Float: 25})
 	waitForCache(t, cc, 25)
 
-	if got := m.get("uic_driver_notifications_total"); got < 2 {
-		t.Fatalf("notifications = %v", got)
+	// subState.apply 先更新本地表、后自增计数（两步不在同一个临界区）。
+	// 只看 waitForCache 会落进「值已可见、计数尚未 +1」的窗口，高负载下
+	// 稳定假红；计数要单独轮询，不能假设两步原子。
+	waitForCounter(t, m, "uic_driver_notifications_total", 2)
+}
+
+// waitForCounter 轮询指标直到达到目标值：异步计数与状态更新之间没有
+// happens-before 关系，读到旧值不是被测行为出错。
+func waitForCounter(t *testing.T, m *fakeMetrics, name string, want float64) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.get(name) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	t.Fatalf("%s = %v, want >= %v", name, m.get(name), want)
 }
 
 // markDown 要把错误留下并立刻让 Read 不再信任本地表；重复调用只在

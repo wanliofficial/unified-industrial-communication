@@ -603,6 +603,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **`TestSubscribeCountsNotifications` 高负载假红（订阅计数与缓存更新之间的窗口）**：
+  `subState.apply` 先持锁写本地表、解锁后才 `Counter("uic_driver_notifications_total")`，
+  两步不在同一临界区。测试用 `waitForCache` 等到值可见后立刻断言计数 `>= 2`，正好可能落在
+  「缓存已更新、计数尚未 +1」的窗口里——`make check` 满载时稳定报 `notifications = 1`，
+  而单跑 `-count=20 -race` 全绿。改为 `waitForCounter` 轮询计数（2s 上限，命中即时返回），
+  不假设异步计数与状态更新原子。断言强度不变（仍要求 ≥2），只是不再读旧值。
 - **点表策略漏配 DNP3 / MC / CoAP / ENIP / weconprivate 与 IEC 101/104 的 `step-command`**：
   `PolicyFor` 只有各驱动**曾写过用例**的协议分支，新驱动落到「未知协议」的 `WidthExplicit`
   兜底，症状与 4a02d31 那次七个 profile 驱动完全同源——DNP3 的 `analog-input:0`、
