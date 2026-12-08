@@ -1139,6 +1139,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
       防御代码**——MTConnectError 根经 ParseError 必然 ok=true，成功解码的 XML 根局部名
       恒非空，如实记录、不强行凑覆盖。
 
+  - **`codec/iec101` IEC 60870-5-101 链路层边角补强（质量补强，83.6%→97.9%）**：
+    FT1.2 帧编解码既有测试钉了黄金字节（固定/可变帧请求与响应、SQ 多对象）、单字节
+    确认、不完整与坏帧拒绝、噪声跳过、连续两帧、可变帧跨读组装，但**FuncName 两侧全部
+    命名功能码与未知兜底、Frame.String 的单字节 ack/nack/其它、parseLinkAddr 各宽度与
+    截断/非法宽度、BuildSingle、parseVariable 的坏结束符/坏校验和、收帧层 Reader 的
+    Reset/缓冲溢出保护/读错误传播/WriteFrame**没有逐一覆盖。补 `iec101_extra_test.go`：
+
+    - FuncName：主站 8 个功能码 + 未知「primary-%d」兜底、从站 5 个功能码 + 未知
+      「secondary-%d」兜底，逐条钉住文案。
+    - Frame.String：单字节 ack「single ack」、nack「single nack」、其它「single」。
+    - parseLinkAddr（直喂）：0 字节恒 0、1 字节正路 + 截断、2 字节小端正路 + 截断、
+      非法宽度 3 拒绝。
+    - BuildSingle：true→E5、false→A2。
+    - parseVariable：坏结束符（尾字节非 0x16）、坏校验和（其余结构合法）各自报错。
+    - Reader：Reset 清空缓冲、缓冲超过 maxFrame 仍凑不出帧时报错并清空（用非默认
+      小 maxFrame 触发这条防御上限）、底层流读满失败时原样返回 os.ErrDeadlineExceeded
+      不吞错、WriteFrame 空帧拒绝（用 Write 恒成功的流，使「去掉空帧校验」可被观测到）
+      与正常帧原样下发并校验内容。
+
+    变异体验证（13 个变异体各自变红、还原复绿）：FuncName 的主站 reset-link 与未知
+    兜底、从站 nack 文案、Frame.String 的单字节 ack 与 nack、parseLinkAddr 的 2 字节
+    小端序、BuildSingle 的肯定/否定互换、parseVariable 的坏结束符与坏校验和接受、
+    Reader.Reset 空操作、缓冲溢出保护移除、ReadFull 错误吞掉、WriteFrame 空帧校验移除。
+    4 处**不可达死代码**经变异逐一确认为不可达并如实记录：`parseFixed`/`parseVariable`
+    里 `parseLinkAddr` 的报错分支（ParseAt 按 addrSize 切出的 body 恰好吃满地址宽度，
+    永不截断）、`Next` 的 ErrIncomplete 分支 `Consumed>0` 前进（ParseAt 返回
+    ErrIncomplete 时恒 Consumed=0）与 default 分支 `Consumed<=0` 兜底（ParseAt 的
+    非不完整错误恒 Consumed≥1）。包总覆盖率 **83.6%→97.9%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
