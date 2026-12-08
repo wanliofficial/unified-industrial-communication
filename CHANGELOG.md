@@ -1254,6 +1254,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     的过短。其中 Decode 上界与 FrameLen reserved 两处原断言只验「报错」、被后续检查
     掩盖，改为断言文案/填入合法长度后转 CAUGHT。包总覆盖率 **87.2%→100.0%**。
 
+  - **`codec/modbus` 通用 Modbus 编解码边角补强（质量补强，87.6%→99.5%）**：Modbus
+    （RTU/TCP/ASCII 三帧 + 主站组帧/从站解帧 + 值编解码）既有测试钉了 CRC16 标准
+    向量、RTU 长度推导、TCP/RTU 往返、ASCII 金帧与 LRC、各类读写请求黄金帧与主要
+    错误码，但**spanWindow 的非寄存器寻址/长度归零/最小起点/位区上限、DecodeRead 的
+    位路径（有效位与越界位）与寄存器内整字布尔、kindOfQuality 全表、EncodeWrite 的
+    线圈布尔写/保持寄存器位写两帧事务拒绝/只读区权限/非数值拒绝、EncodeReadRegisters/
+    EncodeWriteRegister/EncodeMaskWriteRegister/EncodeWriteMultipleCoils 的越界、各
+    Decode* 的过短/异常/错功能码/回显不符、ParseRequestPDU 的读/写/多写/掩码写短 PDU 与
+    不支持功能码、PDUError.Error、exceptionError 的 05 可重试、RTUExpectedResponseLen
+    的位读短 PDU 与数量越界、ASCII 的超长负载与响应长度错误传播**此前没有逐一覆盖。
+    补 `modbus_extra_test.go`（+ `values_test.go` 既有辅助）：
+
+    - spanWindow：非寄存器 kind、Length≤0 归零、窗口最小起点、位区超 MaxReadBits。
+    - DecodeRead：位区有效位/越界位、寄存器内 bool 的整字非零即真与位访问、空 span。
+    - kindOfQuality：timeout/comm_error+not_connected/address_error/disabled/bad 全表。
+    - EncodeWrite：线圈 true→0xFF00/false→0x0000、bool 写保持寄存器（两帧事务，纯函数
+      层拒绝）、bool 写只读区权限、非数值拒绝。
+    - EncodeReadRegisters/EncodeWriteRegister/EncodeMaskWriteRegister/EncodeWriteMultiple
+      Coils：offset/数量越界拒绝。
+    - DecodeRegisters：缺字节数、byte count 与请求数量不符（数据完整、专门观测该校验）。
+    - DecodeMaskWriteRegister：空/异常/错功能码/过短/OR 掩码不符。
+    - DecodeWriteMultipleCoils：空/异常/错功能码/过短/回显地址与数量不符。
+    - ParseRequestPDU：读/单写/多写/掩码写短 PDU、不支持功能码。
+    - PDUError.Error 文案；exceptionError 05（Acknowledge）可重试。
+    - RTUExpectedResponseLen：位读短 PDU、数量 0 越界、数量超 MaxReadBits。
+    - ParseASCII：超长负载（>asciiMaxHex）拒绝；ASCIIExpectedResponseLen 错误传播。
+
+    变异体验证（30+ 个变异体各自变红、还原复绿）：spanWindow 非寄存器 kind/长度归零、
+    读/写/掩码写的 offset 与数量越界、各 Decode* 的过短/异常/错功能码/回显不符、
+    ParseRequestPDU 各类短 PDU 与不支持功能码、PDUError 文案、exceptionError 05 可重试、
+    kindOfQuality 全表、RTU 位读长度校验、ASCII 超长与错误传播。其中 EncodeReadRegisters
+    数量越界与 DecodeRegisters byte count 不符两处原断言被后续「截断/offset」检查掩盖，
+    改为显式判 nil（`KindOf(nil)` 会回落 `ErrInternal`，光比 kind 会误判放行）/
+    数据完整后断言文案转 CAUGHT。3 处**不可达/等价死代码**经变异确认、如实记录：
+    `ParseASCII` 的 `len(body)<4`（终止符最多截 2 字符，后续奇偶检查保证 body 恒为
+    偶数，到不了 <4）、`spanWindow` 的 `qty<=0`（每点 l≥1、end>start 恒成立）、DecodeRead
+    位路径的 `bit<0`（Go 整数除法向零截断，负 rel 仍得 bit/8==0，走正常路径）。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
