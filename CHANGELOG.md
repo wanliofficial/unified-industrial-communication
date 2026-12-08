@@ -1168,6 +1168,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     ErrIncomplete 时恒 Consumed=0）与 default 分支 `Consumed<=0` 兜底（ParseAt 的
     非不完整错误恒 Consumed≥1）。包总覆盖率 **83.6%→97.9%**。
 
+  - **`codec/ineasy` 汇川 EasyNet 私有协议边角补强（质量补强，83.9%→100.0%）**：
+    EasyNet（B 档：逆向、未经真机验证）纯函数编解码既有测试钉了读请求黄金字节、
+    读/写单/批写往返、坏 CRC 拒绝、FrameLen 定界、坏帧头与长度不足拒绝，
+    但**BuildRead 的 count 下限、BuildWriteMulti 的空/奇数长度校验、三个错误类型
+    ErrChecksum/ErrHeader/ErrLength 的 Error() 文案、ParseRequest 的帧头/长度/CRC
+    三类错误、读请求解析分支、各功能码 body 过短的拒绝、不支持功能码的 default 分支**
+    没有逐一覆盖。补 `ineasy_extra_test.go`：
+
+    - 入参校验：BuildRead count=0 拒绝、BuildWriteMulti 空/奇数拒绝。
+    - 错误文案：ErrChecksum.Error 断言整串「frame carries <Want>, computed <Got>」
+      （钉住 Want/Got 方向，防止写反）、ErrHeader.Error 含帧头、ErrLength.Error
+      含声明/实际长度。
+    - ParseRequest：读请求 BuildRead→ParseRequest 往返（覆盖 FcRead 分支的
+      Addr/Count）、帧头/长度/CRC 三类错误与 ParseResponse 同构、三个功能码各自
+      body 短于 1+addrSize+2 时按各自文案报错、未知功能码走 default「unsupported
+      function code」。
+    - ParseResponse.Raw 指向收到的原始帧。
+
+    变异体验证（9 个变异体各自变红、还原复绿）：BuildRead count 下限、BuildWriteMulti
+    长度校验、wrap 的 len 域 off-by-one（漏算功能码字节）与 CRC 字节序交换、
+    ParseRequest 的读/写单/写批过短守卫与不支持功能码 default、ParseResponse 的帧头
+    校验移除与 CRC 比较反转、ErrChecksum.Error 的 Want/Got 写反（原断言只验「两个数
+    都在」，写反测不出，改为断言整串后转 CAUGHT）。包总覆盖率 **83.9%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
