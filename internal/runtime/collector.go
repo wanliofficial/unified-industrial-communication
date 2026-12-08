@@ -3,10 +3,12 @@ package runtime
 import (
 	"context"
 	"math"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"uic/internal/driver"
+	"uic/internal/driverpkg"
 	"uic/internal/driverproc"
 	"uic/internal/model"
 	"uic/internal/northbound/httpapi"
@@ -131,6 +133,47 @@ func (r *Runtime) reconcileExtDrivers(channels []model.Channel, devices []model.
 	}
 }
 
+// checkExtManifest 在 `uic -check` 静态阶段校验驱动包清单：签名、schema 与
+// driverId 绑定。不校验二进制摘要与平台/协议/主机兼容性——那些由
+// CheckExtDriverBindings（`-check-ext`）与运行期做。清单与签名文件路径相对
+// ext.dir 解析（与 driverproc 的解析规则一致），dir 未配置时用当前目录。
+func checkExtManifest(ch model.Channel) error {
+	if ch.Ext == nil || ch.Ext.Manifest == "" {
+		return nil
+	}
+	pub, err := driverpkg.DecodePublicKeyHex(ch.Ext.PubKey)
+	if err != nil {
+		return httpapi.Errf(422, "config.ext_pubkey", "channel %q: ext.manifest requires ext.pubkey: %v", ch.ID, err)
+	}
+	dir := ch.Ext.Dir
+	if dir == "" {
+		dir = "."
+	}
+	manifest := ch.Ext.Manifest
+	if !filepath.IsAbs(manifest) {
+		manifest = filepath.Join(dir, manifest)
+	}
+	sig := ch.Ext.ManifestSig
+	if sig == "" {
+		sig = ch.Ext.Manifest + ".sig"
+	}
+	if !filepath.IsAbs(sig) {
+		sig = filepath.Join(dir, sig)
+	}
+	// SkipBinary + 空的 Host：只做签名/字段/绑定，不碰摘要与兼容性。
+	if _, err := driverpkg.Load(driverpkg.VerifyOptions{
+		Dir:              dir,
+		ManifestPath:     manifest,
+		SignaturePath:    sig,
+		PublicKey:        pub,
+		ExpectedDriverID: ch.Protocol,
+		SkipBinary:       true,
+	}); err != nil {
+		return httpapi.Errf(422, "config.ext_manifest", "channel %q: driver package check: %v", ch.ID, err)
+	}
+	return nil
+}
+
 // CheckDriverBindings 校验每条通道声明的协议与传输方式是否匹配。
 //
 // 供 `uic -check` 与 runtime 装配共用，避免两处规则漂移：CI 里 `-check` 通过
@@ -144,6 +187,13 @@ func CheckDriverBindings(channels []model.Channel) error {
 		if ch.Ext != nil {
 			if len(ch.Ext.Command) == 0 || ch.Ext.Command[0] == "" {
 				return httpapi.Errf(422, "config.ext_command", "channel %q: ext.command required", ch.ID)
+			}
+			// 清单校验不需要子进程：验签、schema、driverId 绑定都是纯本地计算。
+			// 把失败挡在 `uic -check` 而不是运行期，能省下「部署才发现驱动包
+			// 被换掉」的往返。二进制摘要与平台/协议/主机兼容性仍留给
+			// `-check-ext`/运行期（摘要要读包目录、兼容性要读当前平台）。
+			if err := checkExtManifest(ch); err != nil {
+				return err
 			}
 			continue
 		}

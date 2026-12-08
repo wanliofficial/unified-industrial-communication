@@ -10198,6 +10198,12 @@ type OpError struct {
 与 `ext.manifest` **互斥**，配置期拒绝混用。工具链：
 `uic driverpkg sign|verify`（退出码 0/1/2 与 release 一致）。
 
+**静态前置**：`uic -check`（不拉起子进程）也会校验清单——验签、schema、
+`driverId` 绑定（`SkipBinary` + 空 Host，不读二进制摘要、不做平台/主机兼容性）。
+「驱动包被换掉 / 通道协议与包不符」因此在部署前就暴露；`-check-ext` 与运行期再补
+二进制摘要与平台/协议/主机兼容性。`uic -check -check-ext` 取当前 `uic version`
+做 `minHost`/`maxHost` 判断。
+
 **边界**：清单证明来源、完整性与兼容性声明，不证明代码无恶意；在线市场、
 吊销/透明日志、公钥分发均为非目标（ADR-0015 §3.5）。
 

@@ -243,12 +243,12 @@ func driverpkgVerifyCmd(args []string) {
 
 	var pub ed25519.PublicKey
 	if strings.TrimSpace(*pubkey) != "" {
-		b, err := hex.DecodeString(strings.TrimSpace(*pubkey))
-		if err != nil || len(b) != ed25519.PublicKeySize {
-			fmt.Fprintf(os.Stderr, "公钥不合法（需 %d 字节 hex）\n", ed25519.PublicKeySize)
+		p, err := driverpkg.DecodePublicKeyHex(*pubkey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "公钥不合法（需 %d 字节 hex）：%v\n", ed25519.PublicKeySize, err)
 			os.Exit(driverpkg.ExitError)
 		}
-		pub = ed25519.PublicKey(b)
+		pub = p
 	} else if !*allowUnsigned {
 		fmt.Fprintln(os.Stderr, "缺少 -pubkey；若确为未签名清单，请显式加 -allow-unsigned")
 		os.Exit(driverpkg.ExitError)
