@@ -47,11 +47,10 @@ import (
 const Schema = "uic-driverpkg/v1"
 
 // 驱动包目录内的固定文件名。ext 配置可用 manifest/manifestSig 指向别处，
-// 这里的默认值只服务于「按目录分发」的常见形态与 CLI 缺省。
-const (
-	ManifestName  = "driver-package.json"
-	SignatureName = "driver-package.sig"
-)
+// 这里的默认值只服务于「按目录分发」的常见形态与 CLI 缺省。签名文件的默认
+// 名是「清单名 + .sig」（见 VerifyOptions.SignaturePath 与 checkExtManifest），
+// 而非固定文件名——清单可改名，签名随清单走。
+const ManifestName = "driver-package.json"
 
 // 离线校验失败类别。调用方（driverproc/CLI）据此给出可操作的信息；测试
 // 用 errors.Is 钉住「失败原因确实是这一类」，而不是只看错误文本。

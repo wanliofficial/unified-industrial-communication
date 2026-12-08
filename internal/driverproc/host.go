@@ -119,6 +119,16 @@ type Host struct {
 
 // NewHost 构造一个进程外驱动宿主。
 func NewHost(opt Options, protocolID string) *Host {
+	// Options.ProtocolID 必须与握手用的 protocolID 一致：清单模式的 driverId
+	// 绑定（verifyByManifest → driverpkg.Load 的 ExpectedDriverID）用它，握手
+	// 的 DriverID 校验用 protoID。两者描述的是同一个东西——通道声明的协议。
+	//
+	// 生产路径 internal/runtime.extDriverOptions 从不填 Options.ProtocolID，
+	// 若不在宿主构造时推导，verifyByManifest 拿到的 ExpectedDriverID 就是空串，
+	// driverpkg.Load 会静默跳过 driverId 绑定（`if opt.ExpectedDriverID != ""`）：
+	// 一份为某协议签名的清单会被配到别的协议通道上运行，清单模式「签名文件配错
+	// 通道即拒绝」的核心防护形同虚设。这里以权威的 protocolID 参数为准。
+	opt.ProtocolID = protocolID
 	log := opt.Log
 	if log == nil {
 		log = slog.Default()

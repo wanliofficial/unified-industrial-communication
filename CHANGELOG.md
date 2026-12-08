@@ -576,8 +576,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   race 干净。零 CGO、零第三方依赖。
 
 ### Security
-
-### Security
+- **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
+  本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
+  一份为 modbus 签名的清单配到 focas 通道上运行必须被拒。`verifyByManifest` 用
+  `opt.ProtocolID` 作 `ExpectedDriverID`，但生产路径 `internal/runtime.extDriverOptions`
+  从不填 `Options.ProtocolID`（只有测试填），于是 `driverpkg.Load` 的
+  `if opt.ExpectedDriverID != ""` 把绑定整段跳过：`uic -check` 的静态校验
+  （`checkExtManifest` 显式传 `ch.Protocol`）能拦，但**运行期与 `-check-ext` 拉起子进程
+  的路径都漏了**，一份签给别的协议的清单会被放行运行。宿主本就持有权威的 `protocolID`
+  （握手 DriverID 校验也用它），现在 `NewHost` 直接以它推导 `opt.ProtocolID`，让清单
+  绑定与握手用同一个值。测试 `TestManifestDerivesProtocolIDFromHost` 复刻
+  `extDriverOptions` 不填 `ProtocolID`、清单签给 `kuka` 而通道声明 `virtual`：修复后
+  `EnsureUpForTest` 返回 `ErrBinding` 拒绝拉起；去掉推导的变异体会让子进程被真实拉起
+  （静默放行）而变红。
 - **升级包解压上限（防压缩炸弹）**：`upgrade.Open` 此前对 tar 条目直接
   `io.ReadAll(tr)`，既不限制单条大小也不限制总量/条目数——gzip 的压缩比可以做到上千倍，
   一个几十 KB 的包就能在 `uic pkg verify/apply` 时把内存吃光（甚至在被签名校验之前）。
