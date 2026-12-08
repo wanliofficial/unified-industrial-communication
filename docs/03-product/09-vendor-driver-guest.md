@@ -110,3 +110,11 @@ go build -o ./vendorguest ./internal/driverproc/testdata/vendorguest
 > 实现本 RPC 契约的 guest 可执行文件（FOCAS DLL 封装 / Euromap 63 文件处理器），
 > 并用 `ext.sha256` 锁版本哈希（或 `ext.pubkey`+`ext.sigfile` 验签）。
 > 端到端回归见 `internal/driverproc/vendorguest_e2e_test.go`（`TestVendorGuestExtFocas` / `TestVendorGuestExtEuromap`）。
+
+**已验证**（2026-12-08）：
+
+- `./uic -check -check-ext -config examples/{focas,euromap}-ext.json` —— 配置有效、**真实拉起 ext 子进程**并完成握手，退出 0；
+- `./uic -config examples/{focas,euromap}-ext.json` 实跑 —— 日志出现 `driverproc_spawned` → `vendorguest_open` → `device_state: collecting`，即从 ext guest 正常采集；
+- 完整 Read/Write 回归由 `vendorguest_e2e_test.go` 用真实子进程 + net/rpc 覆盖。
+
+> 这只证明「接入面 + RPC 契约 + 一条配置能真跑起来」，仍**不**证明任何真实 FANUC/注塑机可采——那需合作方对真机验证。

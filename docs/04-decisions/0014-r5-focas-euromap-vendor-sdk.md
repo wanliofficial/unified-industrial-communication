@@ -88,6 +88,7 @@
 |---|---|
 | `pointtable.PolicyFor("focas")`/`("euromap")` 接受符号/对象/文件/寄存器地址，且不强迫 `length` | 单测钉住（`TestPolicyForFocasEuromap`） |
 | 含 `protocol=focas`/`euromap`+`ext` 的示例配置通过 `config.Validate()` | `examples/focas-ext.json`、`examples/euromap-ext.json`，`TestExamplesAreValid` 通过 |
+| 示例**实跑**（拉起 ext 子进程 + 采集） | `uic -check -check-ext` 握手退出 0；`uic -config` 实跑日志见 `vendorguest_open` → `device_state: collecting`（2026-12-08 验证） |
 | `ext` 通道 + 非注册 protocol 通过校验 | 既有 `TestValidateExtChannel` 已覆盖 |
 | 参考 guest 以 `protocol=focas` / `euromap` 拉起、握手、Open/Probe/Read/Write/Close 全链路 | `TestVendorGuestExtFocas` / `TestVendorGuestExtEuromap`（真实子进程 + net/rpc + gob） |
 | `gofmt` / `go build ./...` / `go vet ./...` | 通过 |
