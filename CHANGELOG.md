@@ -1106,6 +1106,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     位长度校验移除、PackBits/UnpackBits 的 i%8→i%7（补跨字节用例后转 CAUGHT）。包总覆盖率
     **82.2%→100.0%**。
 
+  - **`codec/mtconnect` MTConnect XML 解析边角补强（质量补强，82.8%→98.4%）**：
+    MTConnect 的 `/current`·`/sample`·`/probe`·`/error` 纯解析既有测试钉了正常解析、
+    两层/平铺条件、合并语义、容错数值属性、字符集转码、命名空间忽略与时间戳，
+    但**Index/Streams/ErrorDocument 的 nil 接收者与各集合方法、conditionRank 全表、
+    isLevelName、normalizeCategory、mergeItems 的六条分支、BuildIndex 空 dataItemId
+    跳过、charsetReader/latin1Reader 的直喂边界、convertItem 的平铺条件 type 属性分支、
+    convertCondition 的内层属性继承、walkComponent 的命名回落与递归、ParseDevices/
+    ParseError 的空/畸形/错根分支**没有逐一覆盖。补 `mtconnect_extra_test.go`：
+
+    - nil 接收者：Streams.Items / Index.Len·IDs·Lookup / ErrorDocument.Error 的零值兜底。
+    - Index 集合方法：Len/IDs 排序去重/Lookup 命中与不命中/IDs 返回副本、重复计数。
+    - 直喂小函数：conditionRank 四级 + 未知级别 fail-closed（4）、isLevelName 正反、
+      normalizeCategory 四态、zeroIfUnset 可解析/不可解析、Value/Unavailable/IsCondition/
+      LevelKnown 的条件与级别缺失两条路径。
+    - mergeItems 六分支：条件级别不同取严重、同级取序号大/小、条件胜过采样（双向）、
+      非条件取序号大/同级取靠后。
+    - charsetReader 直喂：utf-8/us-ascii 透传、latin-1 系列接受、不支持拒绝；
+      latin1Reader 的 ASCII 直通、缓冲区放不下 UnreadByte、读到 é 的 UTF-8、EOF 已读
+      若干字节返回 n>0、空输入返回 0,EOF。
+    - 解析分支：平铺条件 `<System type="WARNING">`（元素名非级别、type 属性是级别）、
+      两层条件内层 Fault 从外层继承 dataItemId/sequence/type/timestamp/text、
+      walkComponent 无 name 回落 id 与嵌套子组件路径拼接、ParseDevices 的空/畸形/错根
+      /MTConnectError、ParseError 的空/畸形。
+    - 变异体验证（15 个变异体各自变红、还原复绿）：conditionRank 的 WARNING 与未知级别
+      值、levelOf 的 FAULT→normal、normalizeCategory 的 EVENT→SAMPLE、BuildIndex 空 ID
+      跳过、mergeItems 的级别比较方向/条件胜过采样/非条件序号比较、charsetReader 的
+      latin-1 与不支持分支、Header.nextSequence 兜底、latin1Reader 的 ASCII 直通、
+      ParseStreams/ParseDevices 的错根默认分支、walkComponent 递归、convertCondition
+      内层 type 继承、convertItem 平铺级别分支。包总覆盖率 **82.8%→98.4%**；剩余
+      6 处（ParseStreams/ParseDevices 的 MTConnectError 兜底与空根分支）为**不可达
+      防御代码**——MTConnectError 根经 ParseError 必然 ok=true，成功解码的 XML 根局部名
+      恒非空，如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
