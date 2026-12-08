@@ -134,15 +134,49 @@ public static class AddressText
             }
         }
 
-        if (!int.TryParse(offsetText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var offset) ||
-            offset < 0)
+        if (!TryParseOffset(offsetText, out var offset))
         {
-            error = $"offset '{offsetText}' in '{text}' must be a non-negative integer";
+            // 十六进制是三菱等协议的现场习惯（X1F、B0A），但「裸写 X1F」与十进制无法区分，
+            // 所以只接受显式前缀/后缀；裸写会被这条消息点名该怎么写。
+            error = $"offset '{offsetText}' in '{text}' must be a non-negative decimal integer, " +
+                    $"0x-hex (0x1F), or h-suffixed hex (1Fh)";
             return false;
         }
 
         address = PointAddress.Register(area, offset, bit);
         return true;
+    }
+
+    /// <summary>
+    /// 偏移的三种写法：十进制、<c>0x</c> 前缀十六进制、<c>h</c>/<c>H</c> 后缀十六进制。
+    ///
+    /// 只认显式标记而不是「含 A-F 就当十六进制」：<c>X100</c> 在三菱工具里是十六进制
+    /// 0x100（=256），但同一个字符串在通用寄存器模型里是十进制 100。靠字符猜进制会把
+    /// 「换个协议就换个数值」变成静默行为，所以宁可拒绝裸写、要求 <c>X0x100</c>。
+    /// </summary>
+    private static bool TryParseOffset(string text, out int offset)
+    {
+        offset = 0;
+
+        ReadOnlySpan<char> hex = default;
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            hex = text.AsSpan(2);
+        else if (text.Length > 1 && text[^1] is 'h' or 'H')
+            hex = text.AsSpan(0, text.Length - 1);
+
+        if (!hex.IsEmpty)
+        {
+            // 用 uint 接再挡一次：AllowHexSpecifier 对 32 位会按补码折成负数，
+            // FFFFFFFF 必须被拒，而不是变成 -1 的「合法」偏移。
+            if (!uint.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value) ||
+                value > int.MaxValue)
+                return false;
+
+            offset = (int)value;
+            return true;
+        }
+
+        return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out offset) && offset >= 0;
     }
 
     private static bool TryParseFile(string rest, out PointAddress? address, out string? error)
