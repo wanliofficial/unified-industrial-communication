@@ -594,6 +594,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   投影、`appendWireAttr` 不丢空键、`valueString` 的 Any 加噪、`itoa` 取模写错——六个
   变异体各自让对应用例变红，还原复绿（其中一个最初因把 `fmt` 唯一用处删掉而编译失败，
   改成保留 fmt 的等价变异后正确变红）。`-race` 干净，零 CGO、零依赖。
+- **`signature.go` 执行前校验的安全错误路径补强（质量补强）**：`verifyBySignature`/`verifyByManifest`/
+  `decodePublicKey` 是「信任根落在执行前」的核心，但非法公钥、缺失二进制、相对清单/相对可执行
+  路径的解析等分支只在运行期被走到，逐包覆盖率统计不到。补 `signature_paths_test.go`：
+  - `TestDecodePublicKeyErrorPaths`：非 hex、长度不符、合法三类，`decodePublicKey` 66.7%→**100%**。
+  - `TestVerifyBySignatureInvalidPubKey` / `TestVerifyBySignatureMissingBinary`：公钥非法时在读
+    签名/二进制前就 fail-closed、签名文件在而可执行文件缺失时报「read binary for verify」，
+    `verifyBySignature` 86.7%→**100%**。
+  - `TestVerifyByManifestInvalidPubKey` / `TestVerifyByManifestRelativeManifestDefaultsDir` /
+    `TestVerifyByManifestRelativeExecResolvedAndLogged`：清单模式非法公钥即拒、`ext.dir` 为空时
+    相对清单回退 `.`、相对可执行路径用 `filepath.Abs` 还原并成功校验（覆盖成功审计日志），
+    `verifyByManifest` 79.2%→**100%**（`...RelativeExecResolvedAndLogged` 用 `bytes.Buffer`
+    捕获并断言 `driverproc_package_verified` 审计日志，不只查 err==nil）。
+  变异体验证：禁用 hex 校验、禁用长度校验、跳过 verifyByManifest/verifyBySignature 的公钥错误
+  早返、吞掉 read-binary 错误、删掉成功审计日志——六个变异体各自让对应用例变红、还原复绿。
+  另一处 `filepath.Abs(exec)` 分支是**等价变异体**（`BindsTo` 自身也会对 execPath 做 `Abs`，
+  `Dir==""` 时两者结果相同），如实记录、不谎称已捕获。`verifyByDigest` 剩 93.8% 的 `io.Copy`
+  OS 错误注入路径用真实文件无法构造，诚实留空。注：包总覆盖率因 e2e 子进程崩溃/重启路径
+  （`handleExit`/`requestRestart`/`errText` 等）的调度时序在 ~80% 附近波动，非本次改动引入。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
