@@ -644,6 +644,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   去掉零时间 clamp、warn→info——四个变异体各自变红、还原复绿；`metricKey` 的空标签捷径是
   **等价变异体**（无标签时循环不追加任何东西，`WriteString(name)` 已产出同样结果，捷径只是
   省一次 map 长度判断），如实记录不谎称捕捉。
+- **`codec/vigor` 主站↔从站对称性与分帧补强（质量补强，41.8%→100%）**：丰炜 VS 系列编解码此前
+  只覆盖主站组帧/解应答的金帧，从站侧（`ParseRequest`/`BuildResponse`/`BuildResponseErr`）、
+  读位/写位/寄存器位写的构造路径、以及流分帧 Reader 全部 0%——`frame.go` 把主站组帧与从站
+  解帧放在同一处定义正是为防「两边字段布局漂移」，没有往返校验这层保护是空的。补两个测试文件：
+  - `vigor_slave_test.go`：`Build{ReadBits,WriteWords,WriteBits,WriteBitOnReg}` → `ParseRequest`
+    往返逐字段保真（含 D100.B 金帧元件码 95 0B 10 00）；`BuildResponse`/`BuildResponseErr` 手算
+    BCC 金帧逐字节对照后经 `ParseResponse` 解出；`ParseRequest`/`ParseResponse` 的 fail-closed
+    错误路径（头错、缺 DLE ETX、悬空 DLE、非 hex BCC、BCC 不符、命令区过短、写字数据长度不符、
+    未知命令字）；`errFromCode` 全错误码映射 + 各 `ErrXxx.Error()` 文本；`BitData`（含拷贝语义）、
+    `first`。
+  - `vigor_io_device_test.go`：`wordDevice`/`bitDevice` 全部区（含 D≥9000→SD、C≥200→AD、
+    M≥9000→SM、X15 元件码 90 15 00 00）、`bcd0` 越界兜底、`hexNibble`/`hexVal`/`parseBCC` 边界；
+    `device.Lookup`（大小写/空白/未知）、`Keys`（排序+齐全）、`Kind.String`；`Reader` 用内存
+    `transport.Stream` 覆盖「丢噪声取帧」「请求/应答两种 code 定界」「截断后 EOF」「超 maxFrame
+    拒绝」「缓冲区前导噪声」「扫帧头阶段 EOF」。
+  变异体验证：`ParseRequest` 数量高低字节互换、`bitDevice` M→SM 类型码写错、`bitOnRegDevice`
+  丢位 nibble、`BuildResponseErr` 漏算错误码字节、`errFromCode` 0x06→ErrCount、`Reader` 丢弃计数
+  多加一、`ParseResponse` 字步进 2→1——七个变异体各自让对应用例变红、还原复绿。至此
+  `codec/vigor` 包总覆盖率 **41.8%→100%**，全部函数 100%。纯函数、零外部输入、零依赖。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
