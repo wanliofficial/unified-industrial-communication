@@ -987,6 +987,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     与 `encodeNormalized` 下界 int16 夹紧（`v` 已先夹到 -1..1，`n ≥ MinInt16` 不可再低），
     均为**不可达死代码**，如实记录、不强行凑覆盖。
 
+  - **`codec/knx` 链路层/DPT/信封边角补强（质量补强，77.5%→98.3%）**：
+    KNXnet/IP 纯函数编解码既有测试钉了组地址/物理地址、cEMI 金帧与往返、DPT 金帧（9.001/
+    5.001/8.001/7.001/14.056）、1 位 DPT、Tunnelling/Connect/TunnellingACK/ConnectionState/
+    Disconnect 各服务，但**cEMI 的 BuildLDataCon 确认位、ParseLData 截断/零对象、ConfirmationError
+    对非 con 帧、DecodeGroupValue 的 1 位成功与未知 APCI 拒绝、DPT 的 Width/Accepts/Decode/
+    Encode 各分支（含 1 位布尔的多种值形态、无量纲范围错误、float16 助手入参校验）、
+    netip 的 ServiceName/StatusName 全表、HostPort 缺省端口与 IPv6 拒绝、NewHPAI 的
+    IPv6/坏端口拒绝、AppendHPAI 非 IPv4 兜底、ConnectResponse 无 CRD/失败响应编码与解析、
+    以及各服务解析的过短与 HPAI 错误分支**没被测到。补四个测试文件
+    `cemi_extra_test.go` / `group_extra_test.go` / `dpt_extra_test.go` / `netip_extra_test.go`：
+
+    - cEMI：`BuildLData` 的消息码/数据域超长拒绝（13 字节边界）、`BuildLDataCon` 的确认有错
+      位与底层错误传播、`ParseLData` 过短拒绝、`ConfirmationError` 仅对 con 帧生效、
+      `DecodeGroupValue` 的 1 位成功路径与未知 APCI 拒绝、con 帧往返。
+    - 组地址/物理地址：原始数值写法的非数字/0/十六进制、两级/三级的非数字与越界、物理地址
+      的越界/空部件/四级形式拒绝、`parseUint` 各进制与十六进制体错误。
+    - DPT：`Width`/`Accepts` 的相容与越界判定、1 位解码、载荷长度错误、布尔编码的数值
+      0/1 与 on/off/TRUE/FALSE 字符串（其余字符串与非 bool/数值/字符串类型一律拒绝）、
+      非数值值兜底、无量纲单位范围错误（空后缀分支）、无符号/有符号成功路径、
+      Accepts 前置拒绝、直接调用 `decodeFloat16`/`encodeFloat16` 的入参校验。
+    - KNXnet/IP 信封：`ServiceName`/`StatusName` 全表（含未知兜底）、`HostPort` 缺省端口与
+      裸 IPv6/方括号 IPv6 处理、`NewHPAI` 的 IPv6/坏端口拒绝、`AppendHPAI` 非 IPv4 兜底、
+      `ConnectResponse` 无 CRD/失败响应编码与解析、TunnellingRequest/ConnectionState/Disconnect
+      各服务的过短与 HPAI 错误分支。
+
+    变异体验证（30 个变异体各自变红、还原复绿）：2 字节浮点解码的 0x7FFF 无效标记、符号位、
+    除数 /100→/1000、编码零阈值、5.001 百分比系数 /255→/256、编码系数反向、组地址两级主组/
+    三级子组/中间组越界、物理地址两级字段越界、DPT 的 Accepts 1 位布尔判定、7.001 解码
+    取值、HostPort 默认端口、NewHPAI 只支持 IPv4 的拒绝、AppendHPAI 端口字节、BuildFrame
+    总长度语义、ParseHPAI/ParseFrame 结构长度检查、ServiceName 服务名、StatusName 状态文案、
+    BuildLData TPDU 长度语义、ConfirmationError 的 con 判定、DecodeGroupValue 未知 APCI
+    拒绝与 1 位取反。1 个等价变异体（`parseUint` base-0 十六进制前缀判定 `len(s)>2`→
+    `len(s)>1`）**NOT_CAUGHT**——不存在以 `0x` 开头的单字符串，两者对全部合法/非法输入
+    行为一致，如实记录、非测试缺口。包总覆盖率 **77.5%→98.3%**；剩余 18 处均为
+    **不可达死代码**，如实记录：cEMI 的 TPDU 长度越界检查（`data≤13` 已保证 `length∈1..14`）、
+    DPT 无符号/有符号 Decode 的「越界」检查（各 DPT 的 Min/Max 已校准到线宽 2^Bits-1，按
+    线宽读出的原始值必在范围内）、Decode/Encode 的 unsupported Kind（6 种 Kind 全覆盖）、
+    Encode scaled 夹紧、`encodeFloat16` 的 error 路径（数值已校准到溢出阈值之下）、
+    `beInt` 空切片防御。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
