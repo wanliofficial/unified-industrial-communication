@@ -69,6 +69,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uic.Codec.Mitsubishi", "src
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uic.Driver.Mitsubishi", "src\Uic.Driver.Mitsubishi\Uic.Driver.Mitsubishi.csproj", "{6BFB4D38-B930-419E-B1A0-F607BFD6AC75}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uic.Sim.Mitsubishi", "src\Uic.Sim.Mitsubishi\Uic.Sim.Mitsubishi.csproj", "{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -451,6 +453,18 @@ Global
 		{6BFB4D38-B930-419E-B1A0-F607BFD6AC75}.Release|x64.Build.0 = Release|Any CPU
 		{6BFB4D38-B930-419E-B1A0-F607BFD6AC75}.Release|x86.ActiveCfg = Release|Any CPU
 		{6BFB4D38-B930-419E-B1A0-F607BFD6AC75}.Release|x86.Build.0 = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|x64.Build.0 = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Debug|x86.Build.0 = Debug|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|x64.ActiveCfg = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|x64.Build.0 = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|x86.ActiveCfg = Release|Any CPU
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -487,5 +501,6 @@ Global
 		{D707B462-5E64-488A-91FD-74FEDFAEBB7B} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{36169DB1-01A6-480F-8AA3-37BB1B4FF6F9} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{6BFB4D38-B930-419E-B1A0-F607BFD6AC75} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{5F1CBF39-AA35-4331-AABD-9DB2E8131DA5} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal
