@@ -78,7 +78,7 @@
 
 ## 4. 协议主表
 
-图例：角色 = 主站(M)/从站(S)/双角色(B)/客户端(C)/服务端(V)；传输 = TCP/UDP/串口/总线/TLS；提及 = 38 份文档中出现数；难度 1–5（推断）；优先级 P0/P1/P2/X。
+图例：角色 = 主站(M)/从站(S)/双角色(B)/客户端(C)/服务端(V)；传输 = TCP/UDP/串口/总线/TLS；提及 = 38 份文档中出现数；难度 1–5（推断）；优先级 P0/P1/P2/X/**ext**（ext = 经进程外驱动 SDK 由合作方实现 vendor codec，本仓库只提供接入面）。
 
 ### 4.1 欧系 PLC 与工业以太网
 
@@ -108,7 +108,7 @@
 | **Mewtocol** | M | 串口/TCP | 寄存器（DT/内部继电器） | 3 | PA-09 | 2 | P2 | 松下的「%」地址语法；响应码两级 |
 | **CC-Link / CC-Link IE** | M/S | 总线/以太网 | 站号 + 软元件 | 1 | — | 5 | X | 需专用硬件；规范收费 |
 | **MTConnect** | C | HTTP/XML | 数据项（item） | 2 | — | 2 | P2 | 机床行业；Agent 轮询 + 流式（probe/current/sample） |
-| **FOCAS** | C | TCP | 寄存器/参数 | 0（仅提及） | PA-19 | 4 | X | 厂商 SDK 闭源；法律风险高 |
+| **FOCAS** | C | TCP | 寄存器/参数 | 0（仅提及） | PA-19 | 4 | ext | 厂商 SDK 闭源（Windows DLL `Fwlib32.dll`）、需授权；经**进程外驱动 SDK**由合作方在 guest 进程实现（ADR-0014），本仓库不内置 codec |
 
 ### 4.3 楼宇自控
 
@@ -141,7 +141,7 @@
 | 协议 | 角色 | 传输 | 寻址 | 提及 | 最佳参照 | 难度 | 优先级 | 关键坑 |
 |---|---|---|---|---|---|---|---|---|
 | **SECS/GEM（HSMS）** | B | TCP | 对象（SVID/ECID 编号） | 4 | PA-31（唯一有真实测试） | 5 | P2 | 会话状态机复杂（Select/Deselect/Linktest）；SECS-II 消息字典；事件与报警模型；本仓库已落地主站 + 内置设备（S1F3/S1F11/S2F13/S2F15），上层设备模型语义只做最薄一层 |
-| **Euromap 63/77** | C | 文件/OPC UA | 文件/节点 | 1 | — | 4 | X | 注塑机行业；63 是文件接口，77 是 OPC UA 伴生规范 |
+| **Euromap 63/77** | C | 文件/OPC UA | 文件/节点 | 1 | — | 4 | ext | 注塑机行业；63 是文件接口（文件处理器由合作方在 guest 进程实现，ADR-0014），77 是 OPC UA 伴生规范（用既有 `opcua` 驱动即可）；本仓库不内置 63 codec |
 | **Toledo（称重连续输出）** | C | 串口/TCP | 读数字段（weight/status/… symbol） | 1 | PA-01（商用多协议内核，40+ 现场协议族 + 从站模拟，含衡器兼容帧） | 2 | P2（已落地） | 衡器是**主动推送**的一端：自己不询问就持续吐帧（典型 10~25 帧/秒），帧里无站号/寄存器/功能码，故驱动是**只读客户端 + 后台收帧循环 + Read 取最新帧**，Read 里无任何网络交互（与 MQTT 同源）。**「TOLEDO」不是单一帧格式而是一个家族**；本仓库只实现现场最通用的 **ASCII 逗号三段式** `ST,GS,+00149.0kg<CR><LF>`（状态,毛净,`<符号><数值><单位>`，D39 逐字节实例 `53542C…6B670D0A`），并**识别 STX(0x02) 开头的 18 字节二进制 TOLEDO 格式后给出「切到 ASCII 格式」的可执行指引**而非硬解出垃圾值；SICS 命令应答、去皮/清零等写操作不做。关键坑：**状态→质量码映射**（US 运动中=uncertain、OL/UL 超欠量程=bad、数值段掩码占位=bad，而 status/unit 等描述性字段恒 good）；帧边界只有 CR/LF 无长度字段，收帧须以「大写状态首字母 S/T/U/O/L 或 STX」为起点（小写 l/o/s/t/u 在 ASCII 噪声里太常见，收帧层从严只认大写）；GR 是 GS（毛重）别名；单位集合开放（kg/lb/g/t/oz/kN/lb_oz 磅盎司），不做白名单 |
 
 ### 4.6 IoT、IT 与基础设施
@@ -159,7 +159,7 @@
 | **LoRaWAN** | V | UDP/MQTT | DevEUI | 1 | PA-08 | 4 | X | 需网络服务器；字段规则解析 |
 | **DDS** | B | UDP（RTPS） | Topic | 1 | PA-09（近似） | 5 | X | 实时性场景；QoS 策略复杂 |
 
-**合计**：45 个协议条目，其中 P0 六个（Modbus TCP/RTU、S7、OPC UA、MQTT、REST）、P1 十一个、P2 十四个、明确不做十四个。
+**合计**：45 个协议条目，其中 P0 六个（Modbus TCP/RTU、S7、OPC UA、MQTT、REST）、P1 十一个、P2 十四个、经 ext 接入两个（FOCAS、Euromap）、明确不做十二个。
 
 ---
 
@@ -640,9 +640,11 @@ IEC 61850、SECS/GEM、KNX、Mewtocol、Host Link、MTConnect。
 > 拿到明确原因）、对象未定义与类号不一致两种结果码、坏校验只改 FCS 前一字节（验证主站真的靠
 > 校验序列发现问题而不是靠内容）、地址不符完全沉默（总线串扰时替别人应答会让主站张冠李戴）。
 
-**明确不做**：PROFINET IO、PROFIBUS、CANopen、CC-Link、FOCAS、DALI、LonWorks、DDS、EtherCAT、HART、GB/T 28181、Euromap、Matter、LoRaWAN、OCPP、Redfish。
+**明确不做**：PROFINET IO、PROFIBUS、CANopen、CC-Link、DALI、LonWorks、DDS、EtherCAT、HART、GB/T 28181、Matter、LoRaWAN、OCPP、Redfish。
 
-不做这些的理由不是「难」，而是**它们需要专用硬件、厂商授权或非工业场景**，投入产出比不成立。若客户有需求，通过「进程外驱动 SDK」由合作方实现。
+不做这些的理由不是「难」，而是**它们需要专用硬件、厂商授权或非工业场景**，投入产出比不成立。
+
+**经进程外驱动 SDK 接入（合作方实现 vendor codec）**：**FOCAS、Euromap**。这两个原列在「明确不做」，2026-12-08 经项目决策改由 **ADR-0006 的进程外驱动（`ext` 通道 + net/rpc over UDS/TCP）** 承载——本仓库只提供**接入面**（配置 `ext` 块 / 点表策略 / 合作方 guest 撰写文档 / 参考 guest），**vendor codec 本体（FOCAS 的 Windows DLL 封装 `Fwlib32.dll`、Euromap 63 的文件处理器）由持授权 SDK 的合作方在他们那一侧的 guest 进程里实现**，不内置、不外置到本仓库。这样既不破坏「零 CGO / 单二进制 / 零依赖」，也不越过厂商授权边界；详见 ADR-0014。Euromap 77 是 OPC UA 伴生规范，可直接用既有 `opcua` 驱动，无需另写 codec。
 
 ---
 

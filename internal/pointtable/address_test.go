@@ -2208,3 +2208,44 @@ func TestPolicyForYaskawa(t *testing.T) {
 		t.Fatal("sd:0 should be rejected as an unknown area")
 	}
 }
+
+// TestPolicyForFocasEuromap 守护 FOCAS / Euromap 的「进程外驱动 SDK 接入面」
+// 点表策略（ADR-0014）：vendor codec 由合作方 guest 实现，本端不推导宽度、
+// 不强迫 length，放行 register/symbol/object/file 四种表达。
+func TestPolicyForFocasEuromap(t *testing.T) {
+	for _, proto := range []string{"focas", "euromap"} {
+		p := PolicyFor(proto)
+		if p.Width != WidthNone {
+			t.Fatalf("%s width = %v, want WidthNone (vendor guest defines width)", proto, p.Width)
+		}
+		if !(p.AllowRegister && p.AllowSymbol && p.AllowObject && p.AllowFile) {
+			t.Fatalf("%s must accept register/symbol/object/file: %+v", proto, p)
+		}
+		if p.AllowComputed || p.AllowSelector {
+			t.Fatalf("%s must not accept computed/selector addresses: %+v", proto, p)
+		}
+	}
+	// 符号地址：不要求 length（若落回未知协议 WidthExplicit 会误报 length is required）。
+	if a, err := ParseAddress("MAIN.value", model.TypeFloat32, "focas"); err != nil {
+		t.Fatalf("focas symbol addr: %v", err)
+	} else if a.Kind != model.AddressSymbol {
+		t.Fatalf("focas symbol addr kind = %v, want symbol", a.Kind)
+	}
+	// 符号地址：Euromap 63 的文件名/数据键由合作方 guest 解释为符号。
+	if a, err := ParseAddress("JOB.result.weight", model.TypeFloat32, "euromap"); err != nil {
+		t.Fatalf("euromap symbol addr: %v", err)
+	} else if a.Kind != model.AddressSymbol {
+		t.Fatalf("euromap symbol addr kind = %v, want symbol", a.Kind)
+	}
+	// 寄存器地址：FOCAS 的参数/寄存器号，WidthNone 下不应强制 length。
+	if a, err := ParseAddress("d:100", model.TypeUint16, "focas"); err != nil {
+		t.Fatalf("focas register addr (WidthNone, length optional): %v", err)
+	} else if a.Kind != model.AddressRegister {
+		t.Fatalf("focas register addr kind = %v, want register", a.Kind)
+	}
+	// 对照：未知协议（WidthExplicit）对 uint16 寄存器要求 length，会报错——
+	// 证明 focas/euromap 走的是 WidthNone 而非「未知协议兜底」。
+	if _, err := ParseAddress("d:100", model.TypeUint16, "no-such-proto"); err == nil {
+		t.Fatal("unknown protocol should require explicit length for uint16 register (control)")
+	}
+}

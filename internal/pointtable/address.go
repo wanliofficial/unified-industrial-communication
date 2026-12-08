@@ -320,6 +320,19 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 由驱动/AST 校验能给出更准确的信息；点表层只负责拒绝把它写成
 		// 寄存器或对象地址。
 		return AddressPolicy{AllowSymbol: true}
+	case "focas", "euromap":
+		// FOCAS / Euromap 的 vendor codec 由合作方在**进程外 guest** 实现
+		// （ADR-0006 的 ext 通道，ADR-0014）。寻址形态（寄存器/参数号/文件键/
+		// OPC UA 节点）由合作方 guest 定义，点表层无从推断宽度，也不该强迫
+		// 写 length——否则合法的符号/对象点会被「未知协议 WidthExplicit」误判
+		// 为「length is required」。宽度校验交给 guest 在 Open 里做。
+		//
+		// 放行四种常见表达，具体含义由 guest 解释：FOCAS 多为 register（参数/
+		// 寄存器号）、Euromap 63 多为 file（文件名/键）、77 走 opcua 的 symbol。
+		return AddressPolicy{
+			Width:         WidthNone,
+			AllowRegister: true, AllowSymbol: true, AllowObject: true, AllowFile: true,
+		}
 	case "mqtt":
 		return AddressPolicy{AllowSymbol: true, AllowSelector: true}
 	case "computed":

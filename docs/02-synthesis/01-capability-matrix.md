@@ -174,7 +174,7 @@
 | MQTT 南向（订阅取数） | PA-06、PA-08、PA-34 等 27 份 | 普及 | **P0** | 既是南向也是北向 |
 | SNMP / CoAP / KNX | 各 2–4 份 | 稀缺 | **P2** | IT 带外与楼宇长尾 |
 | SECS/GEM | PA-31（唯一有真实测试） | 稀缺 | **P2** | 半导体；事件型会话 |
-| 机床/机器人专有协议 | PA-19（FOCAS 等） | 稀缺 | **P2（仅差异化加分，非承诺）** | 需厂商文档，法律风险高。**其中 FOCAS/Euromap/PROFINET 类属「明确不做」**（catalog §643，标 X，五年内不做、走进程外驱动 SDK）；可落地的 ABB RWS / 安川 MEMOBUS / KUKA 已按证据落地（⚠️ 均未经真机、不标 ✅），海德汉 LSV2 因参考即桩而暂缓。R5 收尾账见 `docs/04-decisions/0012-r5-kuka-skeleton.md` §5 |
+| 机床/机器人专有协议 | PA-19（FOCAS 等） | 稀缺 | **P2 / ext** | 需厂商文档，法律风险高。**PROFINET/EtherCAT 等属「明确不做」**（catalog §643）；**FOCAS/Euromap 经「进程外驱动 SDK」接入**（ADR-0014，vendor codec 由持授权 SDK 的合作方在 guest 进程实现，本仓库只提供接入面）；已落地：ABB RWS / 安川 MEMOBUS / KUKA（⚠️ 均未经真机、不标 ✅），海德汉 LSV2 暂缓。R5 收尾账见 `docs/04-decisions/0012-r5-kuka-skeleton.md` §5（FOCAS/Euromap 结论已由 ADR-0014 修订） |
 | 从站模拟（虚拟设备） | PA-01、PA-02、PA-09、PA-34 | 稀缺 | **P0** | 见 D11；这是测试能力的根 |
 | 协议一致性测试（金报文） | PA-06、PA-09 有；其余零散 | 稀缺 | **P0** | 见 D11 |
 | 非轮询会话型协议（订阅/事件/COV） | PA-06（BACnet COV）、PA-08（A&E）、PA-09（104 突发） | 稀缺 | **P1** | 驱动接口必须天生支持，不能事后补 |

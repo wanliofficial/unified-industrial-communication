@@ -1542,9 +1542,11 @@ docs/
 
 ### 7.5 南向协议的范围边界（不在「明确做」里，也不等于「遗漏」）
 
-南向协议表里 **FOCAS、Euromap、PROFINET IO、PROFIBUS、CANopen、CC-Link、EtherCAT、DDS、HART、GB/T 28181、DALI、LonWorks、Matter、LoRaWAN、OCPP、Redfish** 属**「明确不做」**——它们需专用硬件 / 厂商授权（如 FOCAS 是 Windows-only DLL、需签 NDA）/ 非工业场景，需要时走「进程外驱动 SDK」（ADR-0006）由合作方实现，**不在本仓库南向表内直接实现**。权威清单与逐条理由见 `docs/02-synthesis/04-protocol-catalog.md` §643。
+南向协议表里 **PROFINET IO、PROFIBUS、CANopen、CC-Link、EtherCAT、DDS、HART、GB/T 28181、DALI、LonWorks、Matter、LoRaWAN、OCPP、Redfish** 属**「明确不做」**——它们需专用硬件 / 厂商授权 / 非工业场景，不在本仓库南向表内直接实现。权威清单与逐条理由见 `docs/02-synthesis/04-protocol-catalog.md` §643。
 
-因此品牌表里 FANUC / Euromap 等标 ❌ 是**范围决定**，不是欠账：ABB RWS（⚠️ 只读核心）、安川 MEMOBUS（⚠️ 配置式 profile）、KUKA（⚠️ 骨架）已按可得证据诚实落地，海德汉 LSV2 因缺乏一手规范/样本而**暂缓**（证据问题，非范围问题）。R5 完整收尾账见 `docs/04-decisions/0012-r5-kuka-skeleton.md` §5。
+**FOCAS、Euromap 经「进程外驱动 SDK」接入**（ADR-0006 `ext` 通道 + ADR-0014 范围修订）：vendor codec（FOCAS 的 Windows DLL 封装、Euromap 63 的文件处理器）由持授权 SDK 的合作方在 guest 进程实现，本仓库只提供接入面（配置 / 点表策略 / 文档 / 参考 guest），**不内置 codec**；写法见 `docs/03-product/09-vendor-driver-guest.md`。
+
+因此品牌表里的标记都是**范围决定**而非欠账：ABB RWS（⚠️ 只读核心）、安川 MEMOBUS（⚠️ 配置式 profile）、KUKA（⚠️ 骨架）、FANUC/Euromap（⚠️ ext 接入面、codec 合作方侧）均已按可得证据与授权边界诚实落地；海德汉 LSV2 因缺乏一手规范/样本而**暂缓**（证据问题，非范围问题）。R5 收尾账见 `docs/04-decisions/0012-r5-kuka-skeleton.md` §5（其中 FOCAS/Euromap 的「明确不做」结论已由 ADR-0014 修订）。
 
 ---
 

@@ -85,16 +85,18 @@ curl -s localhost:8081/api/v1/points
 |---|---|---|---|
 | <img src="docs/assets/logos/abb.svg" alt="ABB" width="64"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写 |
 | <img src="docs/assets/logos/kuka.svg" alt="KUKA" width="64"> | 库卡 KUKA | ⚠️ | **仅骨架、缺一手帧规范、未实现编解码**；缺一手来源，请改用 KUKA 的 OPC UA 路径或提供所选变体规范 |
-| <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="64"> | 发那科 FANUC | ❌ | 无 FOCAS 驱动（**FOCAS 属「明确不做」**：厂商闭源 Windows DLL、需签 NDA，与「Go/零 CGO/零依赖」冲突，需走进程外驱动 SDK 由合作方实现） |
+| <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="64"> | 发那科 FANUC | ⚠️ | **FOCAS 经进程外驱动 SDK 接入**（`ext` 通道，ADR-0014）：vendor codec（`Fwlib32.dll` 封装）由持授权 SDK 的合作方在 guest 进程实现，本仓库不内置 FOCAS codec（Windows DLL / 需授权 / 零 CGO）；接入面已就绪、**未经真机、不标 ✅** |
 | <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ⚠️ | MEMOBUS **配置式 profile**（承载为标准 Modbus，RTU/ASCII/TCP；厂商寄存器 → Modbus 四区 + base 由设备 `labels.areas` 现场给出）；⚠️ 无经确认的地址表、**未经真机验证、不标 ✅**；未配置厂商区名时可用标准 Modbus 区直连 |
 | <img src="docs/assets/logos/ur.svg" alt="Universal Robots" width="64"> | 优傲 Universal Robots | ❌ | 无驱动（原为竞品工具项，本仓库未做） |
 | <img src="docs/assets/logos/hyundai.svg" alt="现代" width="64"> | 现代 Hyundai | ❌ | 无驱动 |
 | — | 海德汉 Heidenhain | ❌ | 无 LSV2 驱动（**暂缓**：非范围问题，但仓库唯一参考 PA-19 中 LSV2 即桩实现，无一手规范/样本可逐字节核对） |
-| — | 注塑机 Euromap | ❌ | 无 Euromap 63 驱动（**属「明确不做」**，见范围文档 §643） |
+| — | 注塑机 Euromap | ⚠️ | **Euromap 63 经进程外驱动 SDK 接入**（文件处理器由合作方在 guest 进程实现，ADR-0014）；**Euromap 77 = OPC UA 伴生规范**，直接用既有 `opcua` 驱动、无需另写 codec；本仓库不内置 63 codec、不标 ✅ |
 
 > 机器人四大家族（ABB/KUKA/FANUC/安川）与机床、注塑机专用协议本仓库**尚未完整实现**；ABB RWS 已接入只读状态核心（未经真机验证、暂不支持写），安川 MEMOBUS 走配置式 Modbus profile（承载为标准 Modbus，寄存器映射由 `labels.areas` 现场给出、未经真机验证、不标 ✅），KUKA 仅骨架；其余可走通用协议（Modbus/TCP）或后续按驱动 SDK 扩展。
 >
-> **范围边界**：PROFINET IO、PROFIBUS、CANopen、CC-Link、**FOCAS**、DALI、LonWorks、**DDS**、EtherCAT、HART、GB/T 28181、**Euromap**、Matter、LoRaWAN、OCPP、Redfish 属**「明确不做」**——它们需专用硬件 / 厂商授权 / 非工业场景，需要时走「进程外驱动 SDK」（ADR-0006）由合作方实现，不在本仓库南向表内直接实现。详见 `docs/02-synthesis/04-protocol-catalog.md` §643。
+> **范围边界**：PROFINET IO、PROFIBUS、CANopen、CC-Link、DALI、LonWorks、DDS、EtherCAT、HART、GB/T 28181、Matter、LoRaWAN、OCPP、Redfish 属**「明确不做」**——它们需专用硬件 / 厂商授权 / 非工业场景，不在本仓库南向表内直接实现。详见 `docs/02-synthesis/04-protocol-catalog.md` §643。
+>
+> **FOCAS / Euromap（2026-12-08 范围修订，ADR-0014）**：由「明确不做」改为**「经进程外驱动 SDK 接入」**——`protocol=focas|euromap` 走 `ext` 通道，**vendor codec 由持授权 SDK 的合作方在 guest 进程实现**（FOCAS 的 Windows DLL 封装、Euromap 63 的文件处理器），本仓库只提供接入面。写法见 `docs/03-product/09-vendor-driver-guest.md`。
 
 ## 文档
 
