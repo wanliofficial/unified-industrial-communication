@@ -205,6 +205,7 @@ var commands = map[string]func([]string){
 	"sim":                simCmd,
 	"mbread":             mbreadCmd,
 	"mcread":             mcreadCmd,
+	"abbread":            abbreadCmd,
 	"finsread":           finsreadCmd,
 	"enipread":           enipreadCmd,
 	"bacread":            bacreadCmd,
@@ -264,6 +265,7 @@ const usageText = `uic — 统一工业通信网关
   uic mbread -addr 127.0.0.1:1502 -area holding -offset 5 -write 777
   uic mcread -addr 127.0.0.1:5000 -area d -offset 100 -qty 2
   uic mcread -addr 127.0.0.1:5000 -area m -offset 0 -qty 16 -write on
+  uic abbread -addr 127.0.0.1:15023 [-probe|-points rw/panel/ctrlstate]   # ABB RWS 自检（配 uic sim -protocol abb-rws）
   uic finsread -addr 127.0.0.1:9600 -area dm -offset 100 -qty 2
   uic finsread -addr 127.0.0.1:9600 -area cio -offset 10 -bit 3 -write on
   uic enipread -addr 127.0.0.1:44818 -tag DINT_TAG [-type dint]
@@ -1945,7 +1947,9 @@ func simABB(addr string) {
 	fmt.Printf("  认证：HTTP Digest（MD5, qop=auth），默认凭据 %q / %q\n", abbsim.DefaultUser, abbsim.DefaultPass)
 	fmt.Println("  只读：模拟 4 个状态资源；写动作 / IO 信号 / RAPID 变量不模拟")
 	fmt.Println("  Ctrl+C 停止")
-	fmt.Printf("  自检：   uic -config examples/abb-rws-loopback.json（该示例指向 127.0.0.1:15023）\n")
+	fmt.Printf("  自检：   uic abbread -addr %s -probe      （Digest + HAL 链路自检）\n", srv.Addr())
+	fmt.Printf("           uic abbread -addr %s              （读全部 4 资源）\n", srv.Addr())
+	fmt.Printf("  整机：   uic -config examples/abb-rws-loopback.json（该示例指向 127.0.0.1:15023）\n")
 
 	<-ctx.Done()
 	_ = srv.Close()

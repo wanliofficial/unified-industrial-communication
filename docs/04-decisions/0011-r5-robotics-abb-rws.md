@@ -176,4 +176,5 @@
 - 接入 `uic sim -protocol abb-rws`；新增 `examples/abb-rws-loopback.json`（指向 `127.0.0.1:15023`）。
 - 回环测试用**真实驱动**连 sim 读全部 4 资源（`TestSimLoopbackReadsAllResources`）+ `Set` 改读数反映到下次读 + 未知资源被拒；并实跑 `uic -config` 到 `device_state: collecting`。
 - 价值：给 ABB 补齐本项目「无真机验收驱动」（G3）能力——此前它是唯一「有驱动无 sim」的非骨架驱动。
-- **诚实边界不变**：sim 只证「驱动↔sim 自洽」，不代表真实控制器；ABB 仍标 ⚠️、**不标 ✅**。
+- **自检 CLI `abbread`（`cmd/uic/abbread.go`）**：与其它协议对等的 `uic <proto>read` 一行自检。`-probe` 用真实 Digest GET 校验链路；默认读全部 4 资源，`-points` 读子集。资源路径/解释类型取自驱动 `abb.LookupResource`/`ResourcePaths`（文本→string、数值→uint16），口径与驱动同步。实测 `-probe` 成功、全资源读到 `motoron/AUTO/100/stopped`、错误口令回 401（rc=1）、未知资源被拒（rc=2）。
+- **诚实边界不变**：sim 与 `abbread` 只证「命令↔驱动↔sim 自洽」，不代表真实控制器；ABB 仍标 ⚠️、**不标 ✅**。
