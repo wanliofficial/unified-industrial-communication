@@ -891,8 +891,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
    `ParseRequest` 的 `rest<2`（同理 rest≥2）、SV/EV 的 `Lookup` 失败分支（表恒含 sv/ev）、
    `parseDec` 的 `Atoi` 错误返回（逐位十进制校验已排除非数字）。如实记录、不强行凑覆盖。
 
+  - **`codec/iec61850` 全协议栈补强（质量补强，70.2%→94.5%）**：
+    IEC 61850 / MMS（GOOSE 之外的站控 TCP 协议栈：TPKT/COTP/会话/表示/ACSE/MMS 六层）
+    既有测试钉了金帧与各层正向组帧，但**大量错误/拒绝分支、枚举映射表、客户端侧
+    读写循环与 0% 的纯函数**没被测到。分五批补 `iec61850_extra{,2,3,4,5}_test.go`：
+    - 各层拒绝面：会话/表示/ACSE/MMS 四层 `ParseConnectResponse` 的拒绝（中止/拒绝/
+      非 AC/表示 AB/ARP/无用户数据/ACSE 非 AARE/永久拒绝无诊断/无 Initiate/坏 MMS）；
+      `UnwrapData` 的释放/中止/拒绝分支；COTP 断开、确认、短帧与 LI 不符；
+      会话参数解析、扩展用户数据（>254 字节）往返与长 LI。
+    - BER 边界：长度形式（短/长/不定长/越界）、整数/无符号/位串/浮点的编解码与最短补码、
+      前导 0xFF 拒绝、3 字节长形式上限。
+    - 枚举映射表逐项钉死：`DataErrorName`/`KindName`/`rejectReasonName`/`ServiceName`/
+      `ACSEReason` 诊断/`parseServiceError` 13 类，让日志里的每个数字都映射回可读文本。
+    - 客户端读写循环：Read/Write/GetNameList/VarAccess 的请求/响应往返、逐项成功/失败
+      混排（单项失败不使整个响应失败）、各错误服务标签；TypeSpec 递归解出的
+      structure/array/float 各分支与编解码；`ToValue`/`bitStringValue`/`utcTimeValue`
+      数值范围。
+    - 0% 纯函数：`IsValidFC`/`BuildAbortPDU`/`BuildReleaseResponse`/`COTPConnect`/
+      `WriteResult.Err`/`BuildConclude`/`ParseVarAccessAttrs` 等。
+    变异体验证：BER 最短补码位移、符号扩展、不定长标记、长度上限、截断边界；COTP LI
+    边界；会话长 LI 判定与最小宽度、DT 头长度、扩展用户数据标识；ACSE 结果与永久拒绝
+    文案；Initiate PDU 大小下限；AccessResult/布尔真值取反、无符号溢出阈值、位串填充
+    位移方向、UTC 最小长度；FC 查找取反；关联表示层中止判定位；可见串文本、Initiate
+    大小读取、结果拒绝首字节、rejectReason 读取、BER 长度累加、encodeInt 负号补零
+    判定位——共三十个变异体各自变红、还原复绿（一个错误信息文案变异只改标签 hex、
+    保留可读文本，属边界等价变异，如实记录）。
+    包总覆盖率 **70.2%→94.5%**；剩余约百处是**防御性错误传播**（公开 API 传入非法参数、
+    内部子构造器又恰好失败才触发）与少量不可达死代码（`SplitMMSName` 的空 `parts`，
+    `strings.Split` 恒非空；`ber.go` 的 3 字节长度上限恰等 `maxBERLength` 等），
+    如实记录、不强行凑覆盖。
+
 ### Security
-- **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
+- **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
   一份为 modbus 签名的清单配到 focas 通道上运行必须被拒。`verifyByManifest` 用
   `opt.ProtocolID` 作 `ExpectedDriverID`，但生产路径 `internal/runtime.extDriverOptions`
