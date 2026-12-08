@@ -169,3 +169,11 @@
 - **写**：显式 `ErrUnsupported`，理由写入驱动注释。
 - **注册与文档**：`runtime.RegisterBuiltins` 注册 `abbdrv.New()`（`TestRegisterBuiltinsAbbRWS`）；`examples/abb-rws.json`；README / docs/00 / CHANGELOG。
 - **诚实边界**：接口事实来自 ABB 官方 RWS 文档；无真机，回环用 `httptest` 假控制器自证；**不标 `✅`**。
+
+### 8.2 子轮 5a 补强：虚拟控制器 + 回环自检（2026-12-08）
+
+- 新增 `internal/sim/abb`：复刻 RWS **HTTP Digest（MD5,qop=auth）+ HAL JSON** 的虚拟控制器，只模拟 4 个只读资源；字段名取自 `abb.LookupResource`（与驱动口径同步）。
+- 接入 `uic sim -protocol abb-rws`；新增 `examples/abb-rws-loopback.json`（指向 `127.0.0.1:15023`）。
+- 回环测试用**真实驱动**连 sim 读全部 4 资源（`TestSimLoopbackReadsAllResources`）+ `Set` 改读数反映到下次读 + 未知资源被拒；并实跑 `uic -config` 到 `device_state: collecting`。
+- 价值：给 ABB 补齐本项目「无真机验收驱动」（G3）能力——此前它是唯一「有驱动无 sim」的非骨架驱动。
+- **诚实边界不变**：sim 只证「驱动↔sim 自洽」，不代表真实控制器；ABB 仍标 ⚠️、**不标 ✅**。

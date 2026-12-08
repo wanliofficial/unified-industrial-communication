@@ -83,7 +83,7 @@ curl -s localhost:8081/api/v1/points
 
 | Logo | 品牌 / 设备 | 支持 | 说明 |
 |---|---|---|---|
-| <img src="docs/assets/logos/abb.svg" alt="ABB" width="64"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写 |
+| <img src="docs/assets/logos/abb.svg" alt="ABB" width="64"> | ABB | ⚠️ | RWS 只读状态核心（`abb-rws`：控制器状态/速度倍率/操作模式/RAPID 执行状态）；依据官方文档，HTTP 回环自洽，**未经真机验证**，暂不支持写。提供**虚拟控制器** `uic sim -protocol abb-rws` + `examples/abb-rws-loopback.json`，可无真机回环自检 |
 | <img src="docs/assets/logos/kuka.svg" alt="KUKA" width="64"> | 库卡 KUKA | ⚠️ | **仅骨架、缺一手帧规范、未实现编解码**；缺一手来源，请改用 KUKA 的 OPC UA 路径或提供所选变体规范 |
 | <img src="docs/assets/logos/fanuc.svg" alt="FANUC" width="64"> | 发那科 FANUC | ⚠️ | **FOCAS 经进程外驱动 SDK 接入**（`ext` 通道，ADR-0014）：vendor codec（`Fwlib32.dll` 封装）由持授权 SDK 的合作方在 guest 进程实现，本仓库不内置 FOCAS codec（Windows DLL / 需授权 / 零 CGO）；接入面已就绪、**未经真机、不标 ✅** |
 | <img src="docs/assets/logos/yaskawa.svg" alt="安川" width="64"> | 安川 Yaskawa | ⚠️ | MEMOBUS **配置式 profile**（承载为标准 Modbus，RTU/ASCII/TCP；厂商寄存器 → Modbus 四区 + base 由设备 `labels.areas` 现场给出）；⚠️ 无经确认的地址表、**未经真机验证、不标 ✅**；未配置厂商区名时可用标准 Modbus 区直连 |

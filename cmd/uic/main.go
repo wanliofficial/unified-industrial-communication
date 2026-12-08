@@ -81,6 +81,7 @@ import (
 	"uic/internal/opcuaserver"
 	uicruntime "uic/internal/runtime"
 	isecret "uic/internal/secret"
+	abbsim "uic/internal/sim/abb"
 	adssim "uic/internal/sim/ads"
 	bacnetsim "uic/internal/sim/bacnet"
 	bacnetmstpsim "uic/internal/sim/bacnetmstp"
@@ -846,7 +847,7 @@ func simCmd(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:15020", "监听地址")
 	size := fs.Int("size", 1024, "寄存器数量")
-	proto := fs.String("protocol", "modbus", "从站协议：modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
+	proto := fs.String("protocol", "modbus", "从站协议：modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
 	pdu := fs.Int("pdu", 480, "S7 协商 PDU 长度（240/480/960）")
 	busAddr := fs.Int("busAddr", 1, "M-Bus：虚拟表计的主地址 0..250")
 	// SECS 专用（只在 -protocol secs 时生效）
@@ -863,6 +864,9 @@ func simCmd(args []string) {
 	fs.Parse(args)
 
 	switch *proto {
+	case "abb-rws":
+		simABB(*addr)
+		return
 	case "s7":
 		simS7(*addr, *pdu)
 		return
@@ -951,7 +955,7 @@ func simCmd(args []string) {
 		return
 	case "modbus":
 	default:
-		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
+		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
 		os.Exit(2)
 	}
 
@@ -1925,6 +1929,29 @@ func simSNMPV3(enable bool, user, authProto, authPass, privProto, privPass strin
 // 用一个定时器模拟「设备侧采样循环」：每秒推进一次主轴位置与温度，压入
 // `/sample` 环形缓冲。这样 `mtconnectread -sample` 能看到真实的变化，
 // 而不是每次读到的都是同一份快照。工具（Ctrl+C 停止前）通过 SIGINT 退出。
+func simABB(addr string) {
+	srv, err := abbsim.NewServer(addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动 ABB RWS 虚拟控制器失败: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("abb rws virtual controller listening on %s\n", srv.Addr())
+	fmt.Printf("  资源：rw/panel/ctrlstate=motoron  rw/panel/speedratio=100  rw/panel/opmode=AUTO  rw/rapid/execution=stopped\n")
+	fmt.Printf("  认证：HTTP Digest（MD5, qop=auth），默认凭据 %q / %q\n", abbsim.DefaultUser, abbsim.DefaultPass)
+	fmt.Println("  只读：模拟 4 个状态资源；写动作 / IO 信号 / RAPID 变量不模拟")
+	fmt.Println("  Ctrl+C 停止")
+	fmt.Printf("  自检：   uic -config examples/abb-rws-loopback.json（该示例指向 127.0.0.1:15023）\n")
+
+	<-ctx.Done()
+	_ = srv.Close()
+	slog.Info("sim_stopped")
+}
+
 func simMTConnect(addr string) {
 	srv, err := mtconnetsim.NewServer(addr)
 	if err != nil {
