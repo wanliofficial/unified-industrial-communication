@@ -1192,6 +1192,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     校验移除与 CRC 比较反转、ErrChecksum.Error 的 Want/Got 写反（原断言只验「两个数
     都在」，写反测不出，改为断言整串后转 CAUGHT）。包总覆盖率 **83.9%→100.0%**。
 
+  - **`codec/s7` 西门子 S7comm 编解码边角补强（质量补强，86.5%→99.8%）**：
+    S7（TPKT→COTP→S7 PDU 三层）既有测试钉了 COTP 连接请求/确认、建立通信、
+    读请求黄金帧与位地址、读写往返、ACK 错误字节、块目录与块属性、块上传
+    Start/Upload/End 的黄金帧与主要拒绝，但**TPKT 的短帧/版本/长度上下界/截断、
+    COTPConnectWith 的机架槽号钳制、Parse 的 CC/CR 拒绝与逐层长度校验、SetupParams
+    钳制、ParseSetupAck 上界钳制、BuildRead/BuildWrite 的入参校验（0 项/超 20 项/
+    字节地址越界/无效区/位写）、ItemError 的 Error/CodeText/Kind 全表、
+    ParseReadAck 的 Rosctr/参数/项头截断拒绝、ItemOf 的未知区/bool 位越界/非 bool
+    设位/显式长度，以及 USER_DATA 与块上传的 Rosctr/长度错误分支**没有逐一覆盖。
+    补 `s7_extra_test.go`：
+
+    - ParseTPKT：短帧、版本错、长度下界(<4)/上界(>8192)、声明超实际、成功剥离。
+    - COTPConnectWith：rack 越界(负/超 7)与 slot 越界(负/超 31)钳到默认，
+      上界 rack7/slot31 → TSAP 0x01FF。
+    - Parse：CC/CR 显式拒绝（断言文案，避免被后续协议 ID 检查掩盖）、COTP DT
+      过短、S7 头过短、协议 ID 错、Rosctr 头长不足（断言文案）、声明长度超实际。
+    - SetupParams 钳制（0/负/超 960 回落到 480，合法值原样）；ParseSetupAck
+      协商 1024 钳到 960、Rosctr/参数长度/功能码校验。
+    - BuildRead：0 项/21 项拒绝、20 项上界通过；validateItem 字节地址越界；
+      BuildWrite 无效区、位写的请求侧 TSBit 与数据区 RSBit/长度位=1/奇字节对齐。
+    - ItemError：七个返回码 + 未知码的文案与 driver.ErrorKind 映射全表，
+      Error() 整串断言。
+    - ParseReadAck：Rosctr、参数过短、功能码错、项头不足 4 字节。
+    - ItemOf：未知区、bool 位越界(8/-1)、非 bool 设 bit、string 显式长度。
+    - block.go：ParseUserData 的 Rosctr/空数据/数据<4/声明超实际；BuildStartUpload
+      的块类型/块号越界；ParseStartUpload/ParseUpload/ParseEndUpload 的 Rosctr 校验；
+      ParseUpload 数据<4。
+
+    变异体验证（30 个变异体各自变红、还原复绿）：TPKT 版本/长度范围/截断、机架槽号
+    钳制、CC/CR 拒绝、协议 ID、头长守卫、PDU 截断、SetupParams 钳制、SetupAck 上界
+    钳制与参数校验、读 0/超 20 项、字节地址范围、位写 want/传输尺寸、ItemError 文案/
+    CodeText/Kind、读应答 Rosctr/项头截断、ItemOf 非 bool 位/bool 位范围/显式长度/未知
+    区、USER_DATA Rosctr/空数据/短数据/超长声明、块类型/块号、上传三段 Rosctr 与数据
+    长度。1 处**不可达死代码**经变异确认：`ParseStartUpload` 里 `strconv.Atoi` 的报错
+    分支——5 位长度文本在前一循环已逐字符校验为 `'0'..'9'`，Atoi 恒不失败，如实记录、
+    不强行凑覆盖。包总覆盖率 **86.5%→99.8%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
