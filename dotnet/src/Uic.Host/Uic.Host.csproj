@@ -13,6 +13,7 @@
     <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
     <ProjectReference Include="..\Uic.Driver.Modbus\Uic.Driver.Modbus.csproj" />
     <ProjectReference Include="..\Uic.Driver.S7\Uic.Driver.S7.csproj" />
+    <ProjectReference Include="..\Uic.Driver.Mitsubishi\Uic.Driver.Mitsubishi.csproj" />
     <ProjectReference Include="..\Uic.Driver.OpcUa\Uic.Driver.OpcUa.csproj" />
     <ProjectReference Include="..\Uic.Driver.Mqtt\Uic.Driver.Mqtt.csproj" />
     <ProjectReference Include="..\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
