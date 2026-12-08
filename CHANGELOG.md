@@ -603,6 +603,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **点表策略漏配 DNP3 / MC / CoAP / ENIP / weconprivate 与 IEC 101/104 的 `step-command`**：
+  `PolicyFor` 只有各驱动**曾写过用例**的协议分支，新驱动落到「未知协议」的 `WidthExplicit`
+  兜底，症状与 4a02d31 那次七个 profile 驱动完全同源——DNP3 的 `analog-input:0`、
+  `binary-input:0` 因连字符区名不在 `splitRegisterPrefix` 全局并集里，被解析成**符号地址**
+  （驱动只收 register，直到 Open 才报 address_error），`counter:0` 报
+  `length is required for uint16`；MC 的 `d:0`/`m:0` 全部在导入期被拒（`zr`/`sw`/`sb`
+  还会变成符号地址）；IEC 101/104 的 `step-command:1` 被 `iecAreas` 白名单漏掉，导入直接失败。
+  修复：
+  - `dnp3` 策略 = `WidthNone + RegisterAreas`（对象类别含 `bi/dbi/bo/ctr/fctr/ai/ao` 别名）：
+    宽度由 ASDU 类型标识决定，地址里写 length/位号在导入期即拒（驱动也不读）。
+  - `mc` 策略 = `WidthRegisters + RegisterAreas + BitlessAreas`：字区 `d:100` 按 16 位字推导
+    （uint32=2），位区 `m:20` 的 bool 整点即一位，字区 bool 仍要求 `d:100.3`。
+  - `iecAreas` 补 `step-command`（驱动 `PointFields` 与 spec §3.10.9.5 一直列着它）。
+  - `coap` 显式「仅符号」；`weconprivate`（骨架）按寄存器占位（`WidthRegisters +
+    AnyRegisterArea + AnyAreaBitless`，区语义待厂商文档）；`enip` 显式拒绝文本地址——
+    CIP 标签名可含冒号（`Program:Main.Tag`），单行文本无法无歧义表达「标签名 + 元素偏移」，
+    与其生成 Open 期才失败的符号地址，不如导入期明确报错（请用 JSON/配置 API，spec §3.10.7.3）。
+  - 新增 `splitPolicyArea`：只按**本协议** `RegisterAreas` 识别全局并集之外的区名，因此
+    BACnet 的 `analog-input:1.present-value` 仍走对象解析，不被 DNP3 的区名吞掉。
+  新增守护测试 `internal/runtime/pointtable_test.go` 的 `TestPointFieldAreasParseAsRegister`：
+  对每个「只声明 register」的驱动，逐个把 `PointFields.address.area` 枚举值按文本地址解析，
+  必须得到 register——这类漂移不会被驱动回环测试发现（它们直接构造 `model.Address`，不走文本）。
+  变异体验证：删掉 `step-command` 白名单或 DNP3 分支，测试立即变红（DNP3 七个区 + IEC 101/104
+  两个区），还原复绿。`internal/pointtable` 另含 `TestParseAddressProtocolAreas`（正例）/
+  `TestParseAddressProtocolAreasRejects`（length/位号/非 register 种类）/
+  `TestParseAddressDNP3DoesNotStealObjectAreas`（BACnet 回归）。零 CGO、零依赖。
 - **新增寄存器 profile 驱动漏配点表策略，`uic import` 拒收基本地址**：`delta`/`wecon`/`xinje`/
   `vigor`/`inovancelink`/`ineasy`/`xininternalnet` 这七个驱动在 4a02d31 之后落地，但
   `internal/pointtable.PolicyFor` 没有为它们加分支，于是落到「未知协议」的 `WidthExplicit`

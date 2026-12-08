@@ -144,7 +144,7 @@ var (
 	// 类别。它们长得像寄存器区域，实际是应用层的对象类别——放在
 	// address.area 而不是另造字段，是为了让点表、北向、日志共用一种形状。
 	iecAreas = map[string]bool{
-		"ioa": true, "single-command": true, "double-command": true,
+		"ioa": true, "single-command": true, "double-command": true, "step-command": true,
 		"setpoint-float": true, "setpoint-scaled": true, "setpoint-normalized": true,
 	}
 	// mewAreas 是 Mewtocol 的区名：字区（dt/ld/fl）、接点区（x/y/r/l/t/c）、
@@ -276,6 +276,31 @@ var (
 	finsAliases = map[string]string{
 		"d": "dm", "w": "wr", "h": "hr", "a": "ar",
 	}
+	// dnp3Areas 是 DNP3 的对象类别（含驱动 normalizeArea 接受的别名）。
+	// 地址只表达「哪个类别的第几号对象」，值宽度由 ASDU 的类型标识决定。
+	// 连字符规范名不在全局区名并集里，由 splitPolicyArea 按本表补识别。
+	dnp3Areas = map[string]bool{
+		"binary-input": true, "bi": true, "binaryinput": true,
+		"double-bit-input": true, "dbi": true, "doublebitinput": true,
+		"binary-output": true, "bo": true, "binaryoutput": true,
+		"counter": true, "ctr": true, "counters": true,
+		"frozen-counter": true, "fctr": true, "frozen-counters": true, "frozencounter": true,
+		"analog-input": true, "ai": true, "analoginput": true,
+		"analog-output": true, "ao": true, "analogoutput": true,
+	}
+	// mcAreas / mcBitless：三菱 MC 3E 的软元件（与 mccodec.Areas() 一致）。
+	// 字区 d/w/r/zr/sd/sw/tn/cn 按字寻址；位区 m/x/y/b/f/l/sm/sb/s 整点
+	// 即一位，布尔量不带位号（字区上的 bool 仍必须给 `d:100.3`）。
+	mcAreas = map[string]bool{
+		"d": true, "w": true, "r": true, "zr": true, "sd": true, "sw": true,
+		"tn": true, "cn": true,
+		"m": true, "x": true, "y": true, "b": true, "f": true, "l": true,
+		"sm": true, "sb": true, "s": true,
+	}
+	mcBitless = map[string]bool{
+		"m": true, "x": true, "y": true, "b": true, "f": true, "l": true,
+		"sm": true, "sb": true, "s": true,
+	}
 )
 
 // PolicyFor 返回协议对应的地址策略。
@@ -319,6 +344,12 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 不在这一层校验 OID 的数值约束（首弧 0..2 等）：那是协议事实，
 		// 由驱动/AST 校验能给出更准确的信息；点表层只负责拒绝把它写成
 		// 寄存器或对象地址。
+		return AddressPolicy{AllowSymbol: true}
+	case "coap":
+		// CoAP 的资源就是一个 URI 路径（`sensors/temp`），资源之间没有
+		// 「区 + 偏移」的线性关系；值的宽度由 dataType 与资源自身的表示
+		// 决定，地址里不写 length。驱动只接受符号地址（见 PointFields 与
+		// Open 期的 kind 校验），因此这里也只放行符号。
 		return AddressPolicy{AllowSymbol: true}
 	case "focas", "euromap":
 		// FOCAS / Euromap 的 vendor codec 由合作方在**进程外 guest** 实现
@@ -419,6 +450,18 @@ func PolicyFor(protocol string) AddressPolicy {
 			Width: WidthRegisters, RegisterAreas: weconAreas,
 			BitlessAreas: weconBitless, AllowRegister: true,
 		}
+	case "weconprivate":
+		// 维控私有协议（D8126=01h）只有骨架、缺一手帧格式，驱动的 Open 一律
+		// 拒绝。这里的策略是**占位**而不是实现：按寄存器型软元件寻址、宽度
+		// 按 16 位字推导，区名用 AnyRegisterArea（私有协议的区语义未定，
+		// 不能像 wecon 那样给白名单，也不能不让人先写出点表）。
+		//
+		// 真正的区名集合、位寻址与字宽要等厂商规范；在拿到一手来源之前
+		// 驱动不会假装能连（不标 ✅）。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			AnyRegisterArea: true, AnyAreaBitless: true,
+		}
 	case "xinje":
 		// 信捷 XC/XD 的核心区（见 ADR-0008）：D 是字区，M/S/Y 线圈与 X
 		// 输入是位区（位区 bool 整点一位）。
@@ -472,6 +515,31 @@ func PolicyFor(protocol string) AddressPolicy {
 		// Host Link 上会被驱动切成更多次事务，而不是被拒绝。
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: finsAreas, AllowRegister: true,
+		}
+	case "dnp3":
+		// DNP3 的对象索引寻址：`analog-input:5`、`binary-input:0`
+		// （别名 `ai:5` / `bi:0` 与 JSON 配置同义）。
+		//
+		// 值宽度由 ASDU 的类型标识决定（点表的 dataType 选择用哪种变体），
+		// 地址里写 length 或位号都不表达协议事实，驱动也不读它们。因此用
+		// WidthNone：这两种写法在导入期就被拦下，而不是留到启动后每个周期
+		// 返回 address_error。连字符区名不在全局区名并集里，由
+		// splitPolicyArea 按本协议的 RegisterAreas 补识别。
+		return AddressPolicy{
+			Width: WidthNone, AllowRegister: true, RegisterAreas: dnp3Areas,
+		}
+	case "mc":
+		// 三菱 MC 3E 的软元件寻址：`d:100`、`m:20`。
+		//
+		// 字软元件（d/w/r/zr/sd/sw/tn/cn）按字寻址，与 Modbus 同语义：
+		// uint16 长度 1、uint32 长度 2。位软元件（m/x/y/b/f/l/sm/sb/s）
+		// 整点即一位，布尔量不带位号；字软元件上的 bool 必须写 `d:100.3`
+		// ——驱动没有「整个字当 bool」的读法（见 decodeSpan）。
+		//
+		// `zr`/`sw`/`sb` 不在全局区名并集里，由 splitPolicyArea 按本表补识别。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: mcAreas, BitlessAreas: mcBitless,
 		}
 	case "dlt645":
 		// 数据标识型寻址：`<DI>:0[:length]`，DI 是手册顺序的 8 位十六进制。
@@ -558,6 +626,17 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 写 length 没有意义。selector / index / length 也一律无意义：一条
 		// `/current` 已经覆盖全设备，不需要按字段下钻，也不需要下标。
 		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
+	case "enip":
+		// CIP 显式报文用「标签名 + 元素偏移」寻址：address.area 是标签名、
+		// offset 是元素号（spec §3.10.7.3）。标签名可以含冒号（程序域标签
+		// `Program:Main.Tag`），与「区名:偏移」的寄存器语法天然冲突，单行
+		// 文本没有无歧义的方式同时表达标签名与元素偏移。
+		//
+		// 因此点表 CSV 不提供 ENIP 的文本语法：这里一律拒绝，让导入期就
+		// 明确失败；否则纯标签会被解析成符号地址，直到驱动 Open 才报
+		// 「address.area (tag name) required」，把错误推迟到现场。ENIP 点位
+		// 请用 JSON / 配置 API 写（字段含义见上述 spec 节）。
+		return AddressPolicy{Width: WidthNone}
 	case "abb-rws":
 		// RWS 资源路径寻址：`Address.Path` 就是控制器的资源路径（如
 		// `rw/panel/ctrlstate`、`rw/rapid/execution`），驱动据此 GET
@@ -723,6 +802,15 @@ func ParseAddressWithLength(expr string, dt model.DataType, protocol string, len
 				return parseRegister(area, 0, rest, dt, pol, length)
 			}
 		}
+		// 协议专属区名：RegisterAreas 里显式列出、但不在全局并集里的名字
+		// （DNP3 的 `analog-input`、MC 的 `zr`/`sw`/`sb`）。只认本协议自己
+		// 声明的集合，因此不会把 BACnet 的 `analog-input:1.present-value`
+		// 误吞成寄存器地址——BACnet 策略没有 RegisterAreas，走对象解析。
+		if pol.AllowRegister && pol.RegisterAreas != nil {
+			if area, rest, ok := splitPolicyArea(expr, pol.RegisterAreas); ok {
+				return parseRegister(area, 0, rest, dt, pol, length)
+			}
+		}
 	}
 
 	if a, ok, err := parseObjectAddress(expr); ok {
@@ -883,6 +971,27 @@ func splitRegisterPrefix(expr, protocol string) (area string, db int, rest strin
 		}
 	}
 	return "", 0, "", false
+}
+
+// splitPolicyArea 识别「协议策略自己列出、但不在全局区名并集里」的区名。
+//
+// 全局并集 splitRegisterPrefix 只知道跨协议共用、无连字符的常见区名。DNP3
+// 的对象类别是 `analog-input` / `binary-input` 这类带连字符的规范名，MC 的
+// `zr`/`sw`/`sb` 也不在并集里。若不按协议补一刀，这些地址会落到符号解析，
+// 表现为「导入看似成功、启动后每个周期 address_error」。
+//
+// 只认本协议 RegisterAreas 声明的名字：BACnet 的 `analog-input:1.present-value`
+// 因此不受影响（BACnet 策略没有 RegisterAreas，走对象解析）。
+func splitPolicyArea(expr string, areas map[string]bool) (area, rest string, ok bool) {
+	colon := strings.IndexByte(expr, ':')
+	if colon <= 0 {
+		return "", "", false
+	}
+	head := strings.ToLower(strings.TrimSpace(expr[:colon]))
+	if !areas[head] {
+		return "", "", false
+	}
+	return head, expr[colon+1:], true
 }
 
 // splitAnyArea 识别「自由区名」协议（AnyRegisterArea）的 `area:rest`。

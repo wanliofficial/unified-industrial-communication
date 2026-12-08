@@ -2249,3 +2249,95 @@ func TestPolicyForFocasEuromap(t *testing.T) {
 		t.Fatal("unknown protocol should require explicit length for uint16 register (control)")
 	}
 }
+
+// 每个注册驱动的「对象类别 / 软元件」都必须能被点表文本地址识别成它声明
+// 的 kind。DNP3 的连字符区名（`analog-input`）与 MC 的 `zr`/`sw`/`sb`
+// 曾漏在全局区名并集之外：导入看似成功，实际生成符号地址，直到驱动
+// Open 才报 address_error；IEC 101/104 的 `step-command` 也漏在策略白名单
+// 里，导入直接失败。这一组用例钉住这些协议的文本地址形态。
+func TestParseAddressProtocolAreas(t *testing.T) {
+	cases := []struct {
+		name     string
+		protocol string
+		expr     string
+		dt       model.DataType
+		want     string
+	}{
+		{"dnp3 binary input", "dnp3", "binary-input:0", model.TypeBool, "binary-input:0:0"},
+		{"dnp3 alias ai", "dnp3", "ai:5", model.TypeFloat32, "ai:5:0"},
+		{"dnp3 counter", "dnp3", "counter:0", model.TypeUint32, "counter:0:0"},
+		{"dnp3 frozen counter", "dnp3", "frozen-counter:0", model.TypeUint32, "frozen-counter:0:0"},
+		{"mc word d", "mc", "d:100", model.TypeUint32, "d:100:2"},
+		{"mc word tn", "mc", "tn:0", model.TypeUint16, "tn:0:1"},
+		{"mc bit m", "mc", "m:20", model.TypeBool, "m:20:1"},
+		{"mc bit y", "mc", "y:31", model.TypeBool, "y:31:1"},
+		{"mc zr", "mc", "zr:0", model.TypeUint16, "zr:0:1"},
+		{"mc sw", "mc", "sw:0", model.TypeUint16, "sw:0:1"},
+		{"mc sb", "mc", "sb:0", model.TypeBool, "sb:0:1"},
+		{"mc word bit", "mc", "d:5.3", model.TypeBool, "d:5.3:1"},
+		{"iec101 step command", "iec101", "step-command:1", model.TypeUint16, "step-command:1:0"},
+		{"iec104 step command", "iec104", "step-command:1", model.TypeUint16, "step-command:1:0"},
+		{"coap resource", "coap", "sensors/temp", model.TypeFloat32, "sensors/temp"},
+		{"weconprivate placeholder", "weconprivate", "d:0", model.TypeUint16, "d:0:1"},
+		{"weconprivate bitless bool", "weconprivate", "x:0", model.TypeBool, "x:0:1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := ParseAddress(tc.expr, tc.dt, tc.protocol)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got := a.Canonical(); got != tc.want {
+				t.Fatalf("canonical = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseAddressProtocolAreasRejects(t *testing.T) {
+	cases := []struct {
+		name     string
+		protocol string
+		expr     string
+		dt       model.DataType
+		want     string
+	}{
+		// DNP3 的宽度由 ASDU 类型标识决定，地址里写 length/位号都不表达协议事实。
+		{"dnp3 length", "dnp3", "counter:0:2", model.TypeUint32, "not expressed"},
+		{"dnp3 bit", "dnp3", "binary-input:0.1", model.TypeBool, "bit addressing is not used"},
+		{"dnp3 non-register kind", "dnp3", "step-command:1", model.TypeUint16, "does not accept symbol"},
+		// MC 字区上的 bool 必须给位号（驱动做「读整字 → 改目标位」的 RMW）。
+		{"mc bool on word needs bit", "mc", "d:5", model.TypeBool, "needs a bit"},
+		{"mc unknown area", "mc", "q:0", model.TypeUint16, "does not accept symbol"},
+		// CoAP 只接受资源路径；把 Modbus 区名贴过来应当在导入期就拦下。
+		{"coap register", "coap", "holding:0", model.TypeUint16, "does not accept register"},
+		// ENIP 的标签名可含冒号，单行文本无法无歧义表达，导入期明确拒绝。
+		{"enip plain tag", "enip", "DINT_TAG", model.TypeUint16, "does not accept symbol"},
+		{"enip register", "enip", "holding:0", model.TypeUint16, "does not accept register"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseAddress(tc.expr, tc.dt, tc.protocol)
+			if err == nil {
+				t.Fatalf("want error containing %q, got nil", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want contains %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// 补充识别「协议自己有、全局并集没有」的区名时，不能把 BACnet 的
+// `analog-input:1.present-value` 误吞成寄存器地址（BACnet 走对象解析）。
+func TestParseAddressDNP3DoesNotStealObjectAreas(t *testing.T) {
+	for _, proto := range []string{"bacnet", "bacnet-mstp"} {
+		a, err := ParseAddress("analog-input:1.present-value", model.TypeFloat32, proto)
+		if err != nil {
+			t.Fatalf("%s object address: %v", proto, err)
+		}
+		if a.Kind != model.AddressObject {
+			t.Fatalf("%s kind = %s, want object", proto, a.Kind)
+		}
+	}
+}
