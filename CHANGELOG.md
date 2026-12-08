@@ -1229,6 +1229,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     分支——5 位长度文本在前一循环已逐字符校验为 `'0'..'9'`，Atoi 恒不失败，如实记录、
     不强行凑覆盖。包总覆盖率 **86.5%→99.8%**。
 
+  - **`codec/ads` 倍福 ADS/AMS 编解码边角补强（质量补强，87.2%→100.0%）**：
+    ADS（AMS/TCP 三层、全线小端）既有测试钉了 NetId 解析、HandleByName 金帧、
+    各类帧往返、Decode/FrameLen 的下界与长度一致性、ParseRead/Write/DeviceInfo/
+    ReadState 的正路与主要错误码、Code 分类全表，但**State.String 的 20 个命名状态
+    与未知兜底、Command.String 的 Invalid、MustParseNetID 的 panic、Decode 的 AMS
+    长度上界、FrameLen 的 reserved 校验、ParseReadDeviceInfo 的过短与错误码分支、
+    ParseReadState 的过短**没有逐一覆盖。补 `ads_extra_test.go`：
+
+    - State.String：逐个钉住 Invalid…Exception 共 20 个状态名，外加未知 `State(99)`。
+    - Command.String：命令 0 → "Invalid"（其余命名由既有循环覆盖）。
+    - MustParseNetID：非法输入必须 panic（用 recover 断言）。
+    - Decode：AMS 长度 > MaxDatagram 在分配前拒绝（断言 "exceeds" 文案，避免被
+      后续「长度与实际不符」检查掩盖）。
+    - FrameLen：reserved 非 0 拒绝（length 填成合法值，使去掉 reserved 校验会放行）。
+    - ParseReadDeviceInfo：result 不足 4 字节报错、错误码非 0 时只有 4 字节的合法
+      错误应答不判畸形、result 为 0 但不足 24 判畸形。
+    - ParseReadState：result 不足 4 字节报错。
+    - cString：无 NUL 全取、NUL 截断、尾部空格去除。
+
+    变异体验证（10 个变异体各自变红、还原复绿）：State.String 的 Stop/Exception 文案
+    与未知兜底、Command.String 的 Invalid、MustParseNetID 不 panic、Decode 的 AMS 上界、
+    FrameLen 的 reserved 校验、ParseReadDeviceInfo 的过短与错误码分支、ParseReadState
+    的过短。其中 Decode 上界与 FrameLen reserved 两处原断言只验「报错」、被后续检查
+    掩盖，改为断言文案/填入合法长度后转 CAUGHT。包总覆盖率 **87.2%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
