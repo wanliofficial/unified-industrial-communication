@@ -1027,6 +1027,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     Encode scaled 夹紧、`encodeFloat16` 的 error 路径（数值已校准到溢出阈值之下）、
     `beInt` 空切片防御。
 
+  - **`codec/snmp` v1/v2c/v3 编解码边角补强（质量补强，79.7%→93.9%）**：
+    SNMP 纯函数编解码既有测试钉了 v2c/v1 金帧（Get/Response）、整数/无符号/OID 编解码
+    金帧、OID 字典序/首子标识符 uint64 边界/128 弧上限/GetBulk 负计数拒绝、Build/Parse
+    拒绝表、varbind 数量上限、异常 varbind、Unsigned32 共用 0x42 标签、String 值、
+    RFC 3414 的 MD5/SHA-1 密钥派生向量、三安全级别 v3 往返与篡改检测/时间窗口/Report 分类，
+    但**类型枚举的每种取值与编码/解析分支、PDU 构造助手的入参校验与错误路径、OID/BER 辅助
+    方法的边界、USM 的 SHA-2 与多算法协议名/加密往返/解密错误路径、v3 的 BuildV3 校验表与
+    Parse/ParseV3 的畸形报文包裹分支**没有逐一走一遍——而这些正是「一条报文解成什么类型/
+    过不过校验」的唯一裁决点。补六个测试文件 `value_extra_test.go` /
+    `snmp_extra_test.go` / `oid_extra_test.go` / `ber_extra_test.go` / `usm_extra_test.go` /
+    `v3_extra_test.go` 与手工拼接畸形报文的 `snmp_craft_test.go`：
+
+    - 值层：`Type.String()` 全表（13 种 + 未知十六进制兜底）、`IsException`、`Value.String()`
+      各类型（含 Opaque 可打印/二进制、未知类型十六进制兜底）、`encodeValue`/`parseValue`
+      每种可编码类型的往返（tag 头校验）、各类型编码/解析错误（IpAddress 非 4 字节、32/64
+      位越界、NULL/异常标记带内容、未分配标签 0x47）、`ErrorStatus.String()` 全表 + 未知兜底 +
+      `Kind()`/`Temporary()` 边界、`ParseErrorStatus`/`IsZeroOID`、`ExceptionKind`。
+    - PDU：`Version`/`PDUType`/`AuthProtocol`/`PrivProtocol`/`ReportKind` 的 String 全表 +
+      未知兜底、`PDUType.IsRequest`、`NewRequestPDU`/`NewSetPDU` 的入参校验与拒绝、
+      `GetRequest`/`GetNextRequest`/`SetRequest`/`GetBulkRequest` 空 OID/varbind 拒绝 +
+      往返、`PeekVersion` 的顶层非 SEQUENCE/版本非 INTEGER 分支。
+    - OID/BER：`MustParseOID` panic、`Validate` 各拒绝（弧数/弧数上限/首弧/次弧）+ 首弧 2
+      无次弧上界 + 恰好 128 弧合法、`Compare` 相等/前缀/分歧弧、非 `nil` OID 的 `Clone`
+      独立副本、空 OID String、BER `reader.tlv` 多字节标签拒绝 + 长度超缓冲（经完整路径）、
+      `length` 的 indefinite/过长/非最短形式、`appendLength` 长短形式、`decodeInt`/`decodeUnsigned`
+      的 1..8/9 字节边界与符号扩展/前导零。
+    - USM：`AuthProtocol`/`PrivProtocol` String 全表、各认证算法 `authDigest` 长度与可复现
+      （SHA-2 系列往返）、AES-192/AES-256 加密往返 + 密文不等明文、加密/解密错误入参
+      （PrivNone/短密钥/DES salt·boots·8 倍数/AES salt）、`PrivKeyLen`/`saltLen`、
+      `PasswordToKey`/`LocalizeKey` 的空口令/空密钥/空 engineID/AuthNone 拒绝、`ValidateSecret`
+      8..64 边界。
+    - v3：`BuildV3` 校验表（sec model/msgID=0/maxSize<484/空 engineID 带认证/engineID 5..32
+      边界/priv 无 auth/auth 无 key/priv 无 key）、`MsgFlags` 三位读取器 + String "none" 兜底 +
+      安全级别命名、`VerifyV3` 的 AuthNone 放行 + authParameters 长度不符、`ParseV3` 的
+      encrypted/plaintext 双分支 + 解密往返 + 尾随字节/version tag/msgGlobalData tag/msgFlags
+      长度/reserved bits/priv 无 auth 拒绝、`decodeHeaderData` 各校验分支。
+    - 畸形报文（手工拼接，覆盖 `Parse`→`parsePDU`/`parseVarbind` 的错误包裹）：各字段非
+      INTEGER、request-id 越界、error-status/index 负数、varbind 列表缺失/非 SEQUENCE、GetBulk
+      非-repeaters 非 INTEGER、`parseVarbind` 的 name 非 OID/值带尾随字节、`ParseV3` 的
+      truncated/version/header/msgData 错误。
+
+    变异体验证（20 个变异体各自变红、还原复绿）：BER 最短补码去符号位、encodeUnsigned
+    去高位补 0x00、appendLength 长形式长度标记 off-by-one、decodeInt 8→9 字节上限、
+    OID 首子标识符 40→41（编码与解码两侧）与首弧>2 钳制、OID 128 弧上限（Validate 与解码）、
+    parsePDU 的 error-status/index 负数与 request-id 32 位范围、varbind 数量上限 off-by-one、
+    Parse 的 version-tag 与尾随字节、值层的 Counter32 32 位溢出与 IpAddress 4 字节校验、
+    USM 的 MD5/SHA-1 与 SHA-256/SHA-512 摘要长度、SHA-1 的 Hash 构造、DES saltLen 4→8、
+    空口令/空密钥/空 engineID 拒绝、ValidateSecret 8/64 边界、v3 的 secModel/msgMaxSize/
+    reserved bits/msgFlags 长度/engineID 上界/priv 无 auth 校验。1 个**不可达死代码**如实记录：
+    `authDigest` 的 `len(sum) < n`（HMAC 各算法输出长度恒 ≥ DigestLen，永不触发）。补测后
+    版本标签与 engineID 上界两处变异体由 NOT_CAUGHT 转 CAUGHT（各补一条断言）。包总覆盖率
+    **79.7%→93.9%**；剩余约 60 处均为**加密/解密错误包裹与 BuildV3 摘要双构造等防御分支**，
+    经逐一甄别多为不可达或需构造成本极高的畸形输入，如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
