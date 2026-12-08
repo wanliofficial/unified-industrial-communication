@@ -255,6 +255,25 @@ func TestBufHandlerGroupsAndLevels(t *testing.T) {
 	}
 }
 
+// TestWireAttrFlattensGroupAndDropsEmpty 覆盖跨进程日志属性的三处易错分支：
+// group 值要展平成 `k=v k2=v2`（驱动常用 slog.Group 打结构化字段）、Any 值用
+// fmt 呈现、空键属性直接丢弃（slog 的零值 Attr 不是「一条空属性」而是「什么都不是」）。
+func TestWireAttrFlattensGroupAndDropsEmpty(t *testing.T) {
+	got := wireAttr(slog.Group("g", "a", 1, "b", "x"))
+	if got.Key != "g" || got.Val != "a=1 b=x" {
+		t.Fatalf("group flatten = %+v, want {g a=1 b=x}", got)
+	}
+	if v := valueString(slog.Any("k", []int{1, 2}).Value); v != "[1 2]" {
+		t.Fatalf("any value = %q, want %q", v, "[1 2]")
+	}
+	if out := appendWireAttr(nil, WireAttr{}); len(out) != 0 {
+		t.Fatalf("empty attr should be dropped, got %v", out)
+	}
+	if out := appendWireAttr(nil, WireAttr{Key: "k", Val: "v"}); len(out) != 1 || out[0].Val != "v" {
+		t.Fatalf("non-empty attr should be appended, got %v", out)
+	}
+}
+
 // TestReplayPreservesTimeAndFiltersLevel 钉住宿主侧两条纪律：原始时刻 + 级别过滤。
 func TestReplayPreservesTimeAndFiltersLevel(t *testing.T) {
 	cap := newCapLog(slog.LevelWarn)

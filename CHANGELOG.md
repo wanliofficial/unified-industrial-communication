@@ -574,6 +574,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   均为 `io.Copy`/open 后 `Stat`/`filepath.Abs` 失败等需 mock `os` 才能触发的 OS 错误注入路径，
   用真实文件无法构造，诚实地留空。`make check`（`build vet fmt race`）EXIT=0、160 包全绿、
   race 干净。零 CGO、零第三方依赖。
+- **进程外驱动的跨进程契约/guest 纯函数补齐进程内覆盖（质量补强）**：`internal/driverproc`
+  的 `wire.go` 契约转换与 `guest.go` 的若干 helper 平时只在子进程里被走到（逐包覆盖率
+  统计不到），但它们决定「错误分类 / 读请求 / 返回值」能否无损穿越进程边界——一个字段
+  漏映射就是线上静默丢点位或重试/熔断判断失真。补单测把它们从 0% 打到 100%：
+  - `TestWireErrorToError` / `TestWireErrorFromErr` / `TestAsErr`：nil 投影、普通 error
+    分类回落 `internal`、`*driver.OpError` 的 Kind/Temporary 即使被 `%w` 包裹也能提取，
+    `wire.go` 错误投影全链路 100%。
+  - `TestFromWireSpansRoundTrip` / `TestFromWireWriteReqsRoundTrip` / `TestMarshalValueIsIdentity`：
+    与已覆盖的 `toWire*` 做往返，钉住 Address/DataType/ByteOrder/Length/Value 逐字段
+    保真，`fromWireSpans`/`fromWireWriteReqs`/`MarshalValue` 均 0%→**100%**。
+  - `TestSamplesToWire` / `TestResultsToWire`：单点位错误按 Kind/Temporary 投影（失败点
+    分类必须穿越边界），0%→**100%**；`TestItoa`（含 `MaxUint64` 边界）、`TestNewConnID`
+    （唯一性 + `c` 前缀）、`TestServiceLookup`（命中/未命中）。
+  - `TestWireAttrFlattensGroupAndDropsEmpty`：`slog.Group` 值展平成 `k=v k2=v2`、Any 用
+    fmt 呈现、空键属性丢弃，`appendWireAttr`/`wireAttr`/`valueString` 27–66%→**100%**。
+  `driverproc` 包总覆盖率 71.3%→**78.7%**，`wire.go` 全部函数 100%。变异体验证：吞掉
+  `wireErrorFromErr` 的 Temporary、`fromWireSpans` 丢 ByteOrder、`samplesToWire` 丢 Err
+  投影、`appendWireAttr` 不丢空键、`valueString` 的 Any 加噪、`itoa` 取模写错——六个
+  变异体各自让对应用例变红，还原复绿（其中一个最初因把 `fmt` 唯一用处删掉而编译失败，
+  改成保留 fmt 的等价变异后正确变红）。`-race` 干净，零 CGO、零依赖。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
@@ -643,6 +663,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **`TestConnLimitRejectsBeyondMax` 高负载假红（拒绝日志在 conn.Close 之后才落）**：
+  `acceptLoop` 拒绝超限连接时先 `conn.Close()`、再 `s.log("opcua_conn_rejected", …)`；
+  客户端 `isClosedByPeer` 一读到 EOF 就断言「拒绝已被记录」，正好落在「已关闭、尚未
+  写日志」的窗口里——`make check` 满载时稳定报 `rejected connection not logged`，且
+  该分支的 `t.Fatalf("%v", logs)` 会对并发写入的 `logBuf` 做 reflect 读，被 `-race`
+  判成数据竞争。改为轮询等待日志落盘（判据不变：拒绝必须被记录），失败诊断用锁内
+  `snapshot()` 快照，避免与 `logf` 竞争。`-race -count=50` 全绿；删掉生产侧
+  `opcua_conn_rejected` 日志的变异体仍会让用例在 2s 超时后变红（防护未被削弱）。
 - **`TestDrainDiscardsStaleBytes` 高负载假红（固定 sleep 赌服务端已写残留）**：用例在 `Open` 后 `Sleep(20ms)` 就假定服务端已写好 `STALE`，满载时服务端协程可能尚未被调度，`Drain` 的 1ms 窗口扑空，把 `STALE` 留到读应答，报 `response = "STAL"`。改为由服务端在 `Write` 返回后 `close(staleWritten)`，测试事件同步等待；不再依赖固定 sleep。`-race -count=200` 全绿；把 `Drain` 改成 no-op 的变异体仍能变红（用例语义未被削弱）。
 - **`TestSubscribeCountsNotifications` 高负载假红（订阅计数与缓存更新之间的窗口）**：
   `subState.apply` 先持锁写本地表、解锁后才 `Counter("uic_driver_notifications_total")`，
