@@ -119,3 +119,32 @@ func TestReaderEOF(t *testing.T) {
 		t.Fatalf("Next on empty stream = %v, want io.EOF", err)
 	}
 }
+
+// Buffered 暴露尚未消费的残余字节数。Next 每次只按 1 字节从流里取，取到一整帧
+// 即停，因此返回一帧后残余恒为 0；未取过也是 0。
+func TestReaderBuffered(t *testing.T) {
+	want := AppendLRC([]byte{STX, '0', '1', '4', '0'})
+	r := NewReader(&fakeStream{buf: want})
+	if got := r.Buffered(); got != 0 {
+		t.Fatalf("Buffered() on fresh reader = %d, want 0", got)
+	}
+	got, err := r.Next()
+	if err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("frame = % X, want % X", got, want)
+	}
+	if got := r.Buffered(); got != 0 {
+		t.Fatalf("Buffered() after one frame = %d, want 0", got)
+	}
+}
+
+// 只收到半个帧（有 STX、无 ETX）时流就 EOF：必须把底层错误原样抛出，
+// 而不是无限等或当成一帧返回。
+func TestReaderPartialFrameEOF(t *testing.T) {
+	r := NewReader(&fakeStream{buf: []byte{STX, '0', '1'}})
+	if _, err := r.Next(); err != io.EOF {
+		t.Fatalf("Next on partial frame = %v, want io.EOF", err)
+	}
+}

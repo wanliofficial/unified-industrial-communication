@@ -709,6 +709,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   必存在时恒假；`unsupported command` 因 `isKnownCommand` 放行的命令在 `switch` 全被处理），
   如实记录、不强行凑覆盖。
 
+- **`codec/facon` 主站↔从站对称性、地址文法与错误码补强（质量补强，64.9%→98.6%）**：
+  永宏 FATEK FACON（全 ASCII 帧）此前只覆盖主站组帧/解应答的金帧，从站侧
+  （`ParseRequest`/`BuildResponse`/`BuildErrorResponse`）、地址文法（`ParseBitAddress`/
+  `ParseWordAddress`/`FormatBitAddress`/`FormatWordAddress`/`parseDecDigits`）、区表与键
+  （`Areas`/`Keys`）、计数（`ParseCount`）、错误码（`ErrorCode.Error`/`Text`）与分帧
+  `Buffered`/半帧 EOF 均为 0% 或半覆盖。补两个测试文件：
+  - `facon_slave_test.go`：每条 `Build*` 请求（40 状态、41 RUN/STOP、44 读位、45 写位、
+    46 读字、47 写字）→ `ParseRequest` 往返逐字段保真（站号十六进制、计数在地址前、字高
+    字节在前）；`BuildResponse`/`BuildErrorResponse` → `ParseResponse` 往返（含 LRC 手算
+    整帧对照）；两侧 fail-closed（过短、坏 STX、缺 ETX、LRC 不符、站号非十六进制、应答
+    正文空无错误码）；`ParseBitAddress`/`ParseWordAddress` 全部文法分支（RT 最长前缀、
+    `WX0008` 按字、缺数字、非十进制、区型不符、未知区码、超 int 溢出）；`FormatWordAddress`
+    的防御分支（手工畸形 Area 的「区码过长」「位区不可按字」，正常 Area 不可达）；
+    `ParseCount`（含 `00`→0 的调用方约定）、`Areas`/`Keys` 顺序与拷贝语义；`Build*` 参数
+    越界、区型不符、站号 255、正文超 `MaxData` 的错误路径；`FrameLen` 超 `MaxFrame`；
+    `ChecksumError.Error()`（含短帧兜底与携带值/计算值）、`DecodeWords` 高字节坏数据、
+    `parseHexByte` 长度守卫。金帧 LRC 由厂商手册原样给出，不靠被测代码自证。
+  - `io_test.go`（追加）：`Buffered()`（新 `Reader` 与取帧后均为 0）、半帧（有 STX 无 ETX）
+    即流 EOF 时原样抛出底层错误。
+  变异体验证：`wordAddress` 宽度守卫 `<1→<0`、`ParseWordAddress` 最长前缀排序 `>/<`、
+  `DecodeWords` 高低字节互换、`ParseCount` 把 `00` 当 256、`parseHexByte` 长度守卫
+  `!=2→>2`、`request` 正文上限 `>→>=`、`LRC` 漏算 STX——七个变异体各自变红、还原复绿。
+  包总覆盖率 **64.9%→98.6%**；剩余 3 处是**不可达死代码**：`Lookup` 的
+  `strings.EqualFold(a.Code, name)`（`lower(Code)==Key` 使 `a.Key==key` 必先命中）、
+  `validateFrame` 的 body-too-short（`len(raw)≥MinFrame` 已蕴含 `len-3≥MinFrame-3`）、
+  `Reader.Next` 的 `start > 0`（`ReadFull(1)` 每次至多 1 字节且无 STX 即清空缓冲，循环顶
+  缓冲区要么空要么以 STX 起头，`start` 只能是 -1/0）。如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
