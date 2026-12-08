@@ -889,6 +889,14 @@ type ExtDriver struct {
 	PubKey string `json:"pubkey,omitempty"`
 	// SigFile 是 detached 签名文件的路径（相对于 Dir，或绝对路径）。与 PubKey 成对。
 	SigFile string `json:"sigfile,omitempty"`
+	// Manifest 是驱动包清单路径（相对于 Dir，或绝对路径）。非空表示按清单校验：
+	// 用 PubKey 验清单签名、校验 driverId 与通道协议一致、协议契约版本/平台/
+	// 主机版本区间兼容、清单声明的二进制摘要与实际执行文件一致。与 SHA256/
+	// SigFile 互斥（清单模式自带摘要与签名），但必须同时给出 PubKey 作为信任根。
+	Manifest string `json:"manifest,omitempty"`
+	// ManifestSig 是清单 detached 签名路径（相对于 Dir，或绝对路径）。空表示
+	// 用 <Manifest>.sig。仅当 Manifest 非空时有意义。
+	ManifestSig string `json:"manifestSig,omitempty"`
 }
 
 // Channel 是一条物理或逻辑链路，是并发与故障的边界。
@@ -997,8 +1005,23 @@ func (c Channel) Validate() error {
 				return fmt.Errorf("channel %q: ext.sha256 must be hex: %v", c.ID, err)
 			}
 		}
-		if (c.Ext.PubKey == "") != (c.Ext.SigFile == "") {
+		if c.Ext.Manifest == "" && (c.Ext.PubKey == "") != (c.Ext.SigFile == "") {
 			return fmt.Errorf("channel %q: ext.pubkey and ext.sigfile must be given together", c.ID)
+		}
+		if c.Ext.Manifest != "" {
+			// 清单模式：签名材料在清单里，PubKey 是信任根；SHA256/SigFile 会
+			// 与清单声明打架（两套摘要/签名各说各话），一律拒绝混用。
+			if c.Ext.PubKey == "" {
+				return fmt.Errorf("channel %q: ext.manifest requires ext.pubkey as trust anchor", c.ID)
+			}
+			if c.Ext.SHA256 != "" {
+				return fmt.Errorf("channel %q: ext.manifest and ext.sha256 are mutually exclusive", c.ID)
+			}
+			if c.Ext.SigFile != "" {
+				return fmt.Errorf("channel %q: ext.manifest and ext.sigfile are mutually exclusive (the manifest carries the signature)", c.ID)
+			}
+		} else if c.Ext.ManifestSig != "" {
+			return fmt.Errorf("channel %q: ext.manifestSig requires ext.manifest", c.ID)
 		}
 		if c.Ext.PubKey != "" {
 			if _, err := hex.DecodeString(c.Ext.PubKey); err != nil {

@@ -22,10 +22,14 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+
+	"uic/internal/driverpkg"
 )
 
 // verifyBinary 在 fork/exec 之前校验将运行的可执行文件。opt 携带期望摘要或验签材料。
@@ -34,6 +38,10 @@ import (
 // 文件——校验对象即运行对象，杜绝「校验 A、运行 B」的 TOCTOU 错觉（在 exec 解析到
 // 实际执行的这一步，路径已定）。
 func verifyBinary(path string, opt Options) error {
+	// 清单模式优先：它同时覆盖验签、驱动 ID 绑定、兼容性与二进制摘要。
+	if opt.Manifest != "" {
+		return verifyByManifest(path, opt)
+	}
 	// 二者都空：不校验。显式告警而非静默通过。
 	if opt.SHA256 == "" && opt.PubKey == "" {
 		if opt.Log != nil {
@@ -82,15 +90,10 @@ func verifyByDigest(path, wantHex string) error {
 //
 // sigPath 相对 dir（子进程工作目录）解析，也接受绝对路径——与配置里 Dir 的语义对齐。
 func verifyBySignature(path, pubHex, sigFile, dir string) error {
-	pubBytes, err := hex.DecodeString(pubHex)
+	pub, err := decodePublicKey(pubHex, "ext.pubkey")
 	if err != nil {
-		return fmt.Errorf("driverproc: ext.pubkey is not valid hex: %w", err)
+		return err
 	}
-	if len(pubBytes) != ed25519.PublicKeySize {
-		return fmt.Errorf("driverproc: ext.pubkey must be %d bytes, got %d",
-			ed25519.PublicKeySize, len(pubBytes))
-	}
-	pub := ed25519.PublicKey(pubBytes)
 
 	sigPath := sigFile
 	if !filepath.IsAbs(sigPath) {
@@ -110,4 +113,79 @@ func verifyBySignature(path, pubHex, sigFile, dir string) error {
 		return fmt.Errorf("driverproc: ed25519 signature verification failed for %q (refusing to run)", path)
 	}
 	return nil
+}
+
+// verifyByManifest 按驱动包清单校验将运行的可执行文件：清单验签（信任根 =
+// ext.pubkey）→ 驱动 ID 绑定 → 协议/平台/主机版本兼容性 → 二进制摘要 →
+// 「清单声明的文件 == 实际 exec 的文件」。任一步失败都拒绝拉起。
+//
+// DriverID 绑定是这里独有的价值：SHA256/裸验签只能证明「这个文件可信」，
+// 不能证明「它确实是当前通道声明的那个协议驱动」。一个签过名的 modbus 驱动
+// 被配到 focas 通道上，裸验签会放行，清单模式不会。
+func verifyByManifest(path string, opt Options) error {
+	if opt.PubKey == "" {
+		return errors.New("driverproc: ext.manifest requires ext.pubkey as verification trust anchor")
+	}
+	pub, err := decodePublicKey(opt.PubKey, "ext.pubkey")
+	if err != nil {
+		return err
+	}
+	dir := opt.Dir
+	if dir == "" {
+		// ext.dir 未配置时：绝对清单路径隐含了包目录（清单与二进制同目录）；
+		// 相对清单则按当前目录解析，与 exec 的相对路径规则一致。
+		if filepath.IsAbs(opt.Manifest) {
+			dir = filepath.Dir(opt.Manifest)
+		} else {
+			dir = "."
+		}
+	}
+	pkg, err := driverpkg.Load(driverpkg.VerifyOptions{
+		Dir:              dir,
+		ManifestPath:     opt.Manifest,
+		SignaturePath:    opt.ManifestSig,
+		PublicKey:        pub,
+		ExpectedDriverID: opt.ProtocolID,
+		Host: driverpkg.HostInfo{
+			Version:         opt.HostVersion,
+			OS:              runtime.GOOS,
+			Arch:            runtime.GOARCH,
+			ProtocolVersion: ProtocolVersion,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("driverproc: driver package check: %w", err)
+	}
+	// exec.Cmd.Path 若为相对路径，是相对 Dir 解析的（见 os/exec 文档）；这里
+	// 用同一规则还原，确保 BindsTo 比较的正是子进程将执行的那个文件。
+	execPath := path
+	if !filepath.IsAbs(execPath) {
+		if opt.Dir != "" {
+			execPath = filepath.Join(opt.Dir, execPath)
+		} else if abs, aerr := filepath.Abs(execPath); aerr == nil {
+			execPath = abs
+		}
+	}
+	if err := pkg.BindsTo(execPath, dir); err != nil {
+		return fmt.Errorf("driverproc: %w", err)
+	}
+	if opt.Log != nil {
+		opt.Log.Info("driverproc_package_verified",
+			"driver", pkg.Manifest.DriverID, "version", pkg.Manifest.Version,
+			"protocolVersion", pkg.Manifest.ProtocolVersion, "manifest", pkg.ManifestPath)
+	}
+	return nil
+}
+
+// decodePublicKey 解析十六进制 ed25519 公钥并校验长度。
+func decodePublicKey(pubHex, field string) (ed25519.PublicKey, error) {
+	pubBytes, err := hex.DecodeString(pubHex)
+	if err != nil {
+		return nil, fmt.Errorf("driverproc: %s is not valid hex: %w", field, err)
+	}
+	if len(pubBytes) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("driverproc: %s must be %d bytes, got %d",
+			field, ed25519.PublicKeySize, len(pubBytes))
+	}
+	return ed25519.PublicKey(pubBytes), nil
 }

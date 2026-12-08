@@ -68,6 +68,9 @@ func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driv
 			return nil, httpapi.Errf(500, "runtime.ext_unavailable", "channel %q: driver process manager not initialized", ch.ID)
 		}
 		opt := extDriverOptions(ch)
+		// 主机版本供驱动包清单做 minHost/maxHost 兼容性判断；dev 构建的
+		// "dev" 无法解析为语义版本，清单校验会跳过区间检查（摘要/签名仍强制）。
+		opt.HostVersion = rt.version.Version
 		// 宿主日志只带「通道/协议」级属性，绝不带设备级：一个子进程按
 		// (protocol, command) 复用给多个设备，若把首个设备的 ID 固化成宿主的
 		// logger 属性，其余设备回传的日志就会被贴上错的 device 标签。设备归属
@@ -92,12 +95,14 @@ func resolveDriver(rt *Runtime, dev model.Device, ch model.Channel) (driver.Driv
 // 因此 resolveDriver 与 reconcileExtDrivers 必须用同一个构造函数，否则对账会算错键。
 func extDriverOptions(ch model.Channel) driverproc.Options {
 	return driverproc.Options{
-		Command: ch.Ext.Command,
-		Env:     ch.Ext.Env,
-		Dir:     ch.Ext.Dir,
-		SHA256:  ch.Ext.SHA256,
-		PubKey:  ch.Ext.PubKey,
-		SigFile: ch.Ext.SigFile,
+		Command:     ch.Ext.Command,
+		Env:         ch.Ext.Env,
+		Dir:         ch.Ext.Dir,
+		SHA256:      ch.Ext.SHA256,
+		PubKey:      ch.Ext.PubKey,
+		SigFile:     ch.Ext.SigFile,
+		Manifest:    ch.Ext.Manifest,
+		ManifestSig: ch.Ext.ManifestSig,
 	}
 }
 
@@ -162,7 +167,7 @@ func CheckDriverBindings(channels []model.Channel) error {
 // 默认不启用：`uic -check` 的定位是「纯静态校验、不拉起任何子进程」（CI 里不应
 // 因为一次 check 而启动第三方二进制）。仅在运维显式开启 `-check-ext` 时调用本函数；
 // mgr 由调用方持有并在结束后 Close，确保 check 退出不残留子进程。
-func CheckExtDriverBindings(ctx context.Context, channels []model.Channel, mgr *driverproc.Manager) error {
+func CheckExtDriverBindings(ctx context.Context, channels []model.Channel, mgr *driverproc.Manager, hostVersion string) error {
 	if mgr == nil {
 		return httpapi.Errf(500, "runtime.ext_unavailable", "driver process manager not initialized")
 	}
@@ -170,7 +175,9 @@ func CheckExtDriverBindings(ctx context.Context, channels []model.Channel, mgr *
 		if ch.Ext == nil {
 			continue
 		}
-		ad, err := mgr.Driver(ch.Protocol, extDriverOptions(ch))
+		opt := extDriverOptions(ch)
+		opt.HostVersion = hostVersion
+		ad, err := mgr.Driver(ch.Protocol, opt)
 		if err != nil {
 			return httpapi.Errf(422, "config.ext_driver",
 				"channel %q: start driver process %q: %v", ch.ID, ch.Protocol, err)

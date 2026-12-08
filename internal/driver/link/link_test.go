@@ -157,21 +157,27 @@ func TestOpenErrorClassification(t *testing.T) {
 
 // staleServer 在连接建立后先吐一段残留字节，然后等服务端收到请求，回一个
 // 固定应答。用来验证 Drain 的语义。
-func staleServer(t *testing.T, stale, reply []byte) (string, <-chan []byte) {
+func staleServer(t *testing.T, stale, reply []byte) (string, <-chan []byte, <-chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	got := make(chan []byte, 1)
+	// staleWritten 在残留字节 Write 返回后关闭。测试据此决定何时 Drain，
+	// 不再赌「20ms 一定够服务端跑完」——满载时服务端协程可能还没被调度，
+	// 固定 sleep 会让 Drain 扑空，把 STALE 留到读应答时变成假红。
+	staleWritten := make(chan struct{})
 	go func() {
 		defer func() { _ = ln.Close() }()
 		c, err := ln.Accept()
 		if err != nil {
+			close(staleWritten)
 			return
 		}
 		defer func() { _ = c.Close() }()
 		_, _ = c.Write(stale)
+		close(staleWritten)
 		buf := make([]byte, len(reply))
 		if _, err := io.ReadFull(c, buf); err != nil {
 			close(got)
@@ -181,20 +187,25 @@ func staleServer(t *testing.T, stale, reply []byte) (string, <-chan []byte) {
 		_, _ = c.Write(reply)
 	}()
 	t.Cleanup(func() { _ = ln.Close() })
-	return ln.Addr().String(), got
+	return ln.Addr().String(), got, staleWritten
 }
 
 // Drain 之后读到的必须是本轮应答，而不是上一轮的残留。
 func TestDrainDiscardsStaleBytes(t *testing.T) {
-	addr, got := staleServer(t, []byte("STALE"), []byte("PONG"))
+	addr, got, staleWritten := staleServer(t, []byte("STALE"), []byte("PONG"))
 	l, err := Open(context.Background(), Options{Proto: "test"}, tcpTransport(addr), time.Second, "dev1")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = l.Close() }()
 
-	// 让服务端的残留字节先到达。TCP 回环上这个间隔远小于 20ms。
-	time.Sleep(20 * time.Millisecond)
+	// 等残留字节确实写完（事件同步，不靠 sleep）：TCP 回环上 Write 返回时
+	// 数据已进入本端接收缓冲，紧接着 Drain 才能稳定读到它。
+	select {
+	case <-staleWritten:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not write stale bytes")
+	}
 	// 顺序必须是「先 Drain，再 SetDeadline」。反序会让 Drain 把本次事务的
 	// 截止时间压到现在，下一次 Write 直接 i/o timeout（见 Drain 的注释）。
 	if err := l.Drain(); err != nil {

@@ -1,4 +1,4 @@
-// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / release / version。
+// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / release / driverpkg / version。
 //
 //	uic -config config.json            # 前台运行
 //	uic run -config config.json        # 同上
@@ -246,6 +246,7 @@ var commands = map[string]func([]string){
 	"makepkg":            pkgCmd,
 	"upgrade":            upgradeCmd,
 	"release":            releaseCmd,
+	"driverpkg":          driverpkgCmd,
 }
 
 func usage() {
@@ -378,6 +379,8 @@ const usageText = `uic — 统一工业通信网关
   uic token [-name ops] [-role viewer|operator|admin] [-count N] [-json]
   uic release sign -dir dist -version 1.5.0 [-commit <sha>] -privkey <hex>
   uic release verify -dir dist -pubkey <hex> [-allow-unsigned] [-strict]
+  uic driverpkg sign -dir pkg -binary guest -driver focas -version 1.0.0 -privkey <hex>
+  uic driverpkg verify -dir pkg -pubkey <hex> [-driver focas] [-host-version 1.5.0]
   uic version
 
 参数:
@@ -689,7 +692,7 @@ func checkConfig(path string, checkExt bool) int {
 	// 且无论成败都回收子进程，避免 check 留下常驻进程。
 	if checkExt && hasExtChannels(f.Channels) {
 		mgr := driverproc.NewManager(nil)
-		cerr := uicruntime.CheckExtDriverBindings(context.Background(), f.Channels, mgr)
+		cerr := uicruntime.CheckExtDriverBindings(context.Background(), f.Channels, mgr, version)
 		_ = mgr.Close()
 		if cerr != nil {
 			fmt.Fprintf(os.Stderr, "配置校验失败（进程外驱动）: %v\n", cerr)

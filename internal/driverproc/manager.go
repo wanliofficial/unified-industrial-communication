@@ -106,15 +106,18 @@ func (m *Manager) KeepOnly(keep map[string]bool) []string {
 // managerKey 把「协议 + 完整启动参数」哈希成一个稳定键。
 func managerKey(protoID string, opt Options) string {
 	raw, _ := json.Marshal(struct {
-		Proto   string
-		Command []string
-		Env     []string
-		Dir     string
-		SHA256  string
-		PubKey  string
-		SigFile string
-		Network string
-	}{protoID, opt.Command, opt.Env, opt.Dir, opt.SHA256, opt.PubKey, opt.SigFile, resolveNetwork(opt.Network)})
+		Proto       string
+		Command     []string
+		Env         []string
+		Dir         string
+		SHA256      string
+		PubKey      string
+		SigFile     string
+		Manifest    string
+		ManifestSig string
+		Network     string
+	}{protoID, opt.Command, opt.Env, opt.Dir, opt.SHA256, opt.PubKey, opt.SigFile,
+		opt.Manifest, opt.ManifestSig, resolveNetwork(opt.Network)})
 	sum := sha256.Sum256(raw)
 	return protoID + ":" + hex.EncodeToString(sum[:16])
 }

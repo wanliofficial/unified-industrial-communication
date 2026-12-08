@@ -180,7 +180,7 @@ curl -N localhost:8080/api/v1/stream?points=virtual-01/sine
 | 类别 | 内容 |
 |---|---|
 | 协议 | IEC 61850（已落地，MMS 主站 + 内置 IED + `iec61850read` + 示例，只做 ACSE+MMS 初始化+读写变量+getNameList）、DNP3（已落地，主站 + 内置从站 + `dnp3read` + 示例）、SECS/GEM（已落地，主站 + 内置设备 + `secsread` + 示例）、KNX（已落地，隧道主站 + 内置网关 + `knxread` + 示例，只做 TUNNELING + 组地址读写 + DPT 显式声明）、CoAP（已落地，主站 + 内置服务端 + `coapread` + 示例）、Mewtocol（已落地，计算机链接主站 + 内置 FP 从站 + `mewtocolread` + 示例，串口/串口服务器双承载）、Host Link（已落地，FINS 帧主站 + 内置从站 + `hostlinkread` + 示例，命令语义与 FINS/TCP 共用）、MTConnect、IEC 60870-5-101（已落地，非平衡轮询主站 + 内置从站 + `iec101read` + 示例，应用层与 104 共享）、BACnet MS/TP（已落地，单主站轮询从站 + 内置从站 + `mstpread` + 示例，被动配合令牌环、串口/TCP 双承载） |
-| 架构 | 进程外驱动（gRPC）、驱动市场（签名/版本/兼容性）、多实例协调 |
+| 架构 | 进程外驱动（net/rpc over UDS/TCP，ADR-0006，已落地）、驱动市场（**离线接入面已落地**：签名驱动包清单 + 版本/协议契约/平台兼容性校验，ADR-0015；在线市场/吊销/密钥分发为非目标）、多实例协调 |
 | 集中管理 | 中心聚合器（只读镜像 + 配置下发 + 批量升级 + 站点分组） |
 | 灰度 | 配置分批下发、观察窗口、自动暂停 |
 | 数据 | 数据契约 v2（双发过渡）、Sparkplug B 的 DataSet/模板（按客户现场需要） |

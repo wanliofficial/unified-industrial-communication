@@ -10151,6 +10151,56 @@ type OpError struct {
 
 任一失败 → 拒绝加载，错误信息必须包含「哪个字段、期望什么、实际什么」。
 
+### 6.4 进程外驱动的包清单（`ext.manifest`）
+
+进程外驱动（ADR-0006）另有一层**执行前**校验：签名驱动包清单
+（`driver-package.json` + detached ed25519 签名，ADR-0015）。它与 §6.1 的两级
+版本互补——`sdkVersion`/`Meta().Version` 描述驱动自身，清单描述「这次要执行
+的文件是谁、什么版本、和当前主机/协议兼不兼容」。
+
+```json
+{
+  "schema": "uic-driverpkg/v1",
+  "driverId": "focas",
+  "version": "1.0.0",
+  "protocolVersion": "1",
+  "minHost": "1.4.0",
+  "maxHost": "2.0.0",
+  "os": ["windows"],
+  "arch": ["amd64"],
+  "binary": { "path": "focas-guest.exe", "sha256": "<64 hex>", "size": 123456 }
+}
+```
+
+校验顺序（`internal/driverpkg` → `driverproc`，全部在 `fork/exec` 之前）：
+
+| # | 检查 | 失败语义 |
+|---|---|---|
+| 1 | JSON 严格解析 + 字段不变量（schema/版本/路径/摘要格式） | 拒绝 |
+| 2 | 清单签名验签（信任根 `ext.pubkey`） | 未签名默认拒绝（`-allow-unsigned` 才放行） |
+| 3 | `driverId` == 通道 `protocol` / 握手 DriverID | 拒绝（签名文件配错通道） |
+| 4 | `protocolVersion` == `driverproc.ProtocolVersion`；`os`/`arch` 白名单 | 拒绝（不等握手失败） |
+| 5 | `minHost`/`maxHost` 含端点区间 | 主机版本可解析时强制；`dev` 跳过并保留其余检查 |
+| 6 | 二进制 `sha256` + `size` | 拒绝 |
+| 7 | 清单声明文件 == 实际 exec 文件（`os.SameFile`） | 拒绝（防「校验 A、运行 B」） |
+
+配置上清单模式与既有校验二选一：
+
+```json
+"ext": {
+  "command": ["C:/vendor/focas-guest.exe", "-driverproc"],
+  "pubkey": "<ed25519 公钥 hex>",
+  "manifest": "driver-package.json"
+}
+```
+
+`ext.sha256`（只锁哈希）与 `ext.pubkey`+`ext.sigfile`（裸二进制验签）仍然可用；
+与 `ext.manifest` **互斥**，配置期拒绝混用。工具链：
+`uic driverpkg sign|verify`（退出码 0/1/2 与 release 一致）。
+
+**边界**：清单证明来源、完整性与兼容性声明，不证明代码无恶意；在线市场、
+吊销/透明日志、公钥分发均为非目标（ADR-0015 §3.5）。
+
 ---
 
 ## 7. 一致性测试套件

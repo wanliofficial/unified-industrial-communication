@@ -50,6 +50,18 @@ type Options struct {
 	PubKey string
 	// SigFile 是 detached 签名文件路径（相对 Dir 或绝对）。与 PubKey 成对。
 	SigFile string
+	// Manifest 是驱动包清单路径（相对 Dir 或绝对）。非空时改用「清单验签 +
+	// 清单声明的摘要」校验：ManifestSig 给出清单的 detached 签名（空则用
+	// <Manifest>.sig），PubKey 是信任根；此时 SHA256/SigFile 必须为空（配置期
+	// 已保证互斥）。清单还声明 driverId/协议契约版本/平台/主机版本区间，
+	// 在 fork/exec 前一次性核验。见 internal/driverpkg。
+	Manifest string
+	// ManifestSig 是驱动包清单的 detached 签名路径（相对 Dir 或绝对）。空表示
+	// 用 <Manifest>.sig。仅当 Manifest 非空时有意义。
+	ManifestSig string
+	// HostVersion 是主进程版本，用于清单的 minHost/maxHost 兼容性判断。
+	// 空或非语义版本（如 dev 构建）时跳过区间检查，其余校验不受影响。
+	HostVersion string
 	// Network 是 host↔guest 的传输网络："unix"（UDS）| "tcp"（仅回环）| ""（按平台
 	// 自动：Windows→tcp、其余→unix）。主要供测试在非 Windows 上强制走 TCP 回退路径。
 	Network string

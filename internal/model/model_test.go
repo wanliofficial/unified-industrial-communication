@@ -160,6 +160,14 @@ func TestChannelValidateExt(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("valid pubkey+sigfile should pass: %v", err)
 	}
+	// 合法清单模式：PubKey 作信任根，清单自带签名/摘要。
+	c = good()
+	c.Ext.PubKey = hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	c.Ext.Manifest = "driver-package.json"
+	c.Ext.ManifestSig = "driver-package.json.sig"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid manifest should pass: %v", err)
+	}
 	for name, mut := range map[string]func(*Channel){
 		"no command":          func(c *Channel) { c.Ext.Command = nil },
 		"both sha and key":    func(c *Channel) { c.Ext.SHA256 = "aa"; c.Ext.PubKey = "bb" },
@@ -167,6 +175,22 @@ func TestChannelValidateExt(t *testing.T) {
 		"bad pubkey hex":      func(c *Channel) { c.Ext.PubKey = "zz"; c.Ext.SigFile = "s" },
 		"key without sigfile": func(c *Channel) { c.Ext.PubKey = "aa" },
 		"sigfile without key": func(c *Channel) { c.Ext.SigFile = "s" },
+		"manifest without key": func(c *Channel) {
+			c.Ext.Manifest = "driver-package.json"
+		},
+		"manifest with sha256": func(c *Channel) {
+			c.Ext.PubKey = hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+			c.Ext.Manifest = "driver-package.json"
+			c.Ext.SHA256 = "aa"
+		},
+		"manifest with sigfile": func(c *Channel) {
+			c.Ext.PubKey = hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+			c.Ext.Manifest = "driver-package.json"
+			c.Ext.SigFile = "uic.sig"
+		},
+		"manifestSig without manifest": func(c *Channel) {
+			c.Ext.ManifestSig = "driver-package.json.sig"
+		},
 	} {
 		cc := good()
 		mut(&cc)

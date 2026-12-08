@@ -177,4 +177,19 @@ func TestManagerKeyDistinguishesChecksums(t *testing.T) {
 	if managerKey("ext:x", unixOpt) == managerKey("ext:x", tcpOpt) {
 		t.Error("different Network must yield different key")
 	}
+	// 驱动包清单不同 → 不同的键：两份清单可能指向不同驱动包/版本，
+	// 复用同一宿主会让「换清单」变成空操作。
+	m1 := base
+	m1.Manifest = "a.json"
+	m2 := base
+	m2.Manifest = "b.json"
+	if managerKey("ext:x", m1) == managerKey("ext:x", m2) {
+		t.Error("different Manifest must yield different key")
+	}
+	if managerKey("ext:x", m1) != managerKey("ext:x", m1) {
+		t.Error("manifest key must be stable")
+	}
+	if managerKey("ext:x", m1) == managerKey("ext:x", base) {
+		t.Error("manifest vs no-manifest must yield different key")
+	}
 }

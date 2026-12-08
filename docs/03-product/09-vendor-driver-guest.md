@@ -42,6 +42,15 @@ FOCAS 是 FANUC 的 **Windows-only DLL（`Fwlib32.dll`）**，Euromap 63 是**�
 - `protocol` 是 guest 实现的驱动 ID；主进程注册表里**不必**存在同 ID 的驱动（`ext` 优先）。
 - `ext.command` 可指向**任意**实现本契约的进程，不限于 `uic` 自身。
 - `ext.sha256` 锁定 guest 版本哈希；或用 `ext.pubkey`+`ext.sigfile` 做 ed25519 验签（二选一）。未配置时放行但打 `driverproc_binary_unverified` 告警。
+- **推荐第三方交付用驱动包清单**（ADR-0015）：`ext.pubkey` + `ext.manifest`（默认 `driver-package.json`，签名 `<manifest>.sig`）。清单额外声明 `driverId`/`version`/`protocolVersion`/平台/主机版本区间，并在 `fork/exec` 前校验「清单声明的文件 == 实际执行的文件」。签发与校验：
+
+  ```bash
+  uic driverpkg sign -dir vendor -binary focas-guest.exe -driver focas \
+    -version 1.0.0 -protocol-version 1 -os windows -arch amd64 -privkey <hex>
+  uic driverpkg verify -dir vendor -pubkey <hex> -driver focas -host-version 1.5.0
+  ```
+
+  `ext.manifest` 与 `ext.sha256`/`ext.sigfile` 互斥（配置期拒绝混用）。
 - Windows 上 `ext` 走 TCP 回退（`127.0.0.1:0` + 32 字节令牌鉴权），UDS 仅 Unix。
 
 点表地址用 **symbol / object / file / register** 任一表达即可（如 `MAIN.value`、`d:100`），语义由 guest 解释；`protocol=focas|euromap` 的策略是 `WidthNone`，不强迫写 `length`。
