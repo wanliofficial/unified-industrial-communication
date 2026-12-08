@@ -124,4 +124,60 @@ func TestCheckExtManifestStaticValidation(t *testing.T) {
 			t.Fatal("清单缺信任根应被拒")
 		}
 	})
+
+	// 显式签名路径（ManifestSig 非空）：校验链必须去 ext.dir 解析它，而不是
+	// 写死 <manifest>.sig。这覆盖 checkExtManifest 里 sig 分支与「相对清单/签名
+	// 都相对 dir」的解析规则。
+	t.Run("explicit manifest sig path", func(t *testing.T) {
+		d := t.TempDir()
+		pub := writeSignedManifest(t, d, "virtual", manifestFor(t, "virtual"))
+		c := model.Channel{
+			ID:        "ch-virt",
+			Protocol:  "virtual",
+			Transport: model.Transport{Kind: "memory"},
+			Ext: &model.ExtDriver{
+				Command:     []string{filepath.Join(d, "guest")},
+				Dir:         d,
+				PubKey:      hexKey(t, pub),
+				Manifest:    driverpkg.ManifestName,
+				ManifestSig: driverpkg.ManifestName + ".sig",
+			},
+		}
+		if err := CheckDriverBindings([]model.Channel{c}); err != nil {
+			t.Fatalf("显式签名路径应通过静态校验: %v", err)
+		}
+	})
+
+	// 清单/签名用相对名且 ext.dir 为空：按 checkExtManifest 的约定回退到当前
+	// 工作目录解析。把包目录 chdir 进去，即可让相对名命中真实文件。
+	t.Run("empty dir resolves relative names", func(t *testing.T) {
+		d := t.TempDir()
+		pub := writeSignedManifest(t, d, "virtual", manifestFor(t, "virtual"))
+		// 造一个可执行的假 guest，虽然静态校验不读它，但保持配置完整。
+		if err := os.WriteFile(filepath.Join(d, "guest"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(d); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chdir(wd)
+		c := model.Channel{
+			ID:        "ch-virt",
+			Protocol:  "virtual",
+			Transport: model.Transport{Kind: "memory"},
+			Ext: &model.ExtDriver{
+				Command:  []string{"guest"},
+				Dir:      "",
+				PubKey:   hexKey(t, pub),
+				Manifest: driverpkg.ManifestName,
+			},
+		}
+		if err := CheckDriverBindings([]model.Channel{c}); err != nil {
+			t.Fatalf("空 dir 下相对清单名应回退到当前目录并通过: %v", err)
+		}
+	})
 }

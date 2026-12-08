@@ -549,6 +549,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     的 Seq 游标 + `uic_audit_forward_gap`，收集端须 append-only 且与主机隔离）。若将来
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
+### Tests
+- **驱动包清单校验链补齐进程内分支覆盖（质量补强，无外部输入）**：ADR-0015 落地后
+  `internal/driverpkg.DecodePublicKeyHex`（信任根解析器）与 `internal/runtime.checkExtManifest`
+  （`uic -check` 静态清单校验）各留有未覆盖分支——前者是安全敏感函数却只经 CLI/子进程被间接
+  触发（逐包覆盖率因此统计不到），后者有 5% 盲区。补两组单测把它们补齐：
+  - `TestDecodePublicKeyHex`：正例（含首尾空白修剪，配置手工粘贴常见）、非 hex、长度不符三类
+    输入，`DecodePublicKeyHex` 在本包内从 0% 升到 **100%**。
+  - `TestCheckExtManifestStaticValidation` 增两个子用例：`explicit manifest sig path`（`ext.manifestSig`
+    非空，覆盖校验链按 `ext.dir` 解析显式签名而非写死 `<manifest>.sig`）与 `empty dir resolves
+    relative names`（`ext.dir` 为空时相对清单/签名名回退当前目录），`checkExtManifest` 从 94.7%
+    升到 **100%**。
+  变异体验证：把 `checkExtManifest` 的显式签名路径改回写死、把空-dir 回退改成不存在目录、
+  把 `DecodePublicKeyHex` 的 `TrimSpace` 去掉，三个变异体各自让对应新用例变红，还原复绿——
+  新测试确实能捕获回归而非凑数。`make check`（`build vet fmt race`）EXIT=0、160 包全绿、race 干净。
+  零 CGO、零第三方依赖。
+
 ### Security
 - **升级包解压上限（防压缩炸弹）**：`upgrade.Open` 此前对 tar 条目直接
   `io.ReadAll(tr)`，既不限制单条大小也不限制总量/条目数——gzip 的压缩比可以做到上千倍，

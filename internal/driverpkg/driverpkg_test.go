@@ -368,3 +368,27 @@ func TestManifestDigestHexRoundTrip(t *testing.T) {
 		t.Fatalf("digest length %d", len(sum))
 	}
 }
+
+func TestDecodePublicKeyHex(t *testing.T) {
+	pub, _ := newKey(t)
+	valid := hex.EncodeToString(pub)
+
+	got, err := DecodePublicKeyHex(valid)
+	if err != nil {
+		t.Fatalf("valid key rejected: %v", err)
+	}
+	if len(got) != ed25519.PublicKeySize || string(got) != string(pub) {
+		t.Fatalf("decoded key mismatch: got %d bytes", len(got))
+	}
+	// 首尾空白应被修剪（配置里手工粘贴常见）。
+	if _, err := DecodePublicKeyHex("  " + valid + "  "); err != nil {
+		t.Fatalf("surrounding whitespace should be trimmed: %v", err)
+	}
+
+	if _, err := DecodePublicKeyHex("zz"); err == nil {
+		t.Fatal("non-hex key accepted")
+	}
+	if _, err := DecodePublicKeyHex("abcd"); err == nil {
+		t.Fatal("wrong-length key accepted")
+	}
+}
