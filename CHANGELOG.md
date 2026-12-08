@@ -1081,6 +1081,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     **79.7%→93.9%**；剩余约 60 处均为**加密/解密错误包裹与 BuildV3 摘要双构造等防御分支**，
     经逐一甄别多为不可达或需构造成本极高的畸形输入，如实记录、不强行凑覆盖。
 
+  - **`codec/mc` 三菱 MC 3E 帧边角补强（质量补强，82.2%→100.0%）**：
+    MC 3E 二进制帧编解码既有测试钉了请求金帧（读/写/位打包）、BuildValidation 拒绝表、
+    ParseResponse 正常/结束码/错误、PackBits/Uint24/DeviceTable 正反查，但**AreaKey 的两条
+    来源与未知兜底、ByCode 反查、BuildWrite 的位/字单位长度校验、EndCodeError.Kind 的四类
+    映射（address/unsupported/permission/protocol）+ 未知兜底、CodeText 的已知/未知文案、
+    PutWord、BuildResponse 响应金帧副头部、跨字节边界（>8 点）的位打包/解包位序**没有逐
+    一遍历。补 `mc_extra_test.go`：
+
+    - AreaKey：经 Lookup 回填的 areaKey 直返、手工设备按码反查、未知码兜底空串。
+    - ByCode：已知码反查区名、未知码返回 (零值, false)。
+    - BuildWrite：位单位长度不符、字单位长度不符、正确长度通过。
+    - EndCodeError.Kind：地址类（C052/C053/C054/C056/C058/C05B→address）、命令/子命令不支持
+      （C050/C051→unsupported）、写保护（C06F→permission）、其余网络/PC/站号/定时器错与
+      未收录码（→protocol）逐条钉住。CodeText 已知文案 + 未知兜底 "unknown end code" +
+      Error() 同时带编号与文案。
+    - BuildResponse 响应金帧（副头部 D0 00、数据长度字段）与往返、带数据区的结束码响应。
+    - 跨字节边界的 PackBits/UnpackBits（10 点，钉住字节内 i%8 位序）与超数据长度补 false。
+
+    变异体验证（12 个变异体各自变红、还原复绿）：build 的点数上限 off-by-one（>→>=，
+    补「恰好 = 上限应接受」边界断言后转 CAUGHT）、head device 上界、位子命令翻转、AreaKey
+    未知兜底、ParseResponse 副头部/结束码校验移除、EndCode.Kind 的 C052→permission 与
+    C06F→protocol 错分类、ByCode 的 ==→>=、putUint24/Uint24 的 24 位高字节移位、BuildWrite
+    位长度校验移除、PackBits/UnpackBits 的 i%8→i%7（补跨字节用例后转 CAUGHT）。包总覆盖率
+    **82.2%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
