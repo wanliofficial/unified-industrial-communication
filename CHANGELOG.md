@@ -799,6 +799,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `EncodeDate` 的 `ValidDateParts` 错误（`time.Time` 的月/日/时/分恒已归一化到合法范围）。
   如实记录、不强行凑覆盖。
 
+- **`codec/hostlink` 错误类型、组帧/解析拒绝分支与收帧补强（质量补强，73.1%→98.5%）**：
+  Host Link FINS 编解码此前只覆盖手册金帧、FCS 范围、帧预算与 FINS 往返；错误类型的文本
+  与分类、`BuildResponse`/`FromFINS` 上限、请求/应答解析的各类坏字面量、字面量辅助与
+  `WordsFor`/`PeekUnit`、`ReadFrame` 的错误上抛均为 0% 或半覆盖。补
+  `hostlink_extra_test.go`：
+  - `FCSMismatch`（`Error`/`Comm`）、`EndCodeText` 全表与未知码、`EndCodeError`、
+    `UnitMismatch`、`SIDMismatch` 的文本与通信错误分类；`BuildResponse` 的单元号/数据上限、
+    `FromFINS` 短帧；`Build` 的单元号十进制与等待时间单字符十六进制。
+  - `ParseRequest` 的短帧/非 `@`/坏等待字符/坏头字段/坏正文/非十进制单元号；`ParseResponse`
+    的坏结束码/坏头/坏 FINS 结束码（高、低半字节）/坏数据域/非十进制单元号；`split` 的
+    坏 FCS 字段；`parseBody` 的过短与六个头字段坏字面量及奇数正文；`hexVal` 大小写与非法
+    字符、`parseHex1`/`parseHex2`/`parseDec2`/`decodeHexAll` 的宽度与进制拒绝；`WordsFor`
+    四组合及字符预算一致性、`PeekUnit` 的短帧/非 `@`/非十进制/合法。
+  - `Reader.Next` 空流 EOF、`ReadFrame` 的 `Next` 错误上抛与解析错误上抛；并补
+    `FINS()` 在 MRC≠SRC 时的字段顺序用例（既有 `MRC==SRC` 样例区分不出交换）。
+  变异体验证：FCS 范围少了 `@`、`appendHex` 半字节序、单元号十进制→十六进制、
+  `parseHex2` 半字节序、`parseDec2` 进制 10→16、`parseUnit` 上限、`WordsFor` 位写上限、
+  `EndCodeText` 文案、`FCSMismatch.Comm`、`split` 头偏移、FINS 的 MRC/SRC 顺序、`Reply`
+  的 ICF 应答位、`FrameLen` 的 `*` 判据、`ReadFrame` 的 SID 校验——十四个变异体各自变红、
+  还原复绿。包总覆盖率 **73.1%→98.5%**；剩余 3 处是**不可达死代码**：`ParseRequest`
+  的 `wait > MaxWait`（`parseHex1` 只返回 0..15，`MaxWait` 也是 15）、`ParseResponse`
+  的 `len(rest) < 4`（`split` 的 `MinResponse=27` 已保证 `rest ≥ 4`）、`Reader.Next` 的
+  `start > 0`（`ReadFull(1)` 逐字节读且非 `@` 字节立即丢弃，非空缓冲区恒以 `@` 起头）。
+  如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
