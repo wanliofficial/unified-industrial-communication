@@ -737,6 +737,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `Reader.Next` 的 `start > 0`（`ReadFull(1)` 每次至多 1 字节且无 STX 即清空缓冲，循环顶
   缓冲区要么空要么以 STX 起头，`start` 只能是 -1/0）。如实记录、不强行凑覆盖。
 
+- **`codec/cjt188` 从站侧、坏帧拒绝与值/时间/状态边界补强（质量补强，65.3%→99.3%）**：
+  CJ/T 188-2004 户用计量编解码此前只覆盖主站读请求/应答金帧与核心解码，`Parse` 的多类
+  坏帧、`FrameLen`、`WriteRequest`、`ParseReply`/`ParseAddrReply`/`ParseErrorReply`/
+  `ExceptionOf` 的拒绝分支、DI 家族/类型名/单位、字段 schema 辅助、BCD 与时间/状态编解码
+  边界、以及分帧 `Reader`/`WriteFrame` 均为 0% 或半覆盖。补 `cjt188_extra_test.go`：
+  - `ParseAddr` 边界（空、AA 通配段、空格/连字符）；`Build` 超 `MaxData`；`Parse` 的纯噪声、
+    短头、L 超上限、正文未收齐、结束符错；`FrameLen` 无头/短头/L 超限/整帧；`WriteRequest`
+    正常与超 `MaxWriteData`；`ParseReply`（非应答、数据域不足）、`Exception.Error`、
+    `ParseErrorReply`（非异常、L=01 变体、无法解释长度）、`ExceptionOf`（非异常→nil）、
+    `ParseAddrReply`（异常、非应答、数据域过短、仍回广播地址）；`ParseReadReply` 的 DI/SER
+    不匹配与匹配路径。
+  - `DIFromBytes` 短字节、`Family.String`/`FamilyOf` 四家族、`TypeName` 全类型+未定义、
+    `Qty.Unit`、`Field.String`、`TotalWidth` 未收录 DI、`FieldList`（水表带单位/热量表温度
+    无单位/未知 DI 空串）。
+  - `DecodeField` 的坏时间/坏 BCD/未知单位代号/未实现字段类型；`FormatField` 的坏时间、
+    短状态、正常状态、坏单位、工作时间 `h`、无单位纯数字；`DecodeBCD`/`EncodeBCD` 宽度与
+    溢出；`EncodeScaled`（负值、带单位、`QtyNone`、溢出）；`ParseTime` 短/年份越界/日时分秒
+    越界；`FromCompactTime` 两位年份补 2000、年份/月份越界、不存在日期；`CheckDateParts`
+    各字段；`EncodeStatus` 往返、`StatusText` 全分支；`UnitTable`/`HexBytes`/`TrimFloat`。
+  - `Reader` 整帧重组、前导噪声跳过、超 `maxFrame`、空流 EOF；`WriteFrame` 空帧拒绝与
+    写满。金帧仍只取标准/现场抓包或独立手算，不用被测代码自证。
+  变异体验证：`ParseTime` 年份下界 2000→1900、`DecodeBCD` 半字节顺序、`UnitFactor` 的 L
+  系数 0.001→0.01、`StatusText` case0 文案、`FrameLen` 整帧长 +2→+1、`WriteRequest` 上限
+  放宽、`EncodeBCD` 宽度 8→9——七个变异体各自变红、还原复绿。包总覆盖率
+  **65.3%→99.3%**；剩余 3 处是**不可达死代码**：`ParseDI` 的 `ParseUint` 错误
+  （已校验的 4 位十六进制最大 FFFF，恒能装进 uint16）、`TotalWidth` 的 `len(fields)==0`
+  （`Fields` 从不返回空表且 ok=true）、`Reader.Next` 的 `consumed<=0` 兜底（`Parse` 的非
+  incomplete 错误恒返回 `start+1≥1`）。如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
