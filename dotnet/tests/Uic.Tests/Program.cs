@@ -53,6 +53,7 @@ McCodecTests.Register(tests);
 McBasicsTests.Register(tests);
 McSlaveTests.Register(tests);
 McLoopbackTests.Register(tests);
+McSimModeTests.Register(tests);
 BacnetCodecTests.Register(tests);
 BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);

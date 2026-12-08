@@ -425,7 +425,7 @@ internal static partial class Program
 
         ConfigDocument Fallback() =>
             DemoConfig.Build(simulate, cli.SimPort, simulate, cli.SimS7Port,
-                simulate, cli.SimBacnetPort);
+                simulate, cli.SimBacnetPort, simulate, cli.SimMcPort);
 
         // 先读一次配置：监听地址、静态目录都来自配置，必须在 Build() 之前确定。
         ConfigDocument bootstrap;
@@ -496,7 +496,8 @@ internal static partial class Program
         if (simulate)
         {
             simulator = new Simulator(
-                cli.SimPort, cli.SimS7Port, cli.SimBacnetPort, loggerFactory.CreateLogger("uic.sim"));
+                cli.SimPort, cli.SimS7Port, cli.SimBacnetPort, cli.SimMcPort,
+                loggerFactory.CreateLogger("uic.sim"));
             simulator.Start();
         }
 
@@ -609,7 +610,8 @@ internal static partial class Program
 
         PrintBanner(log, scheme, listen, dataDir, runtime, hasWeb ? webRoot : null,
             simulate ? cli.SimPort : 0, simulate ? cli.SimS7Port : 0,
-            simulate, simulate ? simulator?.BacnetPort ?? cli.SimBacnetPort : 0);
+            simulate, simulate ? simulator?.BacnetPort ?? cli.SimBacnetPort : 0,
+            simulate ? simulator?.McPort ?? cli.SimMcPort : 0);
 
         try
         {
@@ -637,7 +639,8 @@ internal static partial class Program
         int simPort,
         int simS7Port,
         bool simulate,
-        int simBacnetPort)
+        int simBacnetPort,
+        int simMcPort)
     {
         var config = runtime.CurrentConfig;
 
@@ -651,8 +654,8 @@ internal static partial class Program
         {
             log.LogInformation(
                 "simulation mode: embedded slaves on 127.0.0.1 — Modbus TCP {ModbusPort}, " +
-                "S7 {S7Port}, BACnet/IP {BacnetPort}/udp",
-                simPort, simS7Port, simBacnetPort);
+                "S7 {S7Port}, BACnet/IP {BacnetPort}/udp, MC 3E {McPort}",
+                simPort, simS7Port, simBacnetPort, simMcPort);
         }
 
         // 首次启动会生成 admin 与一个随机初始口令。口令本身不进日志（日志会被收走），

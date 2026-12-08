@@ -14,6 +14,7 @@ public static class DemoConfig
     /// <paramref name="enableLocalModbus"/> 为 true 时启用指向本机 15020 的 Modbus 设备，
     /// <paramref name="enableLocalS7"/> 为 true 时启用指向本机 15102 的 S7 设备，
     /// <paramref name="enableLocalBacnet"/> 为 true 时启用指向本机 47810/UDP 的 BACnet/IP 设备，
+    /// <paramref name="enableLocalMc"/> 为 true 时启用指向本机 15000 的 MC 3E 设备，
     /// 供 <c>uic sim</c> 使用：模拟从站与采集主站跑在同一个进程里，开箱即可看到完整闭环。
     /// </summary>
     public static ConfigDocument Build(
@@ -22,11 +23,13 @@ public static class DemoConfig
         bool enableLocalS7 = false,
         int s7Port = 15102,
         bool enableLocalBacnet = false,
-        int bacnetPort = 47810) => new()
+        int bacnetPort = 47810,
+        bool enableLocalMc = false,
+        int mcPort = 15000) => new()
     {
         SchemaVersion = 1,
         Site = "demo-site",
-        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 设备",
+        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 / MC 3E 设备",
         Channels = new List<Channel>
         {
             new()
@@ -71,6 +74,18 @@ public static class DemoConfig
                 Timeout = TimeSpan.FromSeconds(2),
                 // BACnet/IP 没有「连接」：每条报文一个数据报，所以连接超时只用于
                 // 「首条报文发出前」的保底，取与响应超时相同的量级即可。
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                MaxConcurrency = 1,
+            },
+            new()
+            {
+                Id = "mc-tcp-1",
+                Name = "本机 MC 3E",
+                Protocol = "mitsubishi-mc-3e",
+                Transport = "tcp",
+                Host = "127.0.0.1",
+                Port = mcPort,
+                Timeout = TimeSpan.FromSeconds(2),
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 MaxConcurrency = 1,
             },
@@ -282,6 +297,52 @@ public static class DemoConfig
                         // 3 = binary-input：布尔值在 BACnet 里是「值就在标签头里」的应用标签，
                         // 没有载荷字节，与寄存器线圈是完全不同的编码。
                         AddressName = "object:3:1:85",
+                        DataType = DataType.Bool,
+                    },
+                },
+            },
+            new()
+            {
+                Id = "mc-1",
+                Name = "本机 MC 3E",
+                ChannelId = "mc-tcp-1",
+                Enabled = enableLocalMc,
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "mc-temp",
+                        Name = "温度",
+                        // D 是字软元件：32 位值跨 D0/D1，三菱默认低字在前（cdab），
+                        // 由驱动先把每字字节对调、再按 cdab 还原。
+                        AddressName = "D:0",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.CDAB,
+                        Unit = "°C",
+                    },
+                    new()
+                    {
+                        Id = "mc-pressure",
+                        Name = "压力",
+                        AddressName = "D:2",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.CDAB,
+                    },
+                    new()
+                    {
+                        Id = "mc-counter",
+                        Name = "计数",
+                        // 32 位计数用 cdab 低字在前，与从站写入顺序一致。
+                        AddressName = "D:4",
+                        DataType = DataType.UInt32,
+                        ByteOrder = DataFormat.CDAB,
+                    },
+                    new()
+                    {
+                        Id = "mc-running",
+                        Name = "运行状态",
+                        // M 是位软元件：布尔值必须落在位上，所以带 .bit 后缀。
+                        AddressName = "M:0",
                         DataType = DataType.Bool,
                     },
                 },

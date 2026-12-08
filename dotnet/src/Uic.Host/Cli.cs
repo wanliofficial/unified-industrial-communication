@@ -30,6 +30,13 @@ public sealed record CliOptions
     /// </summary>
     public int SimBacnetPort { get; init; } = 47810;
 
+    /// <summary>
+    /// sim 模式内置 MC 3E 从站端口。默认 15000 而不是标准的 5000：
+    /// 5000 在开发机上极常被占（各种 Web 框架的默认端口、NAS 管理页），
+    /// 而「端口被占」表现为读超时，最容易被误判成驱动坏了。
+    /// </summary>
+    public int SimMcPort { get; init; } = 15000;
+
     public bool Verbose { get; init; }
 
     public const string Usage = """
@@ -37,7 +44,7 @@ public sealed record CliOptions
 
         用法:
           uic run   [--config <file>] [--data <dir>] [--listen <host:port>] [--web <dir>] [-v]
-          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--data <dir>] [--listen <host:port>] [-v]
+          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--data <dir>] [--listen <host:port>] [-v]
           uic check [--config <file>]
           uic secret keygen [--out <file>]          # 生成 32 字节密封密钥（0600）
           uic secret seal [--key-file <file>]       # 从 stdin 读明文，输出 enc:v1:...
@@ -54,6 +61,7 @@ public sealed record CliOptions
           --port <n>        sim 模式内置 Modbus 从站端口，默认 15020
           --s7-port <n>     sim 模式内置 S7 从站端口，默认 15102
           --bacnet-port <n> sim 模式内置 BACnet/IP 从站端口（UDP），默认 47810
+          --mc-port <n>     sim 模式内置 MC 3E 从站端口，默认 15000
           --out <file>      keygen 的密钥输出路径；缺省时打印到 stdout
           --key-file <file> seal 使用的密钥文件（缺省读 UIC_SECRET_KEY / UIC_SECRET_KEY_FILE）
           --user <id>       user 子命令要操作的账号
@@ -81,6 +89,7 @@ public sealed record CliOptions
         var port = 15020;
         var s7Port = 15102;
         var bacnetPort = 47810;
+        var mcPort = 15000;
         var verbose = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -167,6 +176,10 @@ public sealed record CliOptions
                     bacnetPort = int.TryParse(Next(args, ref i, arg), out var bp) ? bp : bacnetPort;
                     break;
 
+                case "--mc-port":
+                    mcPort = int.TryParse(Next(args, ref i, arg), out var mp) ? mp : mcPort;
+                    break;
+
                 default:
                     if (arg.StartsWith("--config=", StringComparison.Ordinal)) config = arg["--config=".Length..];
                     else if (arg.StartsWith("--data=", StringComparison.Ordinal)) data = arg["--data=".Length..];
@@ -179,6 +192,8 @@ public sealed record CliOptions
                         port = int.TryParse(arg["--port=".Length..], out var p2) ? p2 : port;
                     else if (arg.StartsWith("--s7-port=", StringComparison.Ordinal))
                         s7Port = int.TryParse(arg["--s7-port=".Length..], out var sp2) ? sp2 : s7Port;
+                    else if (arg.StartsWith("--mc-port=", StringComparison.Ordinal))
+                        mcPort = int.TryParse(arg["--mc-port=".Length..], out var mp2) ? mp2 : mcPort;
 
                     // 拼错的子命令或选项必须立刻失败。
                     // 静默忽略的后果是 `uic simm` 被当成 `uic run` 起了一个网关：
@@ -203,6 +218,7 @@ public sealed record CliOptions
             SimPort = port,
             SimS7Port = s7Port,
             SimBacnetPort = bacnetPort,
+            SimMcPort = mcPort,
             Verbose = verbose,
         };
     }

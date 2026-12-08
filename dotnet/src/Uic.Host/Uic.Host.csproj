@@ -19,6 +19,7 @@
     <ProjectReference Include="..\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
     <ProjectReference Include="..\Uic.Sim.Bacnet\Uic.Sim.Bacnet.csproj" />
     <ProjectReference Include="..\Uic.Sim.S7\Uic.Sim.S7.csproj" />
+    <ProjectReference Include="..\Uic.Sim.Mitsubishi\Uic.Sim.Mitsubishi.csproj" />
     <ProjectReference Include="..\Uic.Driver.Virtual\Uic.Driver.Virtual.csproj" />
     <ProjectReference Include="..\Uic.Engine\Uic.Engine.csproj" />
     <ProjectReference Include="..\Uic.Config\Uic.Config.csproj" />
