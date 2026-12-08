@@ -766,6 +766,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （`Fields` 从不返回空表且 ok=true）、`Reader.Next` 的 `consumed<=0` 兜底（`Parse` 的非
   incomplete 错误恒返回 `start+1≥1`）。如实记录、不强行凑覆盖。
 
+- **`codec/dlt645` 错误类型、帧辅助、报文组装与值/分帧边界补强（质量补强，65.8%→99.2%）**：
+  DL/T 645-2007 多功能电能表编解码此前只覆盖主站读请求金帧、核心解码与少数拒绝路径；
+  `SyncError`/`ChecksumError`/`Exception` 文本、`Frame.Func`/`AddrString`/`Exception`、
+  缩位/广播地址、读地址/拉合闸/冻结/广播校时组帧、DI 表辅助、`Decode`/`Format` 全分支、
+  值编码边界、分帧 `Reader` 与应答解析的拒绝分支均为 0% 或半覆盖。补
+  `dlt645_extra_test.go`：
+  - `SyncError`（带/不带 `Why`）、`ChecksumError`、`Exception.Text`（0、多位、未定义位）
+    与 `Kind` 兜底；`Frame` 的 `Func`/`AddrString`/`Exception`（正常、异常、空数据域）；
+    `WildcardAddr`/`Broadcast`/`BroadcastAddr`；`ReadAddrRequest`、`RelayRequest`（未知
+    控制类型拒绝 + 拉/合闸数据域布局）、`FreezeRequest`、`BroadcastTimeRequest`；
+    `Build`/`WriteRequest` 的 `MaxData`/`MaxWriteData` 边界。
+  - `IsCommAddress`、`Known`/`Width`（表内/数据块/未收录/能量家族）、`Lookup` 能量家族、
+    `ParseDI` 非十六进制/位数错/空白大小写、`DIFromBytes` 短字节。
+  - `Decode` 的空数据域与时间/日期/地址/需量各拒绝分支、显式 `KindBCD`、`Decimals<=0`；
+    `Format` 的 `KindTime`/`KindDate`/`KindAddr`/`KindDemand`/`KindBits`/默认全分支；
+    `EncodeValue` 的类型/宽度/负值守卫；`EncodeDate` 往返、`EncodeTime`/`EncodeAddr`
+    （含通配 AA 拒绝）；`decodeBCD` 宽度与无符号最高位、`validBCDDate4`、`encodeScaled`
+    的宽度/NaN/Inf/负值、`encodeBits` 宽度与越界、`ParseScaled`、`hexBytes`/`trimFloat`。
+  - `Reader` 逐段重组、前导噪声跳过、坏校验后重新同步、超 `maxFrame`、空流 EOF、
+    `Buffered`；`FrameLen` 未成帧判定；`WriteFrame` 空帧与写满；`Parse` 的非法地址字节与
+    超长 L；`ParseReadReply`/`ParseReadNextReply` 的异常应答、短 DI、缺序号；
+    `ParseAddrReply` 异常/短数据域/正常；`WriteAck` 的成功/错误功能码/异常应答；
+    `ParseTime` 少于 6 字节。
+  变异体验证：`Build` 的 +0x33、`MaxData` 边界 `>`→`>=`、结束符、`ParseTime` BCD 半字节
+  序、`decodeBCD` 循环方向与符号位、`encodeScaled` 小数位、`encodeBits` 字节序、
+  `EncodeDate` 月日交换、`RelayRequest` 控制类型守卫、`Frame.Exception` 数据域、
+  `FrameLen` 长度字节——十二个变异体各自变红、还原复绿。包总覆盖率 **65.8%→99.2%**；
+  剩余 4 处是**不可达死代码**：`ParseTime` 的 `yy>99`（BCD 字节最大 99，两位年恒 ≤99）、
+  `ParseDI` 的 `ParseUint` 错误（已校验的 8 位十六进制最大 FFFFFFFF，恒装进 uint32）、
+  `Reader.Next` 的 `consumed<=0` 兜底（`Parse` 的非 incomplete 错误恒返回 `start+1≥1`）、
+  `EncodeDate` 的 `ValidDateParts` 错误（`time.Time` 的月/日/时/分恒已归一化到合法范围）。
+  如实记录、不强行凑覆盖。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
