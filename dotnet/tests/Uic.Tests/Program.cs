@@ -52,6 +52,7 @@ S7LoopbackTests.Register(tests);
 McCodecTests.Register(tests);
 McBasicsTests.Register(tests);
 McSlaveTests.Register(tests);
+McLoopbackTests.Register(tests);
 BacnetCodecTests.Register(tests);
 BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);

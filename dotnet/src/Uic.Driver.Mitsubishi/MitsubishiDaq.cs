@@ -104,12 +104,40 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
                 continue;
             }
 
+            // 单个字点超过 MC 一帧的读上限：切不了窗（AppendWindows 会产出空窗，随后的
+            // slice[0] 直接崩）。必须在建窗之前点名拒绝，并把上限写进消息。
+            if (access.Kind == McAccessKind.Word && point.Length > McConstants.MaxReadWords)
+            {
+                result[point.Id] = Bad(point.Id, QualityType.DataTypeError,
+                    $"{point.AddressName}: {point.Length} registers exceed the {McConstants.MaxReadWords}-register " +
+                    "MC 3E single-request read limit");
+                continue;
+            }
+
             classified.Add((point, access));
         }
 
         var windows = BuildReadWindows(classified.ToArray());
         var linkFailures = 0;
         string? linkError = null;
+
+        // 首次直读（未经 On）也要建会话：会话只在这里与 On/Write 建，漏掉会让
+        // 「直接 Read 一台新设备」这条最常见的路径永久拿到 Connection 失败。
+        if (windows.Count > 0)
+        {
+            try
+            {
+                await EnsureSessionAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return SnetData.OperateResult.CreateFailureResult(ex.Message);
+            }
+        }
 
         foreach (var window in windows)
         {
@@ -132,6 +160,14 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
                 linkFailures++;
                 linkError ??= ex.Message;
                 await CloseStreamAsync().ConfigureAwait(false);
+                foreach (var (point, _) in window.Points)
+                    result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
+            }
+            catch (DriverException ex)
+            {
+                // 点级失败（端码 → Address/Protocol/Unsupported 等）：整窗在 MC 批量读里
+                // 无法部分成功，逐点落对应质量（Address → DataTypeError）。别落进下面的
+                // 泛 catch 变成 Exception——那会把「点表配错」误报成「设备异常」。
                 foreach (var (point, _) in window.Points)
                     result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
             }
