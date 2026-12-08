@@ -612,6 +612,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `Dir==""` 时两者结果相同），如实记录、不谎称已捕获。`verifyByDigest` 剩 93.8% 的 `io.Copy`
   OS 错误注入路径用真实文件无法构造，诚实留空。注：包总覆盖率因 e2e 子进程崩溃/重启路径
   （`handleExit`/`requestRestart`/`errText` 等）的调度时序在 ~80% 附近波动，非本次改动引入。
+- **`adapter.go` 进程边界错误归一路径补强（质量补强）**：`linkError` 把「RPC 失败」归一成
+  链路级 `ErrDisconnected`+`Temporary`（采集层据此 Close 重连），ctx 取消/超时则原样透传
+  （`KindOf` 映射到 `ErrTimeout`，走本轮回退而非整台熔断）。这段归类只在子进程崩溃/未启动
+  时被走到，逐包覆盖率统计不到。补 `adapter_paths_test.go`：
+  - `TestLinkErrorThreeStates`：`nil`→`nil`、`context.Canceled`/`DeadlineExceeded` 原样透传且
+    `KindOf==ErrTimeout`、其余包成 `*driver.OpError`（`Kind==ErrDisconnected`、`Temporary`、
+    `errors.Is` 能找到原始 err），`linkError` 60%→**100%**。
+  - `TestLinkErrorNotUp`：用未拉起子进程的 `Host`（空 Command）驱动 `Open`（ensureUp 失败）、
+    `Probe`/`Read`/`Write`/`Close`（call 返回 `errNotUp`），逐一断言被归一为
+    `ErrDisconnected+Temporary`；`Probe` 75%→**100%**、`Close`→**100%**、`Open` 77.8%→88.9%、
+    `Read`/`Write`→85.7%。
+  - `TestCloseIsIdempotent`（第二次 Close 短路返回 nil）、`TestAdapterMetaPassthrough`
+    （Meta 是配置即真相，透传声明而非子进程回报）。
+  变异体验证：`linkError` 吞掉 nil / 不判 ctx 透传 / 归成 `ErrInternal` / 不标 `Temporary` /
+  丢掉原始 err、`Close` 去掉 `closed` 短路、`Open` 直接返回原始 ensureUp 错误——七个变异体
+  各自让对应用例变红、还原复绿（其中一个最初因 `if false` 删掉唯一的 `errors` 引用而编译失败，
+  改成 `false && (errors.Is…)` 保留引用后正确变红）。`res.Err.toError()` 分支需子进程真实应答，
+  属子进程侧、由端到端用例覆盖，这里不追。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
