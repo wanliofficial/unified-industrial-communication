@@ -39,7 +39,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build vet fmt test race check release sbom release-sign release-verify load clean
+.PHONY: help build vet fmt test race cover check release sbom release-sign release-verify load clean
 
 help: ## 列出可用目标
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -63,6 +63,13 @@ test: ## 单元测试
 
 race: ## 竞态检测（ADR-0001 §10 强制 -race）
 	$(GO) test -race -count=1 ./...
+
+cover: ## 驱动/编解码覆盖率（-coverpkg 把 sim 回环测试计入，避免逐包 -cover 低估驱动）
+	@mkdir -p $(DIST)
+	@CGO_ENABLED=0 $(GO) test -coverpkg=./internal/driver/...,./internal/codec/... \
+	  -coverprofile=$(DIST)/coverage.out -count=1 ./internal/driver/... ./internal/sim/... >/dev/null 2>&1 || true
+	@$(GO) tool cover -func=$(DIST)/coverage.out 2>/dev/null | tail -1
+	@echo "（测量工具、非门禁；check 才是门禁。逐包 go test -cover 只统计包内测试，会把 sim 回环测出的驱动/编解码低估到个位数）"
 
 check: build vet fmt race ## 全套开发仪式（build+vet+fmt+race），CI 入口
 

@@ -117,6 +117,7 @@ go test -race -count=1 ./...
 
 ```bash
 make check    # build + vet + gofmt + go test -race
+make cover    # 驱动/编解码交叉包覆盖率（-coverpkg 把 sim 回环测试计入，避免逐包 -cover 把驱动低估到个位数）
 make load     # 负载测试：1000 点 / 50 设备，报告吞吐/常驻内存/协程（ADR C4/C5）
 make release  # 交叉编译 linux/amd64·arm64·windows/amd64 单二进制到 dist/
 make sbom     # 从产物内嵌 buildinfo 生成 CycloneDX SBOM（零第三方工具）
