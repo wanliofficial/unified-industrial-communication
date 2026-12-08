@@ -682,6 +682,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   上界 0x0F→0xFF——八个变异体各自变红、还原复绿。包总覆盖率 **53.6%→99.6%**；唯一剩余
   `BuildWriteWords` 里 `EncodeWords` 的错误返回是**不可达死代码**（其奇数字节已被入口守卫先行
   拒绝），如实记录、不强行凑覆盖。
+- **`codec/keyence` 主站↔从站对称性、区表/格式表与值编解码补强（质量补强，59.7%→99.2%）**：
+  基恩士 KV Nano 上位链路编解码此前只覆盖握手/读/写/位读几条金帧，主站各构造器
+  （`BuildRead`/`BuildWrite`/`BuildReadSeries`/`BuildWriteSeries`/`BuildForce*`/`BuildMode`/
+  `BuildQuery*`）、区表与格式表查询（`Keys`/`FormatKeys`/`DeviceText`/`words`）、值编解码
+  （`BuildData`/`EncodeValues`/`DecodeValues`/`EncodeTimerCounter`/`DecodeTimerCounter`）以及
+  `ParseRequest`/`ParseResponse`/`parseDevice`/`parseWriteValue` 的多条错误分支均有 0% 覆盖。
+  补两个测试文件：
+  - `keyence_slave_test.go`：主站 `Build*` → 内置从站 `ParseRequest` 往返逐字段保真（继电器
+    「通道×100+位号」、十六进制区 B/W、`.S`/`.D`/`.U` 写值、连续读/写、强制置位/复位及连续
+    形态、模式/查询/清错、握手）；`BuildData`/`BuildOK`/`BuildConnectOK`/`BuildError`（含未定义
+    码回落 E1）/`EncodeValues`↔`DecodeValues`↔`ParseValue`/`EncodeTimerCounter`↔`DecodeTimerCounter`
+    往返；`ParseRequest`/`ParseResponse`/`parseDevice`/`parseWriteValue`/`FormatValue`/`ParseValue`/
+    `checkRange` 的全部 fail-closed 错误路径（空帧、形状错、编号越界/非十进制、计数非正/超限、
+    非继电器强制、写值非 0/1、0x 前缀非法、未知格式尾码、越界值、错误码文本与 `Defined`）。
+  - `keyence_io_device_test.go`：`Format.width`/`words`/`valid` 全区与未知格式回落、`Lookup`/`Keys`/
+    `FormatKeys`、`DeviceText` 三分支（继电器/十六进制/十进制）、`relayNumber`、`Request.IsSeries`、
+    `CommandName`；`Reader` 的 `Dropped` 计数与「帧首 CR/LF 才算噪声、非帧头字节属帧体」语义
+    （含纯噪声 EOF，用内存 `transport.Stream`）。金帧 BCC/SUM 类数值由手算或手册原样给出，不靠
+    被测代码自证；T/C 三值语义无真机帧可核，仅验证编解码自洽（代码注释已声明只能标 codec 自洽）。
+  变异体验证：继电器 `start/bit` 拆分互换、十六进制编号 `base 16→10`、位号上界 15→99、强制设备
+  串格式 `.None→.U`、`0x` 前缀 `base 16→10`、`.U` 宽度 `05→06`、T/C 接点 0/1 互换、`DecodeTimerCounter`
+  段数 `!=3→!=2`、`maxPoints` 32 位 `128→256`、`DecodeValues` 用错格式——十个变异体各自让对应用例
+  变红、还原复绿。包总覆盖率 **59.7%→99.2%**；唯一剩余 3 处是**不可达死代码**（`areaKeyByCode`
+  的 `return ""` 只因 `codeSet` 由同一张 `areas` 表构成、命中即必找到；`len(tokens) < 1` 在 `tokens[0]`
+  必存在时恒假；`unsupported command` 因 `isKnownCommand` 放行的命令在 `switch` 全被处理），
+  如实记录、不强行凑覆盖。
 
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015 的清单模式
