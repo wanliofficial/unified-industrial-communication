@@ -1304,6 +1304,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     变异体验证（7 个变异体各自变红、还原复绿）：六个名称逐一改字、未知兜底的
     `%02X` 改 `%02x`（大小写）均被抓。包总覆盖率 **88.2%→100.0%**。
 
+  - **`codec/xininternalnet` 信捷 InternalNet 私有协议边角补强（质量补强，88.6%→100.0%）**：
+    本包是 **B 档逆向实现、未经真机验证**（DataCode 全表为 VIP 未公开），只保证
+    MBAP 长度自洽、Build/Parse 互逆、私有功能码分派正确；回环只证 codec 契约自洽。
+    既有测试钉了字读/字写/位读/位写的金帧（逆向自洽）、往返、应答侧 ErrLength、请求侧
+    协议 id 与未知功能码、FrameLen 定界、Build 数量下界，但 **ErrLength/ErrHeader 两个
+    错误类型的 Error 文案（0% 覆盖）、BuildReadBits/BuildWriteBits 的数量下界、
+    ParseRequest 的头过短/长度不足/空 PDU/读请求过短/写请求过短、ParseResponse 的
+    头过短/协议 id 非 0/PDU 过短**没有逐一覆盖。补 `xininternalnet_extra_test.go`：
+
+    - ErrLength.Error：精确文案（含 declared/actual 两个数）；ErrHeader.Error 文案。
+    - BuildReadBits/BuildWriteBits：count<1 拒绝。
+    - ParseRequest：MBAP 不足 7 字节（*ErrHeader）、长度域超实际（*ErrLength 且
+      Declared/Actual 值正确）、空 PDU、读请求 PDU 不足 pduHead、写请求 PDU 不足 pduHead。
+    - ParseResponse：MBAP 过短（*ErrHeader）、协议 id 非 0（*ErrHeader）、PDU 不足 2 字节。
+
+    变异体验证（12 个变异体各自变红、还原复绿）：两个错误类型文案、位读/位写数量下界、
+    ParseRequest 五个拒绝分支、ParseResponse 三个拒绝分支均被抓。**注意**：本包 100%
+    指代码行覆盖，**不表示与真机一致**——DataCode 字节值、地址字节序仍为逆向假设，
+    需真机/官方全表核对后才能升 A 档。包总覆盖率 **88.6%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
