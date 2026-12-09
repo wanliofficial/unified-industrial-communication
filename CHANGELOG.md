@@ -1397,6 +1397,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     小于 4；仅 32 位 int 对超大长度前缀溢出时才可能，本项目交叉编译目标均为 64 位）。
     包总覆盖率 **91.8%→99.8%**（剩余 3 语句即上述 32 位专属死分支）。
 
+  - **`codec/sparkplug` Sparkplug B 载荷编解码边角补强（质量补强，92.2%→100.0%）**：
+    sparkplug 包手写 Protobuf 线格式（varint/长度前缀/定长），把 Payload/Metric 编码成
+    线上字节、把命令载荷解码回结构，未知字段按 Protobuf 规则跳过。既有测试钉了金帧、
+    全类型往返、字节值与属性集、未知字段跳过、多数解码加严（多值字段/线类型/类型
+    不符/非法布尔/缺值字段）与编码溢出拒绝，但 **DataType.String 的附加类型名、
+    writer.str 的空串省略、Metric.validate 的几处类型不符与 default 分支、metric 的
+    时间戳字段、parseFields 的定长/长度截断、decodeMetric 的别名/时间戳/属性错误/
+    布尔类型不符、decodeProperties 的解析错误/键多于值/内层错误、valueForInt/
+    valueForLong 的直调兜底** 未逐一覆盖。补 `sparkplug_extra_test.go`（复用既有
+    手拼 protobuf 的 pbMetric/pbVarint/pbBytes 等辅助）：
+
+    - DataType.String：20 个枚举值逐个钉住可读名（含 UInt64/Text/UUID/DataSet/File/
+      Template）。
+    - writer.str：空串不落字节、非空串落字节（对照组）。
+    - Metric.validate：UInt 值非 uint64、Float 值非 float32 的拒绝；default 分支对
+      合法标量（UUID + int64）放行。
+    - metric 编码：Metric.Timestamp 非零时写出字段 3，往返一致。
+    - parseFields：fixed64 负载不足 8 字节、bytes 长度 varint 截断。
+    - decodeMetric：解析错误、alias/timestamp 字段解析、PropertySet 解码错误、
+      boolean_value 与声明类型不符。
+    - decodeProperties：解析错误、键多于值（忽略多余键）、内层 PropertyValue 畸形。
+    - valueForInt：Int64/DateTime、UInt64、default 兜底；valueForLong：Int8/16/32、
+      default 兜底（这些组合解码路径会先拒绝，直调覆盖分支）。
+
+    变异体验证（20+ 个变异体各自变红、还原复绿）：DataType 附加名、str 空串守卫、
+    validate 类型不符与 default、metric 时间戳、parseFields 截断、decodeMetric/
+    decodeProperties 各拒绝、valueForInt/valueForLong 各分支均被抓。其中 parseFields
+    的长度 varint 截断原断言只验「报错」，被残留 0x80 的「truncated field key」兜住，
+    改为断言具体文案后转 CAUGHT。包总覆盖率 **92.2%→100.0%**。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
