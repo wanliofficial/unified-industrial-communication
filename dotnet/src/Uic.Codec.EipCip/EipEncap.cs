@@ -103,4 +103,46 @@ public static class EipEncap
 
     /// <summary>取一帧的头 + 数据（调用方已保证长度自洽）。</summary>
     public static ReadOnlySpan<byte> DataOf(ReadOnlySpan<byte> frame) => frame[EipConstants.HeaderSize..];
+
+    /// <summary>
+    /// 组 SendRRData 帧（§2.1）：24B 头 + 命令数据。
+    /// 命令数据 = 接口句柄(4B,0) + 超时(2B) + 项数(2B,2) + Null 地址项(类型 0x0000/长度 0)
+    ///            + Unconnected 数据项(类型 0x00B2/长度 = CIP 报文长) + CIP 报文。
+    /// </summary>
+    public static byte[] BuildSendRRData(ReadOnlySpan<byte> cip, uint sessionHandle, ulong senderContext)
+    {
+        const int prefix = 16; // 接口句柄4 + 超时2 + 项数2 + 地址项4 + 数据项头4
+        var dataLen = prefix + cip.Length;
+        var frame = new byte[EipConstants.HeaderSize + dataLen];
+        WriteHeader(
+            frame.AsSpan(0, EipConstants.HeaderSize),
+            EipConstants.CmdSendRRData, (ushort)dataLen, sessionHandle, status: 0, senderContext, options: 0);
+
+        var o = EipConstants.HeaderSize;
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(o), 0); o += 4;                                  // interface handle
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), EipConstants.SendRRDataTimeout); o += 2;      // timeout
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), 2); o += 2;                                   // item count
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), 0x0000); o += 2;                              // null addr item: type
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), 0x0000); o += 2;                              // null addr item: length 0
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), EipConstants.UnconnectedDataItem); o += 2;    // data item: type
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(o), (ushort)cip.Length); o += 2;                  // data item: length
+        cip.CopyTo(frame.AsSpan(o));
+        return frame;
+    }
+
+    /// <summary>从一条 SendRRData 响应帧里取出 CIP 有效载荷（跳过 24B 头 + 16B 命令数据前缀）。</summary>
+    public static ReadOnlySpan<byte> CipPayloadOf(ReadOnlySpan<byte> frame)
+    {
+        var header = ParseHeader(frame);
+        if (header.Command != EipConstants.CmdSendRRData)
+            throw DriverException.ProtocolError(
+                EipConstants.ProtocolName, "send_rr_data",
+                $"expected a SendRRData response (0x{EipConstants.CmdSendRRData:X4}) but got command 0x{header.Command:X4}");
+        const int prefix = 16;
+        if (frame.Length < EipConstants.HeaderSize + prefix)
+            throw DriverException.ProtocolError(
+                EipConstants.ProtocolName, "send_rr_data",
+                $"SendRRData frame is {frame.Length} bytes, shorter than the 24+16-byte prefix");
+        return frame[(EipConstants.HeaderSize + prefix)..];
+    }
 }

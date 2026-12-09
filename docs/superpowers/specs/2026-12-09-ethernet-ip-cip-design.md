@@ -58,7 +58,7 @@
 | 20 | Options | 4 | 0 |
 
 - **RegisterSession**：命令数据 = 协议版本（`0x0001`，2B）+ 选项标志（`0x0000`，2B）。响应回 session handle + 实际协议版本。
-- **SendRRData（0x006F）**：命令数据 = 接口句柄（4B，0）+ 超时（2B）+ 项计数（2B，本版恒 1 = 空/null 地址项 + 数据项？实际为「Null Address Item + Unconnected Data Item」：项数 2，item0 = 类型 `0x0000` 长度 0，item1 = 类型 `0x00B1`（Unconnected）长度 = CIP 报文长）+ CIP 报文。
+- **SendRRData（0x006F）**：命令数据 = 接口句柄（4B，0）+ 超时（2B）+ 项计数（2B，恒 2）+ 「Null Address Item」（类型 `0x0000` 长度 0）+ 「Unconnected Data Item」（类型 `0x00B2` 长度 = CIP 报文长）+ CIP 报文。**注意**：`0x00B1` 是 Connected Data Item，`0x00B2` 才是 Unconnected；v1 用 `0x00B2`。
 - **UCMM**：UDP，无 24 字节封装头，直接是 CIP 报文（用于无会话的读）。本版在驱动侧按需选择 UCMM 或已注册会话的 SendRRData；默认显式读走已注册会话 SendRRData，UCMM 用于「不建会话也能读一点」与回环的另一条路径。
 
 ### 2.2 CIP 报文（封装承载的有效载荷）
@@ -68,9 +68,9 @@
 | Service Code | 1B：`0x4C` ReadTag / `0x4D` WriteTag / `0x52` ReadTagFragmented / `0x53` WriteTagFragmented / `0x01` GetAttributesAll / `0x0E` GetAttributesSingle |
 | Path Size | 1B，以 16 位字为单位的路径长度 |
 | Path | 逻辑段 + 符号/文件段（见 §2.3） |
-| Request Data | 服务参数（tag 读无；tag 写 = 类型标记字节 + 值；GetAttributesSingle = 无） |
+| Request Data | 服务参数（ReadTag = `UINT(elements)`；WriteTag = `UINT(typeCode)` + `UINT(elements)` + 值；GetAttributes* = 无） |
 
-响应：CIP 头（service | 0x80 表示响应）+ 保留字节 + 通用状态（1B）+ 附加状态尺寸（1B）+ 数据。
+响应：CIP 头（service | 0x80 表示响应）+ 保留字节 + 通用状态（1B）+ 附加状态尺寸（1B）+ 数据。ReadTag 的数据前 2 字节是类型码（UINT），其后是值字节。
 
 ### 2.3 路径段
 
@@ -82,20 +82,22 @@
 
 ### 2.4 CIP elementary 数据类型 → DataType 映射
 
-| CIP 类型 | 标记字节 | 本项目 DataType |
+| CIP 类型 | 类型码 | 本项目 DataType |
 |---|---|---|
 | BOOL | 0xC1 | Bool |
-| SINT | 0xC2 | Sbyte? 本项目无 Sbyte 标量 → 用 `Short`/`Int` 承载或拒绝；本版映射 SINT→`Short`（文档写明） |
-| USINT | 0xC6 | Byte |
+| SINT | 0xC2 | 本项目无 Sbyte 标量 → 读取时拒绝并点名「SINT 无对应标量」（§8.1） |
 | INT | 0xC3 | Short |
-| UINT | 0xD2 | Ushort |
 | DINT | 0xC4 | Int |
-| UDINT | 0xD3 | Uint |
-| REAL | 0xCA | Float |
 | LINT | 0xC5 | Long |
-| ULINT | 0xD4 | Ulong |
-| DWORD | 0xD3（4 字节） | Uint |
-| STRING | 0xD0 | String |
+| USINT | 0xC6 | Byte |
+| UINT | 0xC7 | Ushort |
+| UDINT | 0xC8 | Uint |
+| ULINT | 0xC9 | Ulong |
+| REAL | 0xCA | Float / Single |
+| LREAL | 0xCB | Double |
+| STRING | 0xD0 | String（v1 只映射码，赋值/定长宽度不支持） |
+
+> 类型码以 CIP Vol1 的 elementary type code 为准（与 pycomm3 `data_types` 同表），线上以 **2 字节 UINT 小端**出现（如 DINT = `C4 00`，REAL = `CA 00`）。早期草案误把 UINT/UDINT/ULINT 记为 0xD2/0xD3/0xD4，已按参考实现纠正为 0xC7/0xC8/0xC9。
 
 - 数组：`EipTarget.Elements > 1` 时读/写 N 个元素，类型标记后跟 N 个标量；走 ReadTagFragmented/WriteTagFragmented 或驱动侧窗口。
 - **不写第二份字节序实现**：CIP 数值字段小端，与 `ValueCodec` 的四态对齐方式与 MC 相同（先归一成「大端寄存器序列」或直接按标量交给 `ValueCodec`）。具体归一在实现时按 MC 的 `McWords.SwapInPlace` 同法处理，spec 只锁定「四态与数组仍在 `ValueCodec`」。

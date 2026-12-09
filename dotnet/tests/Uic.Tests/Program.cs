@@ -56,6 +56,7 @@ McLoopbackTests.Register(tests);
 McSimModeTests.Register(tests);
 EipAddressTests.Register(tests);
 EipCodecTests.Register(tests);
+CipMessageTests.Register(tests);
 BacnetCodecTests.Register(tests);
 BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);

@@ -26,6 +26,12 @@ public static class EipConstants
     /// <summary>Register Session 请求/响应的协议版本（§2.1）。</summary>
     public const ushort ProtocolVersion = 1;
 
+    /// <summary>SendRRData 命令数据里的超时字段（秒），与 pycomm3 的 10 一致。</summary>
+    public const ushort SendRRDataTimeout = 10;
+
+    /// <summary>SendRRData 的 Unconnected Data Item 类型码（0x00B2；0x00B1 是 Connected）。</summary>
+    public const ushort UnconnectedDataItem = 0x00B2;
+
     /// <summary>驱动侧单次读/写元素上限（保守值）；实现期按真机缓冲校正。</summary>
     public const int MaxReadElements = 500;
     public const int MaxWriteElements = 500;
