@@ -1770,6 +1770,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **96.4%→99.7%**
     （剩余 3 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/textval` 文本值选择与类型守卫边角补强（质量补强，96.7%→98.3%）**：
+    textval 包实现 JSON 载荷的路径选择（Select/JSONValue/leafText/splitSelector）、
+    文本到平台值的解码（Decode/Guess）、数值范围校验（CheckRange）与格式化/编码。
+    既有测试钉住了常见选择路径、bool/数值/字符串解码、范围校验与不可表示值的拒绝。
+    补 `textval_more_extra_test.go`：
+
+    - `Select` 把下标 `[i]` 作用在「不是数组」的值上（`{"a":1}` 取 `a[0]`），应报
+      「not an array」而非落到后面的「越界」错误（用错误文案锁死来源，避免被下游守卫掩盖）。
+    - `Decode` 的未知类型守卫：能解析成数值却不在已知类型表里的 `dataType`（`nope`）
+      报「unknown data type」，而不是悄悄按 float64 存下去。
+
+    变异体验证（4 个变体，2 可达 + 2 死块）：2 个可达块各自变红、还原复绿；2 个
+    NOT_CAUGHT 经核对为结构性死代码，如实记录、未凑覆盖：
+
+    - `textval.go` `leafText` 的 `json.Marshal(x)` 错误分支：`x` 恒为已解码的 JSON
+      值（`map[string]any`/`[]any`），`json.Marshal` 对其不会失败；
+    - `textval.go` `splitSelector` 的 `name == "" && idx == nil`：`idx == nil` 时
+      `name == part`，而 `part == ""` 已在上一步 `continue`；`name == ""` 只可能在
+      方括号下标 `part[:i]`（i==0）时成立，那同时也会置 `idx`，故该组合不可达。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **96.7%→98.3%**
+    （剩余 2 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
