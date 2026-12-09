@@ -1960,6 +1960,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     零改动，gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、
     windows/amd64、darwin/arm64）交叉编译、`make check` 全部通过。
 
+  - **`driver/vigor` 丰炜 VS 系列主站驱动补测（质量补强，1.6%→97.3%）**：
+    该驱动把丰炜 Vigor 的「字设备 D/SD/R/T/C 整字读写、位设备 X/Y/M/S/SM 整点
+    读写、字设备布尔点位 D.b/R.b 原子位写」接到统一模型上，含多帧/多段拆分、
+    位按 8 位/字节打包、D≥9000→SD 与 M≥9000→SM 的地址重映射、DLE 转义定界。
+    原包只有 `TestMeta`/`TestStationOf`。新增/改写 `driver_test.go` 与
+    `driver_more_test.go`（包内测试，可直测私有函数），走「真 TCP + 内置
+    `sim/vigor` 从站」回环，并用可编程链路/可拔线代理注入内置从站不会产生、
+    但现场会出现的异常应答（字数不符、错站号、坏 BCC、错误码、中途断线、写
+    失败），覆盖建链/关闭/探活、空 span/混区/未知区、字/位/多字/字设备布尔
+    读写、多帧拆分与断链即停、可取消上下文、写闸门与类型/范围错误、`exchange`
+    的 deadline/静默期/断线/坏帧/错站号，以及纯函数 `spanWordRange`/
+    `spanBitRange`/`decodeWordPoint`/`orderFor`/`pointWords`/`reqWords`/
+    `qualityOf`/`isTimeout`/`classify`/`deviceOf`/`errSample`/`writeFail`。
+
+    变异体验证（83 个变体，75 可达/有语义 + 8 死码/等价）：75 个各自变红、
+    还原复绿；剩余 8 处未覆盖为结构性死代码或等价分支，如实记录、未凑覆盖：
+
+    - `readWordSpan`/`readBitSpan` 的 `max < min` 守卫：`spanWordRange`/
+      `spanBitRange` 对非空 span 恒有 `max ≥ min`，不可达。
+    - `readBitSpan` 的 `byteIdx >= len(total)` 窗口越界守卫：`spanBitRange`
+      保证 `byteIdx < nBytes`，不可达。
+    - `writeOne` 的 `BuildWriteWords` 错误分支：`Encode` 对支持宽度恒产出非空
+      偶数字节、字数已限 ≤64、区名有效，不可达。
+    - `writeBits` 的 `BuildWriteBits` 错误分支：位区由 `deviceOf` 保证、count=1
+      恒合法，不可达。
+    - `pointWords` 的 `TypeBool → 1` 特判：`Registers()` 对 bool 恒为 1，与后续
+      分支等价。
+    - `pointWords`/`reqWords` 末尾 `return 1`：`Registers()` 恒 ≥1，不可达。
+
+    包总覆盖率 **1.6%→97.3%**（370 语句剩 10 语句即上述死码/等价），`driver.go`
+    零改动，gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、
+    windows/amd64、darwin/arm64）交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
