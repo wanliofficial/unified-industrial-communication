@@ -2075,6 +2075,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   包总覆盖率 **38.3%→98.8%**（`area.go` 18 语句仅 1 条不可达、`driver.go` 全绿），
   源文件零改动，gofmt/vet、`-race`、四平台交叉编译通过。
 
+- 补强 `internal/driver/megmeet`（麦格米特）与 `internal/driver/yaskawa`（安川 MEMOBUS）
+  两个配置式 Modbus profile 薄封装：覆盖率各由 50% 提升到 **100%**（各 4 条语句全绿）。
+  两者真正的翻译/校验/编解码都在已覆盖的共享包 `internal/driver/modbusprofile`，本包只剩
+  `New`/`NewWithDialer`/`NewWithSerial` 三个构造入口与 `Meta`。新增用例用注入 `Dialer`/
+  串口 `Opener` 的哨兵错误，验证 `NewWithDialer`/`NewWithSerial` 注入的链路**确实被用于建链**
+  （而非仅构造非 nil 驱动）：TCP 拨号与 RTU 打开分别回传各自哨兵错误。变异体验证 6 变体
+  （两包各 3：去掉 `Dial: d`、去掉 `Serial: o`、改 `Meta.ID`）全部变红、还原复绿。
+  源文件零改动，gofmt/vet、`-race`（3 次）、四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——

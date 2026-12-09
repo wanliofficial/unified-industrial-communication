@@ -2,6 +2,7 @@ package yaskawa
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"uic/internal/driver"
 	"uic/internal/model"
 	sim "uic/internal/sim/modbus"
+	"uic/internal/transport"
 )
 
 // TestMeta 声明安川 MEMOBUS 是 Modbus 主站，支持读写/批读/位访问，不支持订阅/
@@ -210,5 +212,34 @@ func TestLoopbackWrite(t *testing.T) {
 	}
 	if len(got) != 1 || !got[0].Value.Bool {
 		t.Fatalf("coil 写回读 = %+v, want true", got)
+	}
+}
+
+// TestNewWithDialerUsesDial 注入 dialer 必须真正用于建链（而非仅构造非 nil）。
+func TestNewWithDialerUsesDial(t *testing.T) {
+	sentinel := errors.New("dial sentinel")
+	dial := func(context.Context, string, time.Duration) (transport.Stream, error) { return nil, sentinel }
+	_, err := NewWithDialer(dial).Open(context.Background(), driver.OpenConfig{
+		Channel: model.Channel{ID: "ch", Protocol: "yaskawa",
+			Transport: model.Transport{Kind: "tcp", Address: "192.0.2.1:502"}},
+		Device: model.Device{ID: "dev", ChannelID: "ch", Enabled: true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "dial sentinel") {
+		t.Fatalf("应使用注入 dialer 并回传其错误: %v", err)
+	}
+}
+
+// TestNewWithSerialUsesSerial 注入串口打开器必须真正用于建链。
+func TestNewWithSerialUsesSerial(t *testing.T) {
+	sentinel := errors.New("serial sentinel")
+	op := func(transport.SerialConfig) (transport.Stream, error) { return nil, sentinel }
+	_, err := NewWithSerial(op).Open(context.Background(), driver.OpenConfig{
+		Channel: model.Channel{ID: "ch", Protocol: "yaskawa",
+			Transport: model.Transport{Kind: "serial", Port: "/dev/uic-nonexistent", Baud: 9600, DataBits: 8, Parity: "none", StopBits: 1}},
+		Device: model.Device{ID: "dev", ChannelID: "ch", Enabled: true,
+			Labels: map[string]string{"encoding": "rtu"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "serial sentinel") {
+		t.Fatalf("应使用注入串口并回传其错误: %v", err)
 	}
 }
