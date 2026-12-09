@@ -1930,6 +1930,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     `-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
     交叉编译通过。
 
+  - **`driver/ineasy` 汇川 EasyNet 主站驱动补测（质量补强，1%→97.5%）**：
+    该驱动把汇川 EasyNet 私有以太网协议（B 档逆向、未经真机验证）接到统一
+    点位模型上，含扁平地址小端字读写、16/32/64 位多字帧、CRC16-Modbus
+    定界、帧头/帧长校验、事务前静默期。原包只有 `TestMeta`，所有驱动逻辑
+    均未覆盖。新增 `driver_test.go`（改写）与 `driver_more_test.go`（新建），
+    走「真 TCP + 内置 `sim/ineasy` 从站」回环，并用可编程链路/可拔线代理
+    注入内置从站不会产生、但现场会出现的异常应答（坏 CRC、短帧、字数不符、
+    帧体中断、ctx 取消），覆盖建链/关闭/探活、空 span/空点位 span、三类错误
+    码分类（地址错/超时/断链）、写闸门与类型/范围错误、`exchange` 的
+    deadline/静默期/帧体读错，以及纯函数 `orderFor`/`easyOrder`/`le16`/
+    `pointWords`/`reqWords`/`qualityOf`/`isTimeout`/`classify`/`errSample`/
+    `writeFail`/`deadline`。
+
+    变异体验证（54 个变体，51 可达/有语义 + 3 死码/等价/冗余）：51 个各自变红、
+    还原复绿；剩余 3 处未覆盖为结构性死代码或等价/冗余分支，如实记录、未凑
+    覆盖：
+
+    - `driver.go` `readSpan` 中 `count<1` 守卫：`count=maxEnd-base` 恒 ≥1，
+      不可达。
+    - `read.ctx`（Read 循环层 `ctx.Err()` 守卫）：与 `exchange` 的
+      `case <-ctx.Done()` 冗余——两者都在任何 I/O 前短路、都产出 ErrTimeout、
+      都让整轮 span 标失败，测试无法区分。
+    - `exchange` 帧体读取错误分支（`ex.rest`）：ReadFull 在错时返回 nil
+      字节，去掉守卫后 raw 为空，`ParseResponse` 帧长校验同样报错（ErrLength），
+      守卫与解析层冗余。
+
+    包总覆盖率 **1%→97.5%**（203 语句剩 5 语句即上述死码/等价），`driver.go`
+    零改动，gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、
+    windows/amd64、darwin/arm64）交叉编译、`make check` 全部通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
