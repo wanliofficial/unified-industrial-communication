@@ -1427,6 +1427,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     的长度 varint 截断原断言只验「报错」，被残留 0x80 的「truncated field key」兜住，
     改为断言具体文案后转 CAUGHT。包总覆盖率 **92.2%→100.0%**。
 
+  - **`codec/dlms` DLMS/COSEM 编解码边角补强（质量补强，92.8%→99.7%）**：
+    dlms 包按 IEC 62056 的三层结构实现 HDLC 类型 3 帧、A-XDR 值编码与
+    AARQ/AARE、Get-Request/Get-Response 等 APDU。既有测试钉住了两端金帧、
+    OBIS 解析、常用标量往返与分帧主路径，但 **AARQ/AARE 的协商字段边界、
+    Get-Response 的未知类型/分块/清单错误、A-XDR 的 date/date_time 边角、
+    BCD 与宽整型/浮点解码、bit-string 与 compact-array、地址域与控制域兜底、
+    Parse 的逐段结构错误、Reader 的噪声裁剪与缓冲上限、itoa/normalizeOBIS
+    边角** 未逐一覆盖。补 `dlms_extra_test.go`（复用既有 `mustHex`/
+    `sliceStream`/`InvokeID`/`appendFCS` 等辅助）：
+
+    - APDU：conformance 标签错、响应缺 VAA、AARE 短体/字段长度越界/裸
+      ENUMERATED 诊断、Get-Response 未知类型/with-datablock 空正文/
+      with-list 缺个数与内层坏标签、Get-Data-Result 的 Data 解码失败、
+      DataBlock 结果分支缺结果码、正常应答编码失败上抛。
+    - A-XDR：未知标签的 Kind、date 的长度/未指定/越界、非日期值的 DateTime、
+      BCD 保留原始字节、I64/U64/Float32/Float64 解码、bit-string 截断与成功、
+      date_time 成功、compact-array 截断与成功、序列子项编码失败、bit-string/
+      compact-array 编码。
+    - HDLC：4 字节地址 Lower 越界、地址域 5 个继续字节、RR 的 P/F、未知控制域
+      兜底、组帧 dest/src 地址错误、FrameLen 长度越界、ParseRaw 结束标志错位、
+      Parse 的缺控制域/缺 HCS/无信息域长度非 7/缺 FCS/坏 FCS。
+    - Reader：噪声前缀裁剪、缓冲上限、底层 `ReadFull` 错误上抛。
+    - objects：`itoa` 的 0 与负数、`normalizeOBIS` 的非法输入。
+
+    变异体验证（56 个变异体）：51 个各自变红、还原复绿，覆盖上列全部分支；
+    其中两处因「跳过检查后会被后续同类错误/范围检查兜住」而先呈 NOT_CAUGHT，
+    已把对应断言收紧到**具体错误文案/合法前 4 字节样本**后转 CAUGHT
+    （conf-tag、date-len）。余下 5 个 NOT_CAUGHT 经逐一核对为**非测试缺口**：
+
+    - 3 处结构性死代码：`axdr.go` `Value.String` 的 default（`Kind()` 只产出被
+      switch 全数覆盖的 0..10）、`dlms.go` `DecodeAddress` 的 `len(b)<n`
+      （循环出口必 `n<=len(b)`）、`io.go` `Reader.Next` 的 `consumed` 越界守卫
+      （`ParseRaw` 的非 `ErrIncomplete` 错误 `consumed` 恒在 `[1,len]`）。
+    - 2 处等价变异：`date` 的年/月/日 0xFF 未指定判断被紧随其后的范围检查完全
+      兜住；`Parse` 里 dest 地址的错误守卫被 src 的同一守卫兜住（dest 失败时
+      `dn=0`，src 从同位置重读同样的字节、报同样的错），去掉任一无可观测差异。
+
+    无来源可佐证的行为一律未伪造；死代码与等价变异如实记录。包总覆盖率
+    **92.8%→99.7%**，`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
