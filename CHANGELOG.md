@@ -1724,6 +1724,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码/等价变异体如实记录。包总覆盖率
     **94.9%→98.1%**（剩余 7 语句即上述两处死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/fins` 欧姆龙 FINS 请求帧与错误文案边角补强（质量补强，96.1%→100%）**：
+    fins 包实现欧姆龙 FINS 帧的组帧（BuildCommand/BuildResponse）、解析（Parse）、
+    FINS/TCP 封装头（ParseTCPHeader）与结束码/封装层错误文案。既有测试钉住了节点号
+    握手金帧、内存读写边界、响应帧与结束码分类表，但还有几处少见输入没走到：
+    **Parse 的请求帧分支（ICF 无应答位）、EndCodeText 里仅出现在响应结束码的文案、
+    TCPError.Comm、ParseTCPHeader 对错误 magic 的拒绝**。补
+    `fins_more_extra2_test.go`（全部走公开的 Parse/EndCodeText/TCPError/ParseTCPHeader
+    接口，不直接改内部状态）：
+
+    - `Parse` 请求帧：`CommandHeader` 不带应答位时，`Data` 应原样保留第 12 字节起的
+      全部负载（请求帧无 2 字节结束码），`EndCode` 保持 0。
+    - `EndCodeText` 的 0x0000（normal completion）、0x0301（destination node not in
+      network）、0x1001（command too long）、0x1002（command too short）文案。
+    - `TCPError.Comm`：封装层错误码一律源于链路，恒返回 true（质量码归 comm_error
+      而非 bad，避免运维去查点表）。
+    - `ParseTCPHeader` 的坏 magic：长度字段合法时，前 4 字节非 "FINS" 仍应被拒绝。
+
+    变异体验证（7 个变异体，逐一落在上面新增用例覆盖的代码块上）：**7 个各自变红、
+    还原复绿**，无等价变异体、无漏网。本轮覆盖块全部可达，无死代码需要记录。包总
+    覆盖率 **96.1%→100%**，`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
