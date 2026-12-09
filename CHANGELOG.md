@@ -1467,6 +1467,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码与等价变异如实记录。包总覆盖率
     **92.8%→99.7%**，`-race` 与四平台交叉编译通过。
 
+  - **`codec/mbus` M-Bus 编解码边角补强（质量补强，93.4%→98.8%）**：
+    mbus 包按 EN 13757-2/3 实现四种链路帧（E5 ACK/10 短帧/68 长帧/68 控制帧）、
+    校验和、自描述记录（DIF+DIFE…/VIF+VIFE…）与值解码。既有测试钉住了两端金帧、
+    往返、固定结构、VIF 表与 Reader 主路径，但 **编码侧的 Raw/文本/整数/REAL 各
+    宽度、VIFE 多扩展位、组数据域的头部/记录错误上抛与超长拒绝、BCDID 补零与
+    超位；链路层的短帧结束符/校验和、长帧头第 4 字节与长度下界、FrameLen 未知
+    起始符；Record 解析的 DIFE/VIF/VIFE 各种截断、自定义 VIF 缺长度/越界、变长
+    记录缺 LVAR 与 C/E 段非法数字、厂商记录、固定结构 BCD 解码失败；应答分派的
+    PRM/可变头/固定长度错误与固定结构状态字应用错误；decodeBCD/decodeBCDDigits
+    长度守卫、厂商标识长度与字母表守卫；FindRecord 的 `r:` 非法序号/缺少物理量名、
+    parseNonNeg 过大** 未逐一覆盖。补 `mbus_extra_test.go`（复用既有
+    `mustHex`/`frameLong`/`fakeStream`/`encodeU16` 等辅助）：
+
+    - encode：Raw 自动选变长与 LVAR 一致性校验、文本长度上限与写出、REAL 宽度、
+      BCD 编码、整数自动选宽与非法宽度拒绝、多 VIFE 扩展位；BuildVariableData
+      的表号越界/记录编码失败/数据域超 249 上抛；BCDID 补零与超 8 位拒绝。
+    - 链路层：短帧结束符与校验和错误、长帧第 4 字节与长度 <3 错误、FrameLen
+      未知起始符返回 `ok=false`。
+    - Reader：缓冲上限（缓冲区超过上限）与底层 `ReadFull` 错误上抛。
+    - record：头不足 12 字节、DIFE/VIF/VIFE 截断与超 10 个、自定义 VIF 缺长度/
+      越界、变长记录缺 LVAR、可变结构厂商记录（VendorData）、date-time 成功、
+      C 段坏 BCD 与 E 段宽二进制退回原始字节、固定结构坏 BCD 计数器、固定
+      J 族功率单位；FindRecord 的 `r:x`/`@3`、parseNonNeg 超 1<<20。
+    - response：CheckResponse 的 PRM 拒绝（用 PRM=1 且 Function=RSP_UD 的帧，
+      避免被下游功能码检查兜住）、可变头太短、固定结构长度错、固定结构状态字
+      应用错误。
+    - values：`decodeBCD`/`decodeBCDDigits` 的长度守卫、`ManufacturerCode`
+      的长度与字母表守卫。
+
+    变异体验证（44 个变异体）：35 个各自变红、还原复绿；`mb/master-prm` 最初
+    用真实 REQ_UD2 控制码（Function≠RSP_UD）时被下游功能码检查兜住而呈
+    NOT_CAUGHT，改为 PRM=1 且 Function=RSP_UD 的帧后转 CAUGHT。余下 9 个
+    NOT_CAUGHT 经逐一核对均为**结构性死代码**，与测试无关：
+
+    - `encode.go` `EncodeRecord` 的 `len(r.Raw)<1`（进入该分支时 `Raw` 必非空）、
+      `neededDIFEs` 的 `n>10`（storage uint32/tariff uint16/subunit byte 位宽使
+      循环最迟在 n=8 返回）；
+    - `io.go` `Reader.Next` 的 `consumed<=0` 守卫（`Parse` 的非 `ErrIncomplete`
+      错误 `consumed` 恒 ≥1）与 `ErrIncomplete` 分支的 `consumed>0` 裁剪
+      （`Parse` 的 `ErrIncomplete` 恒 `consumed=0`）；
+    - `record.go` `parseRecord` 对 `difDataLen` 错误的转发与 `difDataLen` 的
+      default（`DataField` 恒为 `b[0]&0x0F`，函数对 0..0x0F 全部有定义）；
+    - `response.go` `trimFloat` 的 `s==""||s=="-"`（整数部分至少一位，去尾零后
+      最小为 "0"/"-0"）；
+    - `vif.go` `LookupVIF` 的 manufacturer/兜底返回与 `primaryVIF` 的 false 返回
+      （`primaryVIF` 对 base∈0..0x7F 全部命中）。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.4%→98.8%**
+    （剩余 24 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
