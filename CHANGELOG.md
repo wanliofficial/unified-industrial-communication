@@ -1517,6 +1517,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.4%→98.8%**
     （剩余 24 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/enip` EtherNet/IP 封装层与 CIP 边角补强（质量补强，93.8%→99.2%）**：
+    enip 包实现封装头（24 字节）、CPF 条目、CIP 请求/应答、EPATH、标签读写与
+    Multiple Service，以及 Class 3 显式连接（Forward Open/Close、SendUnitData、
+    分片读写）。既有测试钉住了两端金帧与往返、主路径错误，但**封装状态兜底文本、
+    RRData/SendUnitData 对 CPF 错误的转发、BuildReadTag 的标签错误上抛、STRUCT
+    应答结构句柄缺失、写分片应答的服务码归类、Multiple 偏移溢出/非单调、复合
+    类型文本、无符号整型别名、Message Router 路径、Forward Open 的连接路径过长
+    与尺寸为 0、Forward Open 应答服务码不符、Forward Close 应答校验、SendUnitData
+    的多地址/地址长度/缺数据条目、分片读写的标签与元素数守卫** 未逐一覆盖。补
+    `enip_extra_test.go`（复用既有 `BuildCPF`/`Reply` 等辅助，不引第三方）：
+
+    - 封装/CPF：`EncapsulationStatusText` 未知码返回兜底文本（且已知码各归其位）；
+      `ParseSendRRData` 把 CPF 结构错误（头不足 8 字节、条目长度越界）原样上抛。
+    - EPATH/类型：`LogicalPath` 的 8/16 位编码与越界拒绝；`TypeText` 的 STRUCT/
+      ARRAY；`ParseTypeName` 的 uint/uint16→UINT、udint/uint32→UDINT 别名。
+    - 标签服务：`BuildReadTag` 对空标签/控制字符错误上抛；`parseTagData` 的
+      STRUCT（0x02A0）正例与结构句柄缺失拒绝；`ParseWriteTagReply` 在服务为
+      0x53 且状态非 0 时把 StatusError.Service 归为 ServiceWriteFrag。
+    - Multiple：`BuildMultiple` 嵌入请求总长超过 16 位偏移能力时拒绝（偏移溢出）；
+      `ParseMultipleReply` 起始偏移已越过偏移表但后一条向前倒退的「非单调」拒绝。
+    - Class 3：`MessageRouterPath` 逻辑路径；`BuildForwardOpen` 连接路径 >255 字与
+      连接尺寸为 0 的拒绝；`ParseForwardOpenReply` 服务码不符拒绝 + Large 服务接受；
+      `ParseForwardCloseReply` 成功/失败两路；`ParseSendUnitData` 对 CPF 错误的
+      转发、多个连接地址条目、地址长度非 4、缺数据条目；`BuildReadTagFrag` 空标签
+      上抛；`BuildWriteTagFrag` 元素数为 0 与空标签两道守卫。
+
+    变异体验证（27 个变异体）：23 个各自变红、还原复绿。余下 4 个 NOT_CAUGHT 经
+    逐一核对均为**结构性死代码**，与测试无关：
+
+    - `enip.go` `LogicalPath` 的 32 位 `default` 分支：入参已被 `0..0xFFFF` 的
+      守卫限死，`v > 0xFFFF` 不可达；
+    - `enip.go` `BuildMultiple` 对 `LogicalPath(0x02,0x01)` 错误的转发、以及
+      `connected.go` `BuildForwardOpen`/`BuildForwardClose` 对
+      `ConnectionManagerPath()` 错误的转发：`LogicalPath` 对固定常量永不返回错误。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.8%→99.2%**
+    （剩余 4 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
