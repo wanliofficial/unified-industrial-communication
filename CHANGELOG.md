@@ -1324,6 +1324,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     指代码行覆盖，**不表示与真机一致**——DataCode 字节值、地址字节序仍为逆向假设，
     需真机/官方全表核对后才能升 A 档。包总覆盖率 **88.6%→100.0%**。
 
+  - **`codec/bacnet` BACnet/IP + MS/TP 编解码边角补强（质量补强，90.9%→98.0%）**：
+    bacnet 包实现 BVLC/NPDU/APDU 的纯函数编解码与 MS/TP 帧层（tags、应用值、
+    对象 ID、请求/应答构造、名字表）。既有测试钉了金帧、往返、对象 ID、应用值
+    编码、多数错误码，但**网络层/路由跳过、标签扩展长度、应用值边角、应答/错误
+    APDU 的截断、上下文参数解析、MS/TP IsData** 等防御分支此前未逐一覆盖。补
+    `bacnet_extra_test.go`：
+
+    - ErrProtocol.Error 文案。
+    - ParseNPDU：网络层报文（bit7）的成功跳过与截断、目的路由（DADR/Hop）成功与
+      两类截断、源路由（SLEN=0/SADR）成功与截断——每处截断断言具体错误文案
+      （否则被末尾「consumed entire message」兜住、测不出差别）。
+    - parseTagHeader：context lvtExt1 扩展长度截断 + 补齐成功。
+    - EncodeApplicationValue：BitString 原样负载。
+    - DecodeApplicationValue：REAL/DOUBLE 长度错、OctetString/BitString、Date/Time
+      拒绝、未知应用标签兜底。
+    - decodeInt(nil)=0（经 Signed 零长度路径确认）。
+    - ReadPropertyRequest/WritePropertyRequest/BuildComplexACK 的 objType 越界。
+    - APDUKind.String 全表（8 类 + unknown）。
+    - ParseACK：分段 ComplexACK(0x38) 与 SegmentACK(0x40) 拒绝。
+    - ParseError：class 标签头截断、code 标签头截断、code 为 context 非应用值、
+      code 负载截断。
+    - ReadPropertyACK：项头截断、空构造值（[3] opening 紧跟 closing）。
+    - collectConstructed：标签头截断、嵌套构造截断。
+    - ParseConfirmedRequest：非确认请求类型拒绝。
+    - ReadProperty/WriteProperty 参数的 DecodeObjectID 错误。
+    - parseContextParams：标签头截断、opening 内收集错误、opening 标签号越界
+      (tag5,n=3)、opening 标签号重复。
+    - MS/TP MSTPFrame.IsData：数据帧（5/6）为真、令牌帧(0)为假。
+
+    变异体验证（20+ 个变异体各自变红、还原复绿）：ErrProtocol 文案、ParseNPDU
+    网络层/目的/跳数截断、context 扩展长度、REAL 长度、Date 拒绝、未知标签、decodeInt
+    空、APDUKind 兜底、SegmentACK、ReadPropertyACK 空构造、ParseConfirmedRequest
+    类型、parseContextParams 越界/重复、IsData 均被抓。其中 ParseNPDU 网络层/跳数
+    两处原断言只验「报错」、被末尾「consumed entire message」掩盖，改为断言具体文案后
+    转 CAUGHT；collectConstructed 的解析错误守卫被移除后 h/n 归零、循环 `off+=0` 不前进
+    ——以 `-timeout 20s` 捕获（非零退出）。**9 处 `contextTag` 的 error 返回分支为等价
+    死代码**：对象 ID 恒 4 字节、`encodeUint(uint64(int))` 恒 ≤8 字节，均远低于 context
+    标签 255 字节上限，`contextTag` 永不失败；逐处变异均 NOT_CAUGHT（ReadProperty tag0/tag2、
+    WriteProperty tag0/tag1/tag2/tag4、BuildComplexACK tag0/tag1），如实记录、不强行凑
+    「100%」。包总覆盖率 **90.9%→98.0%**（剩余 30 语句即上述 9 处死代码）。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
