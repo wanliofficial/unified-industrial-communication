@@ -1642,6 +1642,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.8%→99.3%**
     （剩余 8 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/iec61850` MMS/数据结构两层的畸形输入路径补强（质量补强，94.5%→99.3%）**：
+    iec61850 包按 ISO 9506（MMS）/8823（表示）/8327（会话）/8650（ACSE）逐层封套
+    读写读、写、模型浏览、变量属性、Initiate 与关联建立。既有测试钉住了金帧、
+    组帧↔解帧往返与典型错误，但**大量「解析到一半发现帧坏了」的防御分支**——BER
+    截断、长度越界、整数过宽、类型不符、结构体里塞了非预期标签、splitConfirmed 的
+    invokeID/服务体解不开、EncodeTypeSpec 遇上无法编码的子类型、会话/表示/关联
+    三层在畸形载荷下的就地报错——没有被走到。补 `iec61850_more_extra_test.go` 与
+    `iec61850_more_extra2_test.go`（复用包内 `appendTLV`/`contextTag`/`encodeUnsigned`/
+    `ConfirmedRequest` 等辅助，不引第三方，畸形帧全部手工拼字节、不复用被测代码）：
+
+    - 数据结构：`DecodeData` 的 BER 截断/未知标签/数组子元素错误；`ToValue` 的
+      unsigned 超 int64 上限、结构体/数组无标量、BCD 未知类型；`ValueFromData` 透传
+      错误；`DecodeTypeSpec` 的 bit-string/integer/unsigned/octet/visible/mms-string
+      宽度参数 9 字节过宽、floatingpoint(0xA7) 内容解不开/含非 INTEGER、数组元素与
+      元素类型递归失败、结构体内容/组件列表截断、非组件标签跳过、未知类型标签。
+    - MMS PDU：`DecodeObjectName` 的截断/未知标签/域内缺 part/域列表截断；
+      `ParseInitiateResponse` 的截断与 calling/called 为空、detail 解析失败被静默忽略；
+      Read/Write/GetNameList/VarAccessAttrs 各 parser 的 splitConfirmed 失败、外层循环
+      截断、`!isContext continue`、listOfVariable/listOfData/名字列表内部截断、
+      ObjectName 畸形、失败项缺错误码、TypeSpec 畸形；`BuildReadRequest` 无变量、
+      `BuildVarAccessAttrsResponse` 编码 named 失败；`EncodeTypeSpec` 的 array 元素/
+      structure 组件为 named 的递归失败；`ParseConfirmedError` 的截断与 invokeID 前导
+      0xFF；`ParseReject` 的服务体截断、rejectedPDU 畸形回退、多字节 TLV 逐层剥离；
+      `splitConfirmed`/`ConfirmedInvokeID`/`MMSServiceTag` 的外层截断、invokeID 越界、
+      缺服务体（用 `errors.Is(ErrTruncated)` 锁死来源，避免被下游守卫掩盖）。
+    - 会话/表示/关联：`BuildSessionConnect`/`BuildSessionAccept` 的 body 超 liLongMax、
+      `BuildSessionAccept` 缺省选择子；`ParsePresentation` 的 CP/normal-mode-params/
+      context-list/context 项/用户数据/AB 各层截断（context-list 截断按约定静默忽略、
+      不判整条 CP 失败）；`UnwrapData` 的会话/表示层截断、表示层 AB、无用户数据；
+      `ParseRelease` 的会话层截断；`ParseConnectResponse` 的表示层截断、ACSE 截断、
+      AARE 被拒（断言错误文案含 "rejection"、用 `errors.Is` 区分截断来源）。
+
+    变异体验证（25 个变异体，全部落在上面新增用例覆盖的守卫上）：**25 个各自变红、
+    还原复绿**，无等价变异体、无可疑漏网。剩余未覆盖率均为结构性死代码，如实记录、
+    未强行凑覆盖：
+
+    - `address.go` `SplitMMSName` 的 `len(parts)==0`：`strings.Split` 至少返回 1 元素；
+    - `association.go` `BuildConnectPDU` 三处 builder 错误转发（默认参数下
+      `BuildAARQ`/`BuildPresentationConnect`/`BuildSessionConnect` 恒不返错）；
+    - `association.go` `ParseConnectResponse` 的 `reason == ""`：`ACSEReason` 仅在
+      Accepted 时返回空，而该分支只在 `Result != Accepted` 时进入，不可达；
+    - `association.go` `WrapData`/`BuildReleasePDU`/`BuildAbortPDU`/`BuildReleaseResponse`
+      的 builder 错误转发（`BuildPresentationUserData(ACSE)`/`BuildPresentationAbort`
+      恒不返错）；
+    - `ber.go` `parseLength` 的 `v > maxBERLength`：长形式宽度上限 3 字节，最大可表
+      示值恰为 0xFFFFFF == 上限，永不超出；
+    - `presentation.go` `BuildPresentationAbort` 的 `BuildPresentationUserDataACSE`
+      错误转发（恒不返错）；
+    - `session.go` `ParseSPDU` 的 DT `len(b) < 4`：`isDataSPDU` 返回真已蕴含
+      `len(b) >= 4`。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **94.5%→99.3%**
+    （剩余 12 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
