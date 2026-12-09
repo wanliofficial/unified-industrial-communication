@@ -58,6 +58,7 @@ EipAddressTests.Register(tests);
 EipCodecTests.Register(tests);
 CipMessageTests.Register(tests);
 EipDriverTests.Register(tests);
+        EipSlaveTests.Register(tests);
 BacnetCodecTests.Register(tests);
 BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);
