@@ -511,7 +511,7 @@ func (c *conn) awaitCOTPConfirm(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if ieccodec.IsCOTPDisconnect(frame) {
+		if isCOTPDisconnectFrame(frame) {
 			return driver.E(driver.ErrDisconnected, "associate", c.devID,
 				"IED sent COTP disconnect during association", true, nil)
 		}
@@ -541,7 +541,7 @@ func (c *conn) awaitAssociation(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if ieccodec.IsCOTPDisconnect(frame) {
+		if isCOTPDisconnectFrame(frame) {
 			return driver.E(driver.ErrDisconnected, "associate", c.devID,
 				"IED sent COTP disconnect during association", true, nil)
 		}
@@ -688,7 +688,7 @@ func (c *conn) roundTrip(ctx context.Context, op string, req []byte) (mmsPayload
 		if rerr != nil {
 			return nil, rerr
 		}
-		if ieccodec.IsCOTPDisconnect(frame) {
+		if isCOTPDisconnectFrame(frame) {
 			return nil, driver.E(driver.ErrDisconnected, op, c.devID, "IED sent COTP disconnect", true, nil)
 		}
 		session, _, uerr := ieccodec.ParseCOTPData(frame)
@@ -982,6 +982,19 @@ func (c *conn) debug(msg string, args ...any) {
 	if c.log != nil {
 		c.log.Debug("iec61850: "+msg, args...)
 	}
+}
+
+// isCOTPDisconnectFrame 判断一个**完整 TPKT 帧**是否是 COTP DR。
+//
+// readFrame 返回的是带 4 字节 TPKT 头的整帧，而 codec 的 IsCOTPDisconnect
+// 吃的是剥掉 TPKT 的载荷。直接把整帧传进去时 payload[1] 恒为 TPKT 版本号，
+// 判据永远为假——对端发 DR 时驱动会把它当「坏帧」一直等到超时。
+func isCOTPDisconnectFrame(frame []byte) bool {
+	payload, err := ieccodec.ParseTPKT(frame)
+	if err != nil {
+		return false
+	}
+	return ieccodec.IsCOTPDisconnect(payload)
 }
 
 func isTimeout(err error) bool {

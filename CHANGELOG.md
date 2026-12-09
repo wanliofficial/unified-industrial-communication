@@ -550,6 +550,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/driver/iec61850`（IEC 61850 MMS 主站）测试：覆盖率由 63.7% 提升到
+  **97.5%**（436 语句仅剩 11 条不可达/防御性语句），并用 **175 个变异体**验证测试有效性
+  （174 个变红 =「测试真的抓住」，1 个如实记 NOT_CAUGHT，0 个 COMPILE）。新增
+  `driver_more_test.go`：一条同步脚本链路（`iedLink` 实现 `transport.Stream` +
+  `DeadlineSetter`）+ 用真实 codec 分层组装 CC/AC/AARE/MMS 应答的 `fakeIED`，可注入
+  噪声帧、DR、拒绝结果、丢弃应答与各类写/读/截止时间失败；与真实 TCP 的区别只在
+  「谁产生字节」，帧格式、invokeID 配对与封套层级全部走真实 codec。**并修复了一个真实
+  缺陷**（COTP DR 判据收到整帧恒假，见 `### Fixed`），由 `TestAssociateDisconnectFrames` /
+  `TestRoundTripDisconnectFrame` 钉住。
+
+  - **配置与点表**：`timeout`/`defaultFC`/`probeObject` 标签的每个拒绝出口（非功能约束、
+    非法 duration、低于 200ms、高于 30s、超过 `device.timeout`）；`Open` 保留解析后的
+    超时（`conn.timeout`）；禁用点位不进计划；重复 ID；`selector`/`index`/`length`/
+    `dataType` 逐项拒绝，`Index` 用 `>0` 判定（缺省 0 合法）；FC 缺省补齐且引用里显式
+    的 FC 优先；按配置点表读时直接用 Open 期解析好的 `byID` 计划（否则对象引用会退化成
+    `"$"`）。
+  - **四段握手的异常矩阵**：CC 之前的噪声帧、关联等待期的 CC（都必须计数后继续等）、
+    坏 TPKT 头（只丢这一读）、COTP DR（握手两段各一次）、CR/CN 写失败、两段设截止时间
+    失败、ctx 在 CC 前/AC 前取消、读失败丢链路、AARE 永久/临时拒绝（保留 codec 的
+    `association response:` 前缀与「temporary/permanent rejection」原因）。
+  - **`roundTrip` 配对规则**：请求无 invokeID、发送失败、设截止时间失败、ctx 取消、
+    事务中收到 DR、迟到响应按 invokeID 丢弃（不能把上一次应答记到本次点上）、坏封套
+    逐条丢弃（非 DT 帧、表示层不可解、confirmed PDU 首元素不是 INTEGER）、对端 release
+    必须单独分类成断链并清 `associated`、读错误丢链路。
+  - **`Read` 逐项语义**：非法引用只标坏自己（有成功点则 `Read` 返回 nil）、全部坏点时
+    返回第一个错误、ctx 在上一事务完成后取消时剩余点位**显式标坏且不再触网**、链路级
+    失败短路剩余点位（用「永不应答」链路断言只发一次请求）、9 种 MMS 数据访问错误码的
+    分类与可重试性（地址/权限/临时协议错）、结构/数组整体读提示取叶子、空结果列表在
+    codec 层即被拒（驱动的 `len(resp.Results)==0` 是兜底死代码）。
+  - **`Write` 逐项语义**：非法点、关联失败、值不可编码、写超时必须提示「IED 可能未落盘」、
+    链路失败、响应不可解析、空结果、可重试错误短路剩余请求并逐项显式标记、数据访问
+    错误分类；数值写经 `toCodecValue` 折进 codec 的 `Num`（链路层断言对端存下 42 而不是 0）。
+  - **模型浏览**：分页游标必须取上一页最后一项，`objectClass`/`domain`/`ContinueAfter`
+    在链路层逐字段断言（sim 对 class 宽容、真实 IED 不宽容）；「还有下一页」却回空页
+    时就地收尾；永远说「还有」且游标不前进的对端被 256 页上限拦住；解析失败归协议错；
+    包级 `Browse` 独立建链、用完即关（读计数 0、关联次数 ≥1），Open 失败原样透传。
+  - **关闭与辅助**：`Close` 幂等且释放关联（重复关闭不再碰链路）；关闭后 `Read`/`Write`/
+    `Probe`/`Browse` 报断链并钉住 `Op` 标签（去掉入口守卫会退化成 `ensure` 的 `op=open`）；
+    `deadline` 取 ctx 与设备超时的更早者、非 `DeadlineSetter` 链路静默跳过、`dropLink`
+    幂等（清关联 + 关链路）、`isTimeout` 的 `errors.Is` 与 `Timeout()` 两条路径、`qualityFor`
+    四类映射、`errSample`/`writeFail`、`toModelValue` 六类、`hostPort`（省略端口/IPv6/
+    纯空白）。
+  - **诚实边界**：11 条未覆盖语句均为不可达/防御性——包级 `Browse` 的 `!ok` 类型断言、
+    驱动侧 `BuildConnectPDU`/`BuildReleasePDU`/`WrapData`/`BuildReadRequest`/
+    `BuildWriteRequest` 的错误分支（codec 在这些入参下恒不返回错误）、`awaitAssociation`
+    里 `aare.Result != Accepted` 的兜底（`ParseConnectResponse` 已先报错，仅当 codec 改为
+    返回被拒但不报错时才走到）、`readObject` 的 `len(resp.Results)==0`（`ParseReadResponse`
+    已判空）。唯一的变异体 NOT_CAUGHT 是 `defaultTimeout = 3s` 改成 4s：`parseSettings` 的
+    `else if` 分支恒被 `device.TimeoutOrDefault()`（最小 3s）覆盖，常量对行为等价，故如实
+    记为未捕捉而不是硬造一个依赖该常量的测试。
 - 补强 `internal/driver/mewtocol`（松下 FP 系列 Mewtocol 计算机链接）测试：覆盖率由 60.7% 提升到
   **97.9%**（435 语句仅剩 9 条不可达），并用 **164 个变异体**验证测试有效性（150 个变红 =
   等价于「测试真的抓住」，14 个如实记 NOT_CAUGHT，0 个 COMPILE）。新增 `driver_more_test.go`：
@@ -2343,7 +2393,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
-- **单工件诊断下载丢扩展名（`/api/v1/diagnostics/{artifact}`）**：`diagnosticsArtifact`
+- **IEC 61850 驱动把整帧传给 COTP 断开判据，对端发 DR 时只能等超时**：
+  `internal/driver/iec61850/driver.go` 的三处（`awaitCOTPConfirm`、`awaitAssociation`、
+  `roundTrip`）都用 `ieccodec.IsCOTPDisconnect(frame)` 判断对端是否发来 COTP DR，但
+  `readFrame` 返回的是**带 4 字节 TPKT 头的整帧**，而 codec 的判据吃的是剥掉 TPKT 的
+  COTP 载荷（`payload[1] == COTPDR`）。整帧传进去时 `payload[1]` 恒为 TPKT 版本号
+  `0x03`，判据永远为假：IED 在握手期或事务中发 DR 时，驱动会把这条断开报文当成
+  「别人的残留坏帧」计数后继续等，直到 3s 超时才报超时——真实原因（对端已断开）
+  被掩盖成一条慢超时。新增 `isCOTPDisconnectFrame`（先 `ParseTPKT` 再判），三处调用
+  改为用它。测试 `TestAssociateDisconnectFrames`（COTP 握手期 / 会话 AC 期）、
+  `TestRoundTripDisconnectFrame`、`TestIsCOTPDisconnectFrame` 钉住「DR 必须立刻判成
+  断链而不是坏帧」；把 `isCOTPDisconnectFrame` 退回「整帧直接判」的变异体会立刻变红。
+
+（`/api/v1/diagnostics/{artifact}`）**：`diagnosticsArtifact`
   照 `diagnosticsArtifactMime` 算好了带扩展名的 `filename`（`uic-diag-manifest.json`、
   `uic-diag-metrics.txt`、`uic-diag-config.redacted.json`），写响应头时却用回未带
   扩展名的 `"uic-diag-`+artifact+`"`——下载得到的是一批 `uic-diag-metrics` 这种无后缀
