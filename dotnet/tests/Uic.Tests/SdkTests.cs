@@ -222,6 +222,7 @@ internal static class SdkTests
             typeof(global::Uic.Codec.S7.Tpkt).Assembly,
             typeof(global::Uic.Codec.Bacnet.BacnetFrame).Assembly,
             typeof(global::Uic.Codec.Mitsubishi.McFrame).Assembly,
+            typeof(global::Uic.Codec.EipCip.EipEncap).Assembly,
         };
 
         // 这些是「I/O 与编排」层：codec 引用它们就意味着它在自己开连接、自己重试。
