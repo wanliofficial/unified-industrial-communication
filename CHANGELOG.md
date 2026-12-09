@@ -2109,6 +2109,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   每个变体各自变红、还原复绿，无等价/死码变体。两处源文件零改动，gofmt/vet、`-race`（3 次）、
   四平台交叉编译通过。覆盖率已达 100%，无未覆盖语句需说明。
 
+- 补强 `internal/driver/hostlink`（欧姆龙上位链接 FINS）测试：覆盖率由 76.9% 提升到 **99.3%**
+  （134 语句仅剩 1 条不可达语句）。新增 `driver_more_test.go` 补齐此前只测 `transactor`
+  信封、`serialDefaults`、`unitOf`、`parseOptions` 的空缺：
+
+  - `New`/`NewWithSerial`/`Meta`：声明 serial+tcp、主站、读写能力，并断言 Meta 里写明的
+    串口出厂缺省 9600-7-E-2（与 Mewtocol 的 8-O-1 相反，抄错会「能发不能收」）。
+  - `Open` 全路径：真 TCP + 内置 `sim/hostlink` 回环建链并用 `finscore` 连接读回 DM0；
+    单元号越界、options 非法、不支持传输三类错误都在拨号前发生；注入串口 `Opener` 的
+    哨兵错误验证注入链路**确实被用于建链**，且归类为可重试的断链。
+  - `transactor` 边缘：请求短于最小 FINS 帧、正文超 `MaxTextChars` 时组信封报 `ErrInternal`；
+    `gap>0` 静默期间取消立刻返回超时且**一帧都不发**、未取消时静默结束后正常收发；写失败
+    归可重试断链并标注 `write failed`；`Drain`/`SetDeadline` 的发生与顺序可观测（截止时间
+    取 ctx deadline 而非 now+timeout）。
+  - `setDeadline` 三种兜底：有 ctx deadline 用 ctx；无 deadline 用 now+timeout；`timeout<=0`
+    且无 deadline 用 `finscore.DefaultTimeout()`，且 `timeout=0` 时不得覆盖 ctx 的截止时间。
+  - `classifyRead` 全分类与措辞兜底：ctx 取消优先、Host Link 结束码（含 0x23 权限）、FINS
+    通信错误、超时（哨兵/`Timeout()`/措辞）、无帧、断链（`net.ErrClosed`/措辞）、其它兜底；
+    直测 `isTimeout`/`isConnErr` 的大小写无关措辞与 `Timeout()==false` 不误判。
+  - `hostLinkLimits` 的位读写上限同样来自帧字符预算（不是 FINS/TCP 的 999），且写上限小于读上限；
+    `parseOptions` 的空项/空白容错与「缺值错误必须点名 gap/wait」；`Close` 幂等（只真正关链路一次）。
+
+  变异体验证 **61 个变体：55 CAUGHT + 6 诚实 NOT_CAUGHT**（每处均还原复绿）：
+
+  - `rt.parse.err`（`finscodec.Parse(resp.FINS())` 的错误分支）：`Response.FINS()` 恒返回
+    `14+len(Data)` 字节，而 `fins.Parse` 只在 `len<12`（或响应 `<14`）时报错，此分支不可达。
+  - `frame[0] = 0x00`：删掉整行测试仍全绿——信封的 ICF 由 `FromFINS` 的显式参数决定，
+    不从 FINS 帧字节读，故该赋值冗余（已实测删除后全绿）。
+  - `classifyRead` 的 `finscore.CommError` 分支：与末尾兜底同为 `ErrProtocol + 可重试 +
+    原文错误`，行为等价。
+  - `classifyRead` 的 `errNoFrame` 分支：同上，与兜底产出同一 kind/可重试/文案，等价。
+  - `isTimeout` 的 `errors.Is(err, context.DeadlineExceeded)` 捷径：`DeadlineExceeded` 自身
+    `Timeout()==true`，会被下一分支同样判真，等价。
+  - `isConnErr` 的 `errors.Is(err, net.ErrClosed)`：`net.ErrClosed` 文案含 "closed"，措辞兜底
+    已覆盖同一输入，等价。
+
+  包总覆盖率 **76.9%→99.3%**，源文件零改动，gofmt/vet、`-race`（3 次）、四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
