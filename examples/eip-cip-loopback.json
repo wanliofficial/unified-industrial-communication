@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "site": "eip-loopback",
+  "description": "EtherNet/IP + CIP 主站回环示例：一个通道上挂两台设备，分别用符号标签与文件地址两套方言。",
+  "server": {
+    "listen": "127.0.0.1:8082",
+    "token": "dev-token"
+  },
+  "storage": {
+    "dir": "./data-eip-loopback",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-eip",
+      "name": "EtherNet/IP 显式信息",
+      "protocol": "ethernet-ip-cip",
+      "transport": "tcp",
+      "host": "127.0.0.1",
+      "port": 15021,
+      "maxConcurrency": 1,
+      "timeout": "1s",
+      "connectTimeout": "3s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "logix01",
+      "name": "ControlLogix（符号标签）",
+      "channelId": "ch-eip",
+      "interval": "500ms",
+      "timeout": "1s",
+      "labels": {
+        "dialect": "symbolic",
+        "udpPort": "2222"
+      },
+      "points": [
+        {
+          "id": "motor1.run",
+          "name": "电机 1 运行",
+          "addressName": "Motor1.Run",
+          "dataType": "int32",
+          "enabled": true
+        },
+        {
+          "id": "motor1.speed",
+          "name": "电机 1 转速",
+          "addressName": "Motor1.Speed",
+          "dataType": "float32",
+          "unit": "rpm",
+          "enabled": true
+        },
+        {
+          "id": "motor1.temp",
+          "name": "电机 1 三相温度",
+          "addressName": "Motor1.Temps[3]",
+          "dataType": "int32",
+          "count": 3,
+          "unit": "℃",
+          "enabled": true
+        },
+        {
+          "id": "identity.product-code",
+          "name": "Identity 产品码",
+          "addressName": "object:1:1:3",
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "slc01",
+      "name": "SLC 500（文件地址）",
+      "channelId": "ch-eip",
+      "interval": "1s",
+      "timeout": "1s",
+      "labels": {
+        "dialect": "file"
+      },
+      "points": [
+        {
+          "id": "n7.0",
+          "name": "整数文件 N7:0",
+          "addressName": "N7:0",
+          "dataType": "int32",
+          "enabled": true
+        },
+        {
+          "id": "f8.1",
+          "name": "浮点文件 F8:1",
+          "addressName": "F8:1",
+          "dataType": "float32",
+          "enabled": true
+        },
+        {
+          "id": "t4.2.acc",
+          "name": "定时器 T4:2 累计值",
+          "addressName": "T4:2.ACC",
+          "dataType": "int32",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

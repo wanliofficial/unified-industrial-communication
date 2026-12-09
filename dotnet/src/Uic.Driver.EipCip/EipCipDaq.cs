@@ -94,26 +94,18 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
         if (points.Count == 0)
             return SnetData.OperateResult.CreateSuccessResult("ok", result);
 
-        // 逐点先解析地址与元素数：地址错/超限的点在发帧前拦下，逐点标坏，不连累同名好点。
+        // 逐点先解析地址与元素数：地址错/超限/类型不可编码的点在发帧前拦下，
+        // 逐点标坏，不连累同名好点。
         var plans = new List<ReadPlan>(points.Count);
         foreach (var point in points)
         {
-            if (!EipAddress.TryParse(_basics.Dialect, point.AddressName, out var target, out var error))
+            if (!TryPlan(point, out var plan, out var error))
             {
                 result[point.Id] = Bad(point.Id, QualityType.DataTypeError, error);
                 continue;
             }
 
-            var elements = Math.Max(target.Elements, point.Elements);
-            if (elements > EipConstants.MaxReadElements)
-            {
-                result[point.Id] = Bad(point.Id, QualityType.DataTypeError,
-                    $"{point.AddressName}: {elements} elements exceed the {EipConstants.MaxReadElements}-element " +
-                    "ReadTag limit (fragmented read is not supported in v1)");
-                continue;
-            }
-
-            plans.Add(new ReadPlan(point, target with { Elements = elements }, elements));
+            plans.Add(plan);
         }
 
         // 同一标签/对象的多点位合并成一次读：不同标签无法合成一条 ReadTag，但重复引用
@@ -150,12 +142,12 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
             var target = members[0].Target with { Elements = elements };
             try
             {
-                var (typeCode, valueBytes) = await ReadGroupAsync(target, elements, token).ConfigureAwait(false);
+                var read = await ReadGroupAsync(target, elements, token).ConfigureAwait(false);
                 foreach (var plan in members)
                 {
                     try
                     {
-                        result[plan.Point.Id] = ToAddressValue(DecodePoint(plan, typeCode, valueBytes.Span));
+                        result[plan.Point.Id] = ToAddressValue(DecodePoint(plan, read));
                     }
                     catch (DriverException ex)
                     {
@@ -230,6 +222,15 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
 
                 if (!EipAddress.TryParse(_basics.Dialect, point.AddressName, out var target, out var error))
                     throw DriverException.Address(Protocol, "write", error);
+
+                if (target.Kind == EipKind.Object)
+                    throw DriverException.Unsupported(Protocol, "write",
+                        $"{point.AddressName}: writing object attributes (SetAttributeSingle) is not supported in v1");
+
+                if (target.Elements > 1 && point.Elements > 1 && target.Elements != point.Elements)
+                    throw DriverException.Address(Protocol, "write",
+                        $"{point.AddressName} declares {target.Elements} elements but the point count is " +
+                        $"{point.Elements}; they must agree (or drop the [n])");
 
                 var elements = Math.Max(target.Elements, point.Elements);
                 if (elements > EipConstants.MaxWriteElements)
@@ -317,45 +318,130 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
 
     private readonly record struct ReadPlan(PointRef Point, EipTarget Target, int Elements);
 
-    private async Task<(ushort TypeCode, ReadOnlyMemory<byte> ValueBytes)> ReadGroupAsync(
-        EipTarget target, int elements, CancellationToken token)
+    /// <summary>
+    /// 一条读请求的回包：<see cref="TypeCode"/> 为 null 表示对象属性读——属性回包不带类型码，
+    /// 类型由点位声明决定；标签读的回包必带 2 字节类型码。
+    /// </summary>
+    private readonly record struct ReadResult(ushort? TypeCode, ReadOnlyMemory<byte> ValueBytes);
+
+    /// <summary>
+    /// 逐点规划：解析地址、校验元素数与类型。任何一条不满足都在发帧前落成该点的
+    /// address 错——把「点表写错」与「链路故障」分开，是驱动质量码的约定。
+    /// </summary>
+    private bool TryPlan(PointRef point, out ReadPlan plan, out string error)
     {
+        plan = default;
+
+        if (!EipAddress.TryParse(_basics.Dialect, point.AddressName, out var target, out error))
+            return false;
+
+        // 类型必须在发帧前就能映射成 CIP 类型码：STRING/BCD 之类的点位是配置错，
+        // 不该先发一帧再回 0x09。
+        try
+        {
+            CipTypes.CodeFor(point.DataType);
+        }
+        catch (DriverException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        if (target.Kind == EipKind.Object)
+        {
+            if (target.Attribute <= 0)
+            {
+                error = $"{point.AddressName}: an object read needs an attribute " +
+                        "(object:<class>:<instance>:<attribute>); GetAttributesAll structs are not decoded in v1";
+                return false;
+            }
+
+            if (Math.Max(target.Elements, point.Elements) != 1)
+            {
+                error = $"{point.AddressName}: object attributes are single values; arrays are not supported";
+                return false;
+            }
+
+            plan = new ReadPlan(point, target with { Elements = 1 }, 1);
+            return true;
+        }
+
+        // 数组元素数两个来源：地址里的 [n] 与点位的 count。两者都给却不一致说明
+        // 配置自相矛盾；只有一个给时以它为准。两种写法都读成「从元素 0 起 n 个元素」。
+        if (target.Elements > 1 && point.Elements > 1 && target.Elements != point.Elements)
+        {
+            error = $"{point.AddressName} declares {target.Elements} elements but the point count is " +
+                    $"{point.Elements}; they must agree (or drop the [n])";
+            return false;
+        }
+
+        var elements = Math.Max(target.Elements, point.Elements);
+        if (elements > EipConstants.MaxReadElements)
+        {
+            error = $"{point.AddressName}: {elements} elements exceed the {EipConstants.MaxReadElements}-element " +
+                    "ReadTag limit (fragmented read is not supported in v1)";
+            return false;
+        }
+
+        plan = new ReadPlan(point, target with { Elements = elements }, elements);
+        return true;
+    }
+
+    private async Task<ReadResult> ReadGroupAsync(EipTarget target, int elements, CancellationToken token)
+    {
+        if (target.Kind == EipKind.Object)
+        {
+            var attribute = await SendRRDataAsync(
+                CipMessage.BuildGetAttributesSingle(target.Class, target.Instance, target.Attribute),
+                token).ConfigureAwait(false);
+            if (!attribute.IsOk)
+                throw CipStatus.ToException(attribute.Status, "get_attribute_single");
+            return new ReadResult(null, attribute.Data);
+        }
+
         var cip = CipMessage.BuildReadTag(target, elements);
         var reply = await SendRRDataAsync(cip, token).ConfigureAwait(false);
         if (!reply.IsOk)
             throw CipStatus.ToException(reply.Status, "read_tag");
-        return CipMessage.SplitReadData(reply.Data);
+
+        var (typeCode, valueBytes) = CipMessage.SplitReadData(reply.Data);
+        return new ReadResult(typeCode, valueBytes);
     }
 
     /// <summary>
     /// 把一个点的切片解成 <see cref="RawSample"/>。
     ///
-    /// 用回包里的**真实类型码**决定元素宽度与解码方式，而不是点位声明的类型：设备说这是
-    /// DINT、点表却写 REAL，必须当场判地址错，不能拿 4 字节按 REAL 硬解出一个「看起来正常」
-    /// 的浮点数。CIP 值是逐元素小端，故交给 <see cref="ValueCodec"/> 的 DCBA 逐元素反转，
+    /// 用回包里的**真实类型码**与点位声明比：设备说 DINT、点表却写 REAL，必须当场判地址错，
+    /// 不能拿 4 字节按 REAL 硬解出一个「看起来正常」的浮点数。比较的是 CIP 类型码而不是
+    /// <see cref="DataType"/> 成员——本项目的 40 值枚举里 <c>Int32</c>/<c>Int</c>、
+    /// <c>UInt16</c>/<c>Ushort</c> 是同一 CIP 类型的别名，按成员比会把合法点位全判错。
+    ///
+    /// CIP 值是逐元素小端，故交给 <see cref="ValueCodec"/> 的 DCBA 逐元素反转，
     /// 把每个元素还原成大端后再按类型解释——不写第二份字节序。
     /// </summary>
-    private static RawSample DecodePoint(ReadPlan plan, ushort typeCode, ReadOnlySpan<byte> valueBytes)
+    private static RawSample DecodePoint(ReadPlan plan, ReadResult read)
     {
         var point = plan.Point;
-        var deviceType = CipTypes.DataTypeFor(typeCode);
+        var expectedCode = CipTypes.CodeFor(point.DataType);
 
-        if (deviceType == DataType.String)
+        if (expectedCode == CipTypes.String)
             throw DriverException.Unsupported(Protocol, "read_tag",
-                $"{point.AddressName}: CIP STRING (0x{typeCode:X2}) is a structure; v1 does not decode it");
+                $"{point.AddressName}: CIP STRING is a structure; v1 does not decode it");
 
-        if (point.DataType.ElementType() != deviceType)
+        if (read.TypeCode is { } actual && actual != expectedCode)
             throw DriverException.Address(Protocol, "read_tag",
-                $"{point.AddressName}: the device returned CIP type {deviceType} (0x{typeCode:X2}) " +
-                $"but the point declares {point.DataType}");
+                $"{point.AddressName}: the device returned CIP type 0x{actual:X2} " +
+                $"but the point declares {point.DataType} (0x{expectedCode:X2})");
 
         var elements = plan.Elements;
+        var valueBytes = read.ValueBytes.Span;
 
-        if (deviceType == DataType.Bool)
+        if (expectedCode == CipTypes.Bool)
         {
-            if (valueBytes.Length < elements)
+            if (valueBytes.Length != elements)
                 throw DriverException.ProtocolError(Protocol, "read_tag",
-                    $"{point.AddressName}: CIP BOOL reply carries {valueBytes.Length} bytes for {elements} element(s)");
+                    $"{point.AddressName}: CIP BOOL reply carries {valueBytes.Length} bytes, " +
+                    $"expected {elements} (one byte per element)");
 
             if (elements == 1)
                 return new RawSample(point.Id, DataValue.Boolean(valueBytes[0] != 0), QualityType.Normal, null);
@@ -367,10 +453,14 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
 
         var width = ValueCodec.ElementBytes(point.DataType);
         var need = width * elements;
-        if (valueBytes.Length < need)
+
+        // 宽度必须**恰好**相等，不能只挡「太短」。对象属性回包不带类型码（见 ReadResult.TypeCode），
+        // 这里是唯一的交叉校验：回 32 字节的 product_name 被点表写成 UInt16 时，只截前 2 字节
+        // 会得到一个「看起来正常」的数字，比报错难查得多。
+        if (valueBytes.Length != need)
             throw DriverException.ProtocolError(Protocol, "read_tag",
-                $"{point.AddressName}: CIP reply carries {valueBytes.Length} value bytes, need {need} for " +
-                $"{elements} x {point.DataType}");
+                $"{point.AddressName}: CIP reply carries {valueBytes.Length} value bytes, " +
+                $"expected {need} for {elements} x {point.DataType}");
 
         var slice = valueBytes[..need].ToArray();
         var value = ValueCodec.Decode(slice, point.DataType, DataFormat.DCBA, elements);

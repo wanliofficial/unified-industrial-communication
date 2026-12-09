@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Uic.Codec.EipCip;
@@ -31,6 +32,15 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
     public EipSlaveModel Model => _model;
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    /// <summary>已受理的 RegisterSession 次数。用例据此断言「重连真的重建了会话」。</summary>
+    public int Registrations => Volatile.Read(ref _sessionCounter);
+
+    /// <summary>封装层 InvalidSessionHandle（0x0064）：句柄不存在或已被注销。</summary>
+    private const uint InvalidSessionHandle = 0x0064;
+
+    /// <summary>当前有效的会话句柄。注销即移除，之后带它的 SendRRData 一律拒绝。</summary>
+    private readonly ConcurrentDictionary<uint, byte> _sessions = new();
 
     public void Start()
     {
@@ -100,16 +110,26 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
             case EipConstants.CmdRegisterSession:
             {
                 var handle = (uint)Interlocked.Increment(ref _sessionCounter);
+                _sessions[handle] = 0;
                 // 回包数据回显协议版本 + 选项标志，与真机一致。
                 return EipEncap.BuildFrame(
                     EipConstants.CmdRegisterSession, handle, header.SenderContext, data);
             }
 
             case EipConstants.CmdUnRegisterSession:
+                _sessions.TryRemove(header.SessionHandle, out _);
                 return null;
 
             case EipConstants.CmdSendRRData:
             {
+                // 真机不认「会话不存在」的句柄：重连后沿用旧句柄发 SendRRData，AB PLC 回的是
+                // InvalidSessionHandle 而不是照常服务。从站也照此拒绝，否则「主站重连后忘了
+                // 重新注册」这种 bug 会被从站迁就着一直读到好值，回环永远发现不了它。
+                if (!_sessions.ContainsKey(header.SessionHandle))
+                    return EipEncap.BuildFrame(
+                        EipConstants.CmdSendRRData, header.SessionHandle, header.SenderContext,
+                        ReadOnlySpan<byte>.Empty, status: InvalidSessionHandle);
+
                 if (!TryExtractCip(data, out var cip))
                     return EipEncap.BuildFrame(
                         EipConstants.CmdSendRRData, header.SessionHandle, header.SenderContext,

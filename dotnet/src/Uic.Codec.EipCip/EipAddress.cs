@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Uic.Codec.EipCip;
 
 /// <summary>CIP 地址的两套方言。两者最终产出同一个 <see cref="EipTarget"/>，编码器只认它。</summary>
@@ -81,12 +83,64 @@ public static class EipAddress
         error = string.Empty;
         if (string.IsNullOrWhiteSpace(addressName))
         {
-            error = "addressName is empty; expected a tag (e.g. Motor1.Run) or file address (e.g. N7:0)";
+            error = "addressName is empty; expected a tag (e.g. Motor1.Run), a file address (e.g. N7:0) " +
+                    "or an object attribute (e.g. object:1:1:3)";
             return false;
         }
 
+        var text = addressName.Trim();
+
+        // 对象寻址是显式前缀，与方言无关：不先拦下的话，「object:1:1:3」里的冒号会
+        // 被自动形态猜测判给文件方言，得到一个「文件号 object:1」的荒谬结果。
+        if (text.StartsWith(ObjectPrefix, StringComparison.OrdinalIgnoreCase))
+            return TryParseObject(text, out target, out error);
+
         var parser = SelectParser(labelDialect, addressName);
         return parser.TryParse(addressName, out target, out error);
+    }
+
+    private const string ObjectPrefix = "object:";
+
+    /// <summary>
+    /// 解析 <c>object:&lt;class&gt;:&lt;instance&gt;[:&lt;attribute&gt;]</c>。
+    ///
+    /// 三类 ID 都是十进制、必须为正：CIP 的逻辑段从 1 开始，0 在 <see cref="CipPath.Logical"/>
+    /// 里表示「没有这一段」，写成 0 会静默丢掉一个段，报文就指到别的对象上去了。
+    /// </summary>
+    private static bool TryParseObject(string text, out EipTarget target, out string error)
+    {
+        target = null!;
+        error = string.Empty;
+
+        var body = text[ObjectPrefix.Length..];
+        var parts = body.Split(':');
+        if (parts.Length is not (2 or 3))
+        {
+            error = $"object address '{text}' must be object:<class>:<instance>[:<attribute>] (decimal ids)";
+            return false;
+        }
+
+        var ids = new int[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+            {
+                error = $"object address '{text}': '{parts[i]}' is not a positive decimal id";
+                return false;
+            }
+            ids[i] = id;
+        }
+
+        target = new EipTarget
+        {
+            Dialect = EipDialect.Symbolic,
+            Kind = EipKind.Object,
+            Class = ids[0],
+            Instance = ids[1],
+            Attribute = parts.Length == 3 ? ids[2] : 0,
+            Elements = 1,
+        };
+        return true;
     }
 
     private static IEipAddressParser SelectParser(string? labelDialect, string addressName)

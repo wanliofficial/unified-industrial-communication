@@ -71,6 +71,14 @@ internal static class EipSlaveTests
 
             // 3) UnRegister 无响应，但连接必须还能继续用（真机行为）。
             await stream.WriteAsync(EipSession.BuildUnregisterRequest(session.SessionHandle), t.Ct);
+
+            // 4) 注销之后旧句柄必须失效：若从站照常服务，「主站重连后沿用旧句柄、
+            //    忘了重新注册」这种 bug 会一直读到好值，回环就永远发现不了它。
+            var stale = EipEncap.BuildSendRRData(
+                CipMessage.BuildReadTag(Tag("Motor1.Run"), 1), session.SessionHandle, senderContext: 0);
+            var staleHeader = EipEncap.ParseHeader(await ExchangeAsync(stream, stale, t.Ct));
+            t.Equal(0x0064u, staleHeader.Status, "a logged-out session handle is rejected as invalid");
+            t.Equal(1, model.RequestCount, "a stale-handle frame never reaches the CIP layer");
         });
     }
 
