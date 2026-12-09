@@ -2026,6 +2026,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
     交叉编译通过。
 
+- 补强 `internal/driver/xininternalnet` 测试：由 8.4% 提升到 **99.1%**（323 语句剩 3 语句），
+  覆盖 MBAP 外壳（事务 2 + 协议 2 + 长度 2）与私有功能码 0x1E/0x1F 位读写、0x20/0x21 字读写的主站
+  路径。新增/改写 `driver_test.go` 与 `driver_more_test.go`（包内测试，可直测私有函数），走「真 TCP +
+  内置 `sim/xininternalnet` 从站」回环，并用可编程链路/可拔线代理注入内置从站不会产生、但现场会
+  出现的异常应答（错功能码、字节数不符、错事务 id、中途断线、二段读断链、写失败）。覆盖建链/关闭/
+  探活、空 span/关闭连接/可取消上下文、按 (是否位, DataCode) 分组读与字/位混区、多帧拆分与断链即停、
+  乱序点位组窗口、非链路错后继续读下一组、解码失败上抛、写闸门（字数超限、范围错、类型错、位/字错
+  功能码、读写断链），以及 `exchange` 的 deadline/静默期/事务 id 自增/首段与二段读错误/应答解析/
+  DataCode 分组、`codeFor` 的映射与数字回落等纯函数。
+
+  变异体验证（98 个变体，92 可达/有语义 + 6 死码/等价）：92 个各自变红、还原复绿；剩余 6 处未覆盖
+  为结构性死代码或等价分支，如实记录、未凑覆盖：
+
+  - `Read` 循环里 `else if firstSampleErr == nil { firstSampleErr = s.Err }`：当 `good==0` 时后续
+    `firstSampleErr = firstErr` 兜底给出同一错误，当 `good>0` 时 `PartialReadError` 直接忽略，等价。
+  - `readSpan` 的 `if count < 1 { count = 1 }`：组内每个点位宽度恒 ≥1 且 `lo=min offset`、
+    `hi≥lo+1`，故 `count≥1` 恒成立，不可达。
+  - `exchange` 二段读 `ReadFull(n)` 的错误分支：短帧落到 `ParseResponse` 同样报错并走同一 `classify`
+    归类，等价。
+  - `pointWords` 末尾 `return 1`：`DataType.Registers()` 恒 ≥1，不可达。
+  - `reqWords` 末尾 `return 1`：同上，不可达。
+  - `isTimeout` 的 `errors.Is(err, context.DeadlineExceeded)` 捷径：`DeadlineExceeded` 自身实现
+    `Timeout() bool == true`，会被后续 `errors.As` 分支同样判真，等价。
+
+  包总覆盖率 **8.4%→99.1%**（710 行、323 语句剩 3 语句即上述死码/等价），`driver.go` 零改动，
+  gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
+  交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
