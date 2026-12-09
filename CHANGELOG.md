@@ -2084,6 +2084,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   （两包各 3：去掉 `Dial: d`、去掉 `Serial: o`、改 `Meta.ID`）全部变红、还原复绿。
   源文件零改动，gofmt/vet、`-race`（3 次）、四平台交叉编译通过。
 
+- 补强 `internal/driver/delta`（台达 DVP/AS/AH）与 `internal/driver/wecon`（维控 LX）两个
+  Modbus profile 驱动：覆盖率各由 67.1% / 67.6% 提升到 **100%**。两者都是「按传输挑内层
+  Modbus 驱动 + 委托前翻译软元件区名」的薄封装，新增 `driver_more_test.go` 补齐此前只测了
+  `Meta`/`openInner`/翻译纯函数的空缺：
+
+  - 真 TCP + 内置 `sim/delta`（size 256）/ `sim/wecon`（size 65536，覆盖 M/D base 4096、
+    X base 57344、Y base 61440 高位段）回环验证 `Open`→`Probe`→`Read`→`Write` 往返，
+    含台达 X→discrete/Y→coil 与维控 base 叠加后的实际 Modbus 索引（写 D0 落 holding 4096、
+    写 Y0 落 coil 61440 并写后读回）。
+  - 注入 `Dialer`/串口 `Opener` 的哨兵错误，验证 `NewWithDialer`/`NewWithSerial` 注入链路
+    **确实被用于建链**（TCP 拨号、ASCII/RTU 打开分别回传各自哨兵错误），而非仅构造非 nil。
+  - 覆盖 `Open` 的传输/编码/链路三类错误、编码归一（台达含 `"  RTU "` 大小写空白、维控含
+    `"  ASCII "`）、`spanTranslate`/`reqTranslate` 的空输入与未知区（断言命中「未知区名」且
+    带点位 id）、`span.ID` 与写请求 `DataType/ByteOrder/Value` 字段保留，以及维控
+    `translateRef` 的区名与 `base+offset`。
+  - 以可注入 `stubConn` 直测 `Probe`/`Close` 透传（`Close` 真实调用内层并回传其错误）。
+  - 补齐 `area.go` 展示层：`Lookup` 全表与大小写/空白归一、`Keys` 顺序、台达 `OctalLabel`
+    八进制与负偏移、维控 `IsBits` 与 `tv`/`cv` 别名。
+
+  变异体验证 **66 个变体全部 CAUGHT**（delta 33、wecon 33）：构造注入、传输分支（tcp/serial ×
+  ascii/rtu × 有无注入）、错误分支、读/写翻译与委托、`Close`/`Probe` 透传、翻译错误文案、
+  `Lookup` 归一、`Keys` 排序、`OctalLabel` 八进制/负偏移/大小写、维控 `IsBits`/`base` 叠加，
+  每个变体各自变红、还原复绿，无等价/死码变体。两处源文件零改动，gofmt/vet、`-race`（3 次）、
+  四平台交叉编译通过。覆盖率已达 100%，无未覆盖语句需说明。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
