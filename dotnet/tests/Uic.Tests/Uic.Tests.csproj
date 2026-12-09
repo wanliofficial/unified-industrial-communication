@@ -43,6 +43,7 @@
     <ProjectReference Include="..\..\src\Uic.Codec.EipCip\Uic.Codec.EipCip.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.S7\Uic.Driver.S7.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Mitsubishi\Uic.Driver.Mitsubishi.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Driver.EipCip\Uic.Driver.EipCip.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.OpcUa\Uic.Driver.OpcUa.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Mqtt\Uic.Driver.Mqtt.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Virtual\Uic.Driver.Virtual.csproj" />

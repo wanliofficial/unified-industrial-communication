@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Uic.Config;
 using Uic.Domain;
 using Uic.Driver;
+using Uic.Driver.EipCip;
 using Uic.Driver.Modbus;
 using Uic.Driver.Bacnet;
 using Uic.Driver.Mqtt;
@@ -392,6 +393,7 @@ internal static partial class Program
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
         daqs.Register(new S7Factory());
         daqs.Register(new MitsubishiFactory());
+        daqs.Register(new EipCipFactory());
         daqs.Register(new BacnetFactory());
         daqs.Register(new OpcUaFactory(dataDir, logs));
         daqs.Register(new MqttFactory(logs));

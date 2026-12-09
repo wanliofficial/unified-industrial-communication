@@ -17,8 +17,19 @@ public sealed record PointRef(
     int Length,
     int Count = 0)
 {
-    /// <summary>解析后的结构化地址；解析失败在构造点位视图时就暴露，而不是发帧时才炸。</summary>
-    public PointAddress Address { get; } = AddressText.Parse(AddressName);
+    /// <summary>
+    /// 解析后的结构化地址，按需解析。
+    ///
+    /// 惰性而非构造时急切解析：<c>addressName</c> 的语法是**协议私有**的，像 EtherNet/IP
+    /// 的符号标签 <c>Motor1.Run</c> 或文件地址 <c>N7:0</c> 本就不合 <c>area:offset</c> 形态。
+    /// 若在构造点位视图时就急切解析，那些驱动连点位都建不起来——但它们的驱动根本不读本属性。
+    /// 结构寻址驱动（Modbus/S7/MC）行为不变：它们一访问仍会解析，非法地址仍在同一处暴露。
+    ///
+    /// 用无缓存的表达式体属性而非可变缓存字段：<see cref="PointRef"/> 是 record，字段会进
+    /// 合成相等性，可变缓存字段会让「同一地址」的点位在缓存填充前后比较出不相等的结果。
+    /// 解析开销相对每轮网络 I/O 可忽略（各驱动每轮对每点访问常数次）。
+    /// </summary>
+    public PointAddress Address => AddressText.Parse(AddressName);
 
     public static PointRef Of(Device device, Point point) => new(
         point.Id,

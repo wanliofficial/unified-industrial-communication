@@ -289,9 +289,12 @@ internal static class CodecTests
             }),
             "window larger than 125 registers");
 
-        // 结构化地址收口后，缺少区域的名字在解析阶段就被拒；不会再流到窗口规划。
+        // 结构化地址收口后，缺少区域的名字在驱动访问 Address 时被拒（PointRef 惰性解析：
+        // addressName 是协议私有的，构造点位视图时不能假定它一定是 area:offset 形态）。
+        // 窗口规划一读 Address 就抛，故坏地址仍进不到发帧阶段。
         t.Throws<DriverException>(
-            () => new PointRef("a", ":", DataType.UInt16, DataFormat.ABCD, 1), "missing area");
+            () => ModbusCodec.Window(new[] { new PointRef("a", ":", DataType.UInt16, DataFormat.ABCD, 1) }),
+            "missing area");
 
         return Task.CompletedTask;
     }

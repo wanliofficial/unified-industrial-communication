@@ -105,6 +105,19 @@ public static class EipEncap
     public static ReadOnlySpan<byte> DataOf(ReadOnlySpan<byte> frame) => frame[EipConstants.HeaderSize..];
 
     /// <summary>
+    /// 只读 24B 头里的 Length 字段，用于「先读头、再据此读数据」的流式接收。
+    /// 与 <see cref="ParseHeader"/> 不同，这里不要求帧已完整，只看偏移 2 处的 2 字节。
+    /// </summary>
+    public static ushort DataLength(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 8)
+            throw DriverException.ProtocolError(
+                EipConstants.ProtocolName, "encap",
+                $"encapsulation header prefix is {header.Length} bytes, need at least 8 to read Command+Length");
+        return BinaryPrimitives.ReadUInt16LittleEndian(header[2..4]);
+    }
+
+    /// <summary>
     /// 组 SendRRData 帧（§2.1）：24B 头 + 命令数据。
     /// 命令数据 = 接口句柄(4B,0) + 超时(2B) + 项数(2B,2) + Null 地址项(类型 0x0000/长度 0)
     ///            + Unconnected 数据项(类型 0x00B2/长度 = CIP 报文长) + CIP 报文。
@@ -138,6 +151,10 @@ public static class EipEncap
             throw DriverException.ProtocolError(
                 EipConstants.ProtocolName, "send_rr_data",
                 $"expected a SendRRData response (0x{EipConstants.CmdSendRRData:X4}) but got command 0x{header.Command:X4}");
+        if (header.Status != 0)
+            throw DriverException.ProtocolError(
+                EipConstants.ProtocolName, "send_rr_data",
+                $"SendRRData failed with encapsulation status 0x{header.Status:X8}");
         const int prefix = 16;
         if (frame.Length < EipConstants.HeaderSize + prefix)
             throw DriverException.ProtocolError(
