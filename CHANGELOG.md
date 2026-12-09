@@ -1793,6 +1793,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **96.7%→98.3%**
     （剩余 2 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/value` 数值解码守卫边角补强（质量补强，96.7%→98.9%）**：
+    value 包是各协议共用的「字节 ↔ 模型值」收口：字序重排（Reorder）、按类型解码
+    （Decode）、编码前范围校验（checkRange/Encode）与 BCD 编解码（decodeBCD/
+    encodeBCD）。既有测试钉住了往返、短输入拒绝、字符串/字节、越界/带小数/NaN/Inf
+    拒绝与边界值放行。补 `value_more_extra_test.go`：
+
+    - `Decode` 的 unsupported dataType 守卫：零宽的 `TypeBool` 能通过长度检查落到
+      末尾 switch，Decode 不处理 bool，应报错而不是返回空值。
+    - `decodeBCD` 的非法半字节校验：既有 `TestInvalidBCDIsRejected` 用单字节 `0x1A`
+      其实在「BCD16 需 2 字节」的长度检查处就失败了、根本没进 `decodeBCD`；这里用
+      2 字节（`1A 00` 与 `A1 00`，分别高/低半字节非法）把非法半字节真正送到逐位校验。
+
+    变异体验证（3 个变体，2 可达 + 1 死块）：2 个可达块各自变红、还原复绿；1 个
+    NOT_CAUGHT 经核对为结构性死代码，如实记录、未凑覆盖：
+
+    - `value.go` `Encode` 末尾的 `default: unsupported write type`：其前面
+      `if n <= 0 { return unsupported write type }` 已挡掉所有宽度 ≤0 的类型，而
+      `n > 0` 的类型集合（Int16..BCD32）与 switch 的 case 完全重合，default 不可达。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **96.7%→98.9%**
+    （剩余 2 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
