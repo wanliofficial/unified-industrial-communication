@@ -2101,6 +2101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   文件，`Content-Disposition` 与 `Content-Type` 不自洽，调用方只能自己补后缀。现改为
   直接写计算好的 `filename`。`TestDiagnosticsArtifact` 收紧为断言每个工件的确切文件名
   （含 `.json` / `metrics` 的 `.txt`）；回调原实现三例全红。
+- **`TestDriverPkgSignVerifyEndToEnd` 在非 linux/windows 平台必失败（测试不可移植）**：
+  用例 `sign` 时把清单平台白名单写死成 `-os linux,windows`，`verify` 却用
+  `runtime.GOOS` 表示主机，于是 macOS 上 `CheckCompat` **正确地**拒绝该包
+  （`os "darwin" not in package whitelist`）、退出码 2——是测试把「主机平台」当成
+  了固定常量，不是产品缺陷（也说明白名单校验确实生效）。改为 `-os runtime.GOOS`，
+  仍保留「清单声明了 OS 白名单」的正向路径，跨平台可跑。`go test ./cmd/uic/ -run
+  TestDriverPkg` 在 darwin 上由红转绿。
 - **`TestConnLimitRejectsBeyondMax` 高负载假红（拒绝日志在 conn.Close 之后才落）**：
   `acceptLoop` 拒绝超限连接时先 `conn.Close()`、再 `s.log("opcua_conn_rejected", …)`；
   客户端 `isClosedByPeer` 一读到 EOF 就断言「拒绝已被记录」，正好落在「已关闭、尚未

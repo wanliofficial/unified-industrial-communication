@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,11 +25,17 @@ func signDriverPkg(t *testing.T, dir, priv string, extra ...string) (int, string
 	return run(t, append(args, extra...)...)
 }
 
+// 平台白名单必须包含「本机」：verify 用 runtime.GOOS 表示主机平台，若只列
+// linux,windows，这条用例一旦在 macOS（或任何未列平台）上跑就会被 CheckCompat
+// 正确拒绝——是测试不可移植，不是产品缺陷。这里显式用当前平台，仍保留「清单
+// 声明了 OS 白名单」这条正向路径。
 func TestDriverPkgSignVerifyEndToEnd(t *testing.T) {
 	keys := genUpgradeKeys(t)
 	dir := makeDriverPkgDir(t)
 
-	code, out := signDriverPkg(t, dir, keys.priv, "-min-host", "1.0.0", "-os", "linux,windows")
+	osList := runtime.GOOS
+
+	code, out := signDriverPkg(t, dir, keys.priv, "-min-host", "1.0.0", "-os", osList)
 	if code != 0 {
 		t.Fatalf("sign 退出码 = %d, 期望 0\n%s", code, out)
 	}
