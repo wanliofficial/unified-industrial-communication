@@ -1841,6 +1841,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **0%→99.1%**
     （剩余 1 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`driver/facon` 永宏 FACON 主站驱动补测（质量补强，0%→98.6%）**：
+    该驱动把 FACON 的「位区按点号、字区按字号」两套地址空间接到统一点位模型上，
+    含多帧/多段拆分、bool 取位、错误码与质量码映射。原包没有任何测试。新增
+    `driver_test.go` 与 `driver_more_test.go`（包内测试，可直测私有函数），走
+    「真 TCP + 内置 `sim/facon` 从站」回环，并用脚本化链路注入内置从站不会产生、
+    但现场会出现的异常应答（字数/位串不符、LRC 错、错误码、站号错位、命令回显
+    不符），另用一个可中途拔线的 TCP 代理模拟建链后断线：
+
+    - 建链/探活：站号缺省 1 与越界拒绝、`gap` 选项解析、TCP 缺地址/udp 拒绝、
+      D0 探活成功、站号不符表现为超时、关闭连接的探活报断链。
+    - 读：字读/float32/位区按字（W 前缀）/字区 bool 取位、混区在本地拒绝、
+      位区带 bit 后缀拒绝、负地址/未知区、多帧（100 字拆两帧）与多位段
+      （300 点拆 256+44）、帧间静默、可取消上下文、空 span、逐点解码错误、
+      链路失败整轮中止、多帧断链时未尝试帧的点位仍标失败。
+    - 写：字写/float32 写/位写、字区 bool 写拒绝、位区 bit 后缀写拒绝、
+      越界值、超 64 字、负地址、未知区、非定长类型（string）拒绝、链路断链
+      与关闭连接。
+    - 事务与分类：`exchange` 采用 ctx 截止时间（用记录链路断言）、静默期取
+      消、`readError`/`checkStation`/`checkEcho`/`classify`/`qualityOf`/
+      `isTimeout` 各分支，含错误码 '4'→不支持、'5'→权限、未知码→协议等。
+
+    变异体验证（80 个变体，73 可达/有语义 + 7 死码/等价）：73 个各自变红、
+    还原复绿；剩余 6 处未覆盖为结构性死代码或等价分支，如实记录、未凑覆盖：
+
+    - `driver.go` `Probe` 的 `facon.Lookup("d")` 失败守卫：D 区在查找表里恒
+      存在，不可达。
+    - `Read.countGood` 中「质量非 good 但 err 为 nil」的兜底：样本只会是
+      「成功 + good」或「err 非 nil」，无该来源，不可达。
+    - `readWordSpan` 中「帧既未读也未失败」的内部错：未尝试帧只可能由链路
+      失败 break 造成，此时 firstErr 已非 nil，不可达。
+    - `writeWords` 的 `words <= 0` 归一：`reqWords` 恒返回 ≥1，不可达。
+    - `reqWords`/`pointWords` 末尾 `return 1`：`DataType.Registers()` 恒 ≥1，
+      永不落到此处，不可达。
+    - `Read` 末尾 `firstSampleErr = firstErr` 在可触发输入下两边同为 nil，
+      属等价分支。
+
+    包总覆盖率 **0%→98.6%**（436 语句剩 6 语句即上述死码/等价），
+    gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、
+    darwin/arm64）交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
