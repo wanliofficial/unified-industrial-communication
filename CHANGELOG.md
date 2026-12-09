@@ -550,6 +550,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/driver/mewtocol`（松下 FP 系列 Mewtocol 计算机链接）测试：覆盖率由 60.7% 提升到
+  **97.9%**（435 语句仅剩 9 条不可达），并用 **164 个变异体**验证测试有效性（150 个变红 =
+  等价于「测试真的抓住」，14 个如实记 NOT_CAUGHT，0 个 COMPILE）。新增 `driver_more_test.go`：
+
+  - **承载矩阵**：真 TCP 回环（内置 `internal/sim/mewtocol` 从站）覆盖 `RD` 读字区、`WD` 写字区、
+    索引区 `IX/IY/ID` 宽度、`RCC/WCC` 接点区按字读写、`RS/WS/RK/WK` 定时器/计数器值与经过值；
+    串口承载用 `net.Pipe` + 测试内以 codec 手搭的极简从站（sim 无 `ServeStream`），断言
+    `NewWithSerial` 注入的 opener 被调用一次，且分帧/校验/BCC 与 TCP 路径完全一致。
+  - **T/C 接点必须按点读**：`RCS` 单点、`RCP` 8 点分组；带位号的 T/C 点位报地址错且**不被塞进
+    contacts**（`pointIdx` 映射），因此坏点不会把邻点的值挤位；整组全坏时一帧都不发。
+  - **点位级失败不拖垮整轮**：一个点位解码失败（bool 缺位号、BCD 非法）只标坏它自己，同 span 其它
+    点位仍上报好值且 `Read` 返回 `nil`；全员失败时 `Read` 必须返回**第一个**点位错误
+    （`PartialReadError(0, first)`），否则采集层会把「点表全错」当成设备安静。
+  - **`Read` 骨架**：空 spans/空 span/关闭/取消（剩余点位显式标坏且不触网）、区名未知、span 混区、
+    负地址、`max<min`、多帧切分（24 字）后**先拼接再统一解码**、`attempted` 区分「没发」与「读失败」、
+    链路级失败短路剩余帧与剩余 span（用「永不应答」链路断言线上只出现一帧）。
+  - **`Write` 骨架**：关闭/取消（逐项显式失败）、字区 bool 写拒绝（`ErrUnsupported`，不做
+    「读字改位再写回」的非原子写）、T/C 带位号拒绝、接点单点写（`WCS`）、索引区宽度必须正好
+    1/2 字、越 MaxWords、字符串不支持、越界/带小数在**主站侧**拒绝且零帧上线、批量写逐项返回
+    成功（不因同批另一条失败而回填错误）。
+  - **`exchange` 全部异常出口**：`gap` 取消、ctx 截止时间优先于设备超时（`deadline()` 取设备
+    超时、缺省 3s 兜底）、写失败、读超时 vs 断连、`ParseResponse` 坏符号（保留原文，不被后续
+    站号校验覆盖）、`ChecksumError`（可重试且错误链保留）、站号不符（「另一台 PLC 同站号」）、
+    广播收到应答、回显不符、异常应答分类；`checkEcho` 短帧/无回显码放行。
+  - **错误分类与质量码**：`63H`（运行模式不允许）→ 权限且不可重试（由 `ErrorCode.Retryable()`
+    派生）、`62H` → 协议不可重试、`65H` → 权限、`60/61/66/67H` → 地址；`qualityOf` 的
+    `Timeout/Disconnected/Permission/Unsupported` 映射与 `isTimeout` 的 `Timeout()` 接口、
+    措辞兜底两条路径分别钉住（用「自称超时但文案无 timeout」的自定义错误区分二者）。
+  - **诚实边界（变异体 NOT_CAUGHT 的 14 个）**：其中 5 个正是未覆盖的不可达语句——`Probe` 的
+    `Lookup("dt")` 失败、`countGood` 的「坏质量但无错误」合成分支、`readSpan` 的 `max<min`、
+    `reqWords`/`pointWords` 的 `return 1` 兜底（`Registers()` 恒 ≥1）、`spanWordRange` 的
+    `min<0` 兜底、`writeWords` 的 `words<=0`、`readTimerContacts` 的 `k>=len(vals)`；另外 9 个是
+    **等价变异体**：空 spans 早返回与空循环返回同为 `(nil,nil)`、`goodSamples==0` 分支因
+    `markFailed` 必设 `firstSampleErr` 而不可达、样本质量码与 `Err` 判定一致、`if !attempted[f]`
+    的 body 与 `frameErr` 同源、`RCP` 单点与 `RCS` 对从站等价、空 contacts 被 codec 同样拒绝、
+    `EchoCode(cmd)` 对已是 2 字符的 `cmd` 是恒等变换、`context.DeadlineExceeded` 自带
+    `Timeout()` 让 `errors.Is` 分支与其后 `errors.As` 同结论。**不为凑数写多余测试，也不谎称捕捉。**
 - 补强 `internal/driver/dlt645`（多功能电能表 DL/T 645-2007）测试：覆盖率由 75.1% 提升到 **96.3%**
   （430 语句仅剩 16 条不可达语句）。新增 `driver_more_test.go`，补齐此前只经 TCP 回环覆盖
   「读一个 DI」的空缺：
