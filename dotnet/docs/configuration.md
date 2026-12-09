@@ -339,9 +339,12 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 一帧，跨空洞另起一帧。单个字点自身超过 480 字（如声明 481 个寄存器的数组）无法切窗，
 发帧前就把该点标成 `address_error` 并点名上限，同批其它点照常读。
 
-从站侧（`Uic.Sim.Mitsubishi`）本版只用于测试回环，**没有**接进 `uic sim` 与示例配置；
-现场联调请直接对真实 PLC。端码与不支持项的完整清单见
-[protocol-status.md](protocol-status.md) §2.5。
+**`uic sim` 里 MC 从站**：`uic sim` 除了 Modbus/S7/BACnet 从站，还会默认在
+`127.0.0.1:15000` 起一个 MC 3E 从站（端口用 `--mc-port` 改；不占被占的 5000，
+理由同 S7 避开 102）。示例配置（`DemoConfig.Build(enableLocalMc: true)`，即 `uic sim`
+用的那套）里的 `mc-1` 设备直连它，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
+运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
+端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
 
 ## 设备 `devices[]`
 

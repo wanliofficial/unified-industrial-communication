@@ -23,10 +23,10 @@ MQTT 订阅（QoS0/1 + TLS，只读），
 # 编译全部项目（含 WASM 前端）
 dotnet build uic.sln
 
-# 仿真模式：进程内起 Modbus 从站（15020）、S7 从站（15102）与
-# BACnet/IP 从站（47810/UDP）+ 一台虚拟设备，
-# 另有三台设备分别走真实的 Modbus / S7 / BACnet 主站链路；
-# 端口可用 --port / --s7-port / --bacnet-port 改
+# 仿真模式：进程内起 Modbus 从站（15020）、S7 从站（15102）、
+# BACnet/IP 从站（47810/UDP）与 MC 3E 从站（15000）+ 一台虚拟设备，
+# 另有四台设备分别走真实的 Modbus / S7 / BACnet / MC 主站链路；
+# 端口可用 --port / --s7-port / --bacnet-port / --mc-port 改
 dotnet run --project src/Uic.Host -- sim --listen 127.0.0.1:8080
 
 # 另开一个终端

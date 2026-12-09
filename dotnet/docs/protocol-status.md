@@ -228,9 +228,12 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 写入，驱动先读整字、改那一位、再整字写回。两次往返之间 PLC 侧若改了同字的其它位，会被这次
 回写覆盖。需要严格原子性的场景请把该字当整体读写，或由 PLC 侧保证单写者。
 
-**从站只在测试里**：`Uic.Sim.Mitsubishi` 是进程内 MC 3E 从站，用于黄金帧回环与主站↔从站
-端到端用例；本版**没有**把它接进 `uic sim` 与示例配置（与 Modbus/S7/BACnet 不同），
-所以现场联调仍是对真实 PLC。
+**从站也接进了 `uic sim`**：`Uic.Sim.Mitsubishi` 是进程内 MC 3E 从站，
+`uic sim` 默认在 `127.0.0.1:15000` 起一个（`--mc-port` 可改，不占被占的 5000，
+理由同 S7 避开 102）。示例配置里的 `mc-1` 设备直连它（D0/D1 温度、D2/D3
+压力、D4/D5 计数、M0 运行状态，与 Modbus/S7/BACnet 同一份脉搏，只是软元件
+内存与它们不同源）。这样「示例配置 → 真实从站 → 真实主站」对 MC 也通了，
+与另外三协议对齐。
 
 证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、
 `mc/write_bit_request_frame`、`mc/error_end_code_frame`、`mc/address_resolves_devices`、
@@ -242,7 +245,8 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 `mc/array_point_reads_all_elements`、`mc/many_words_split_into_windows`、
 `mc/oversized_single_point_names_limit`、`mc/silent_slave_times_out`、
 `mc/reconnect_after_peer_closes`、`mc/label_out_of_range_is_rejected`、
-`mc/devices_do_not_share_a_session`。
+`mc/devices_do_not_share_a_session`；`uic sim` 端到端
+`mc/sim_mode_demo_config_reads_every_point`。
 
 **明确不支持并报错**：UDP、4E 帧、FX 串行/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
 读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。

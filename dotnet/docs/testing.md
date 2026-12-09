@@ -58,16 +58,17 @@ N passed, 0 failed, 0 skipped · <耗时>
 
 ### 子项目 2：三菱 MC 3E（当前基线）
 
-补第一个 Wave 2 缺失协议后，全量实测（同一份代码）：
+补第一个 Wave 2 缺失协议，并把 MC 从站接进 `uic sim` 与示例配置后，全量实测（同一份代码）：
 
 ```
---opcua    583 passed, 0 failed, 0 skipped · 209.1 s
-无 --opcua  578 passed, 0 failed, 5 skipped · 203.2 s
+--opcua    584 passed, 0 failed, 0 skipped · 314.8 s
+无 --opcua  579 passed, 0 failed, 5 skipped · 284.1 s
 ```
 
-增量 = 41 条：地址文本十六进制 3 条（`address/hex_offset_variants` 等）、MC 编解码 16 条（`mc/read_word_request_frame`
+增量 = 42 条：地址文本十六进制 3 条（`address/hex_offset_variants` 等）、MC 编解码 16 条（`mc/read_word_request_frame`
 等纯函数黄金帧）、驱动基础 4 条（`mc/basics_*`）、从站 smoke 1 条（`mc/slave_round_trips_one_frame`）、
-主站↔从站回环 17 条（`mc/probe_*` … `mc/devices_do_not_share_a_session`）。`mc/` 整组 38 条。
+主站↔从站回环 17 条（`mc/probe_*` … `mc/devices_do_not_share_a_session`）、`uic sim` 端到端 1 条
+（`mc/sim_mode_demo_config_reads_every_point`）。`mc/` 整组 39 条。
 
 回环 17 条的逐条扰动（每项**独立**改坏 → 只跑相关用例确认 FAIL → 还原，16 项全部验过）：
 

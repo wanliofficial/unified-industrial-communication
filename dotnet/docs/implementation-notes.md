@@ -44,8 +44,8 @@
 - **南向**：Modbus TCP / RTU / ASCII 主站；S7comm 主站（S7-300/400/1200/1500）；
   三菱 MC 3E 主站（Q/L 系列，字/位软元件批量读写 + `D:n.bit` 位寻址）；
   OPC UA 客户端（匿名，SecurityPolicy None / Basic256Sha256）；MQTT 订阅方
-  （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；Modbus TCP 从站
-  （仅用于仿真与测试）；虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
+  （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；Modbus TCP / S7 / BACnet IP /
+  MC 3E 从站（供 `uic sim` 与回环自测）；虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
 - **北向**：REST（设备/点位/写入/配置/命令/诊断/模板/导入导出）、SSE、MQTT 发布 + 可选下行命令、OPC UA 服务端。
 - **治理**：内容寻址配置 + diff + 回滚 + 热更新；旧配置迁移链；模板库与参数化批量实例化；
   点表 CSV 导入（地址表达式、按 id 合并、默认 dry-run）；配置导出/导入；
