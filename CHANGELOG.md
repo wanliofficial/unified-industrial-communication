@@ -1555,6 +1555,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.8%→99.2%**
     （剩余 4 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/snmp` SNMPv1/v2c/v3 编解码边角补强（质量补强，93.8%→99.3%）**：
+    snmp 包实现 BER 基础类型、OID、社区制 v1/v2c 报文、USM（认证/加密）、
+    v3 的 msgGlobalData/USMSecurityParameters/ScopedPDU 与 Report 分类。既有测试
+    钉住了金帧、往返、篡改检测与典型错误，但**BER 长度字段截断、encodeOID 短弧、
+    Build 的版本拒绝、varbind 上限、PeekVersion/Parse 的各类 TLV 截断与尾部多余
+    字节、GetBulk 缺字段、varbind 名称/值错误、DES 解密的 privParameters 长度、
+    v3 组帧/解帧与 USM 参数/摘要/零化/解密/ScopedPDU 的防御分支、负向时间漂移**
+    未逐一覆盖。补 `snmp_more_extra_test.go`（复用既有 `appendTLV`/`encodeInt`/
+    `testKeys` 等辅助，不引第三方）：
+
+    - BER/OID：`length()` 长度字段声明超过剩余字节的拒绝；`encodeOID` 少于两弧
+      直接返回 nil。
+    - v1/v2c：`Build` 拒绝 v3；`encodePDU` 的 varbind 上限；`PeekVersion` 的内部
+      TLV 截断、版本标签类型错误、空 INTEGER；`Parse` 的超长报文、版本/community/
+      PDU 的 TLV 截断与类型错误、PDU 后多余字节；`parsePDU` 的 GetBulk 缺
+      max-repetitions、varbind 列表后多余字节；`parseVarbind` 的名称截断、OID
+      解码错误、值类型不支持；`encodeVarbind` 的 OID 校验失败。
+    - USM：DES 解密要求 privParameters 恰 8 字节。
+    - v3：`BuildV3` 的加密失败/USM 编码失败/头部编码失败/构建失败/摘要失败转发；
+      `encodeHeaderData` 的 msgMaxSize 越界；`encodeUSMParams` 的负 engineBoots/time；
+      `decodeUSMParams` 的字段截断、越界、尾部多余字节；`ParseV3` 的超长报文、
+      版本/globalData/securityParameters 的 TLV 截断、msgData 后多余字节、加密标志
+      与明文 SEQUENCE 不符；`decodeHeaderData` 的 msgSecurityModel 越界与尾部多余
+      字节；`VerifyV3` 的零化失败/摘要失败转发；`zeroAuthField` 的空参数/找不到/
+      重复出现；`indexOfBytes` 的空 needle 与超长 needle；`DecryptScopedBytes` 的
+      错误与 DES 填充剥离；`DecryptScoped` 的明文直通与解密失败；`trimBERSequence`
+      的 TLV 截断；`ParseScopedPDU` 的顶层/字段/PDU 截断；方法版 `ParseScopedPDU`
+      错误转发；`BuildScopedPDU` 的 PDU 编码失败；`ReportKind.Hint` 的未识别兜底；
+      `CheckTimeWindow` 的负向漂移取绝对值。
+
+    变异体验证（67 个变异体）：59 个各自变红、还原复绿。余下 8 个 NOT_CAUGHT 经
+    逐一核对均为**结构性死代码**，与测试无关：
+
+    - `oid.go` `decodeOID` 的「少于两弧」收尾：非空输入每条完整子标识符至少产生
+      两弧，`len(out) < 2` 不可达；
+    - `usm.go` `authDigest` 的 `len(sum) < n`：各算法 DigestLen 都 ≤ 对应 hash 输出；
+    - `usm.go` `encryptScoped`/`decryptScoped` 里 `des.NewCipher`/`aes.NewCipher` 的
+      错误：密钥长度恒为 8/16/24/32 字节，永不返错；
+    - `v3.go` `BuildV3` 第二次 `encodeUSMParams` 的错误：入参与第一次完全相同；
+    - `v3.go` `trimBERSequence` 的 `r.off > len(b)`：`tlv` 成功即保证不越界。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.8%→99.3%**
+    （剩余 8 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
