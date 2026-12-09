@@ -1745,6 +1745,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     还原复绿**，无等价变异体、无漏网。本轮覆盖块全部可达，无死代码需要记录。包总
     覆盖率 **96.1%→100%**，`-race` 与四平台交叉编译通过。
 
+  - **`codec/coap` 选项/URI/link-format 边角补强（质量补强，96.4%→99.7%）**：
+    coap 包实现 CoAP 报文编解码（Encode/Decode）、选项扩展字节、Block 选项、
+    URI 拆分（SplitURI）、主机端口归一（HostPort）与资源发现格式（ParseLinkFormat/
+    parseQuoted）。既有测试钉住了金帧、选项扩展排序、Block、SplitURI/HostPort 的
+    常见写法与 link-format 的引号转义。补 `coap_more_extra_test.go`（全部走公开
+    接口，不改内部状态）：
+
+    - `Encode` 的选项值超过编码上限（14 + 65535）时拒绝，而不是把长度截断成错的。
+    - `Decode` 的选项扩展字节在 nibble==14（需 2 字节）但报文不足时截断报错。
+    - `SplitURI` 对「带多个冒号却不是 IPv6 方括号字面量」的坏主机拒绝（`coap://::1/a`）。
+    - `ParseLinkFormat` 的尾部空项（剥掉尾随逗号后 `s == ""` 即 break）、无值标志
+      参数（`;obs` 的 `eq < 0`）、无分隔符的裸值（`;ct=40` 的 `cut < 0`）。
+    - `parseQuoted` 的悬空转义（引号串以 `\` 结尾）。
+    - `HostPort` 的「只有方括号、没有主机」（`[]`）拒绝，而不是拼出 `:5683`。
+
+    变异体验证（8 个可达覆盖块）：**8 个各自变红、还原复绿**，无等价变异体、无漏网。
+    剩余 1 处未覆盖为结构性死代码，如实记录、未凑覆盖：
+
+    - `coap.go` `parseQuoted` 的 `!strings.HasPrefix(s, "\"")`：该函数唯一调用点在
+      `ParseLinkFormat` 里，且被 `strings.HasPrefix(rest, "\"")` 守卫，进入时首字符
+      必为引号，该分支不可达（变异后测试仍绿，确认等价）。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **96.4%→99.7%**
+    （剩余 3 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
