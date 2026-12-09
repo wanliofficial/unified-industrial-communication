@@ -1555,6 +1555,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **93.8%→99.2%**
     （剩余 4 语句即上述死代码），`-race` 与四平台交叉编译通过。
 
+  - **`codec/sl651` 水文监测数据遥测站（SL 651）报文边角补强（质量补强，94.4%→99.0%）**：
+    sl651 包实现 SL 651 的报文分帧（Reader）、结构解析（Parse）、报文体编解码
+    （标准/链路维持/均匀时段报）、附录 C 的 131 项要素表与批量要素分段。既有
+    测试钉住了金帧、编码器↔解析器往返、时间字段解码与典型错误，但**构造器边界
+    （可变长引导符类无默认宽度、表外引导符）、批量要素的分段对齐与段越界、
+    各报文中坏 BCD / 长度不足 / 尾部残缺 / 零宽要素、Reader 分帧截断、IsResponse
+    的查询应答口径**未逐一覆盖。补 `sl651_more_extra_test.go`（复用既有
+    `Builder`/`goldenFrames`/`mockStream`，不引第三方）：
+
+    - 构造器：`NewField`/`NewFieldSeries` 对长度不可推导的引导符类（人工置数 F2H）
+      报「无默认宽度」；`NewFieldRaw`/`NewFieldSeries` 对表外引导符报
+      `ErrUnknownGuide`；`BuildEvenReport` 要素值宽度与声明不符时 `encodeField`
+      报 `ErrWidth`。
+    - 批量要素：`Slots` 的 value 下标越界、非整数倍段（DRZ1 3 字节）；`slot` 段下标
+      越界；`SlotBytes` 段越界；`SlotNumber` 对非 HEX 要素的坏 BCD 报错。
+    - 查找：`LookupGuide` 小写十六进制两位写法（"3A"）命中表内引导符。
+    - 分帧：`Reader` 起始符后头部读失败的截断；`Parse` 的 SYN 起始但整帧不足。
+    - 报文：标准报的发报/观测时间坏 BCD、尾部孤立字节落 `Rest`、零宽要素
+      `ErrBadElement`；链路维持报正文过短、发报时间坏 BCD；均匀时段报的地址标识
+      错、发报/观测时间坏 BCD、时间步长码/要素位置的非法引导符；
+      `IsResponse` 的自报/查询应答/表外功能码三态。
+
+    变异体验证（33 个变异体）：23 个各自变红、还原复绿。余下 10 个 NOT_CAUGHT
+    经逐一核对，**6 个为结构性死代码**，**4 个为被后续守卫掩盖的等价变异体**，
+    均与测试无关：
+
+    - 死代码：`build.go` `BuildXxx` 的 `GuideInfo(GVT)` 失败（GVT 恒在表内）；
+      `io.go` Reader 里 `Parse` 的 `ErrShort`（Reader 按长度恰好读满整帧，Parse
+      不会短）；`report.go` `parseHead` 的长度检查（两处调用方都已先校验 headLen）；
+      `report.go` 均匀时段报时间步长码宽度检查（GDR 是固定 3 字节，宽度恒为 3）；
+      要素宽度检查（`ParseField` 已保证宽度 > 0）；循环后残留 `Rest`（长度已校验
+      为宽度的整数倍，循环必然吃尽）。
+    - 等价变异体：`elements.go` `SlotBytes` 的 nil 保护（`append([]byte, nil...)` 即
+      nil，去掉守卫返回值不变）；`report.go` 标准报尾部孤立字节（长度 < 2 落入
+      `ParseField` 的 `ErrShort` 守卫，同样把剩余字节放进 `Rest`，两条路径结果
+      一致）；均匀时段报时间步长码/要素字段的错误转发（步长被随后 `Guide!=GDR`
+      检查接住、要素被随后宽度检查接住，都回落到同一个 `ErrBadReport`）；
+      `NewFieldSeries` 的宽度 0 检查（被逐值宽度检查接住，同样报 `ErrBadElement`，
+      已用错误文案断言区分）。
+
+    无来源可佐证的行为一律未伪造；死代码如实记录。包总覆盖率 **94.4%→99.0%**
+    （剩余 6 语句即上述死代码），`-race` 与四平台交叉编译通过。
+
   - **`codec/snmp` SNMPv1/v2c/v3 编解码边角补强（质量补强，93.8%→99.3%）**：
     snmp 包实现 BER 基础类型、OID、社区制 v1/v2c 报文、USM（认证/加密）、
     v3 的 msgGlobalData/USMSecurityParameters/ScopedPDU 与 Report 分类。既有测试
