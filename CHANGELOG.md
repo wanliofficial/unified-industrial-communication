@@ -550,6 +550,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/driver/dlt645`（多功能电能表 DL/T 645-2007）测试：覆盖率由 75.1% 提升到 **96.3%**
+  （430 语句仅剩 16 条不可达语句）。新增 `driver_more_test.go`，补齐此前只经 TCP 回环覆盖
+  「读一个 DI」的空缺：
+
+  - `Meta`：断言主站+从站角色、serial+tcp 双承载，且 `MultiRead` 必须为 unsupported——DI 型
+    寻址一次只能要一个数据标识，声明可合批会让调度器拼出一帧只含首个 DI 的请求。
+  - 串口承载：`NewWithSerial` 注入 `net.Pipe` 上的 `pipeStream`，把内置从站用 `ServeStream`
+    接到对端，与真实串口/串口服务器透传走**同一套分帧**；断言 opener 被调用一次、`Probe`
+    读到真实地址、`Read` 读到 220.0。另测未知承载（udp）在拨号前判不支持、opener 失败回传
+    哨兵错误并归为可重试断链。
+  - `parseOptions`/`truthy`/`parseInt`/`parseHexBytes`：nil 标签走默认（密码 0x02、gap 30ms、
+    前导 4 字节）；每个开关的「无值=打开」与 `false/no/off` 关闭；越界/非法值保留默认；
+    密码必须正好 3 字节；奇数长度/非十六进制输入报错。
+  - `Close` 幂等；`Probe`/`Read`/`Write` 在关闭后必须报断链且**一帧都不发**（用计数链路断言，
+    否则「发出去再读失败」也会得到同样的断链错，断言会假通过）；粘滞 `linkErr` 让后续点位
+    直接标坏、不再逐点等超时。
+  - 应答异常矩阵（脚本链路注入内置从站不会产生的应答）：异地址、短地址应答（可重试）、
+    DI 回显缺失、空数据域、数据块用非 bytes 类型、宽度不符、后续帧失败/异常/异地址；后续帧
+    上限按**帧数**（64）拦截「永远置后续位、每帧只回 1 字节」的坏表。
+  - 写路径：未开 `allow-write` 拒绝、只读项拒绝、回执异地址、密码异常映射权限错、位域项走
+    通用数值编码（断言线上 13 字节数据域与二进制参数，不是 BCD）、写通信地址时回执带**新**
+    地址仍接受并回填连接地址、首条就断链时剩余条目显式标坏并经批级错误上抛。
+  - `encodeWriteValue` 全分支（时间/日期/地址/位域/通用数值的成功与四类失败）、
+    `fromCompact`/`fromDateCompact`（14/8 位、年份 1999/3000、13 月、2 月 30 日）、
+    `reply.Frame`、`exchange` 的 gap 取消/ctx deadline/连接超时兜底/写失败/回显跳过、
+    `deadline` 兜底 3s、`readError`（ctx 优先、`Timeout()==true/false`）、`classify` 各 kind、
+    `resolve`/`resolveWrite` 的非法 DI/未收录/数据块宽度、`parseDI`、`isTimeout(nil)`、
+    `withPreamble`、坏样本质量码派生。
+
+  变异体验证 **104 个变体：90 CAUGHT + 14 诚实 NOT_CAUGHT**（每个变体各自变红、还原复绿；
+  编译失败单独识别为 `COMPILE`，避免「删掉某个标识符的唯一使用处」被误算成抓住）：
+
+  - `probe.build`/`read.build`/`readnext.build`/`write.build` 与对应的 `*.frame` 共 8 个：
+    `ReadRequest`/`ReadNextRequest`/`WriteRequest` 只在 DI/地址恒合法或数据域超
+    `MaxData`/`MaxWriteData` 时报错，而驱动传入前已由 `resolve`/`encodeWriteValue` 校验；
+    `reply.Frame()` 只对 `Ctrl==0` 报错，而 `exchange` 只返回 `IsReply()` 的帧。保留这些分支是
+    为了「协议层新增校验时不至于静默出错」。
+  - `read.seqwrap`：`seq==0 → 1` 的回绕在 `maxFollow=64` 下永远到不了（先撞帧数上限）。
+  - `read.datalimit`：累计数据 > `MaxData×maxFollow`（12.8KB）同样先被 64 帧上限拦住
+    （64 帧 × 195B ≈ 12.4KB）。
+  - `read.seqreset`：把首帧 `Seq` 清 0 只影响 `reply.Seq`，样本/数据/后续逻辑都不读它，等价。
+  - `enc.date.encode`：`EncodeDate` 的月/日校验与 `fromDateCompact` 的 `checkDateParts`
+    完全重叠，走到时恒为 nil。
+  - `classify.checksum`：该分支与末尾兜底同为 `ErrProtocol + 可重试 + 原文错误`，等价。
+  - `date.range` 的上界 `n > 12312359`：月/日非法时 `t.Month()/Day()` 的回读校验同样会拦下。
+  - `istimeout.nil`：`errors.As(nil, &te)` 本就是 false，去掉判空结果不变。
+
+  源文件零改动，gofmt/vet、`-race`（3 次）、四平台（linux/amd64、linux/arm64、windows/amd64、
+  darwin/arm64）交叉编译与非 race 全量 `go test ./...` 通过。**边界**：只覆盖 2007 版主站；
+  不支持批量读（一 DI 一事务）；`allow-control` 在 `Open` 直接拒绝（本驱动无拉合闸/清零入口）。
+
 - **驱动包清单/完整性校验链补齐进程内分支覆盖（质量补强，无外部输入）**：ADR-0015 落地后
   `internal/driverpkg` 的部分安全相关函数留有未覆盖分支——它们只经 CLI/子进程被间接触发
   （逐包覆盖率因此统计不到），或错误路径缺进程内单测。补单测把它们补齐：
