@@ -550,7 +550,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
-- 补强 `internal/driver/iec61850`（IEC 61850 MMS 主站）测试：覆盖率由 63.7% 提升到
+- 补强 `internal/driver/knx`（KNXnet/IP 隧道主站）测试：覆盖率由 70.8% 提升到
+  **99.4%**（527 语句仅剩 3 条不可达语句），并用 **245 个变异体**验证测试有效性
+  （235 个变红 =「测试真的抓住」，10 个如实记 NOT_CAUGHT = 等价/不可达/死存储，
+  0 个 COMPILE）。新增 `driver_more_test.go`：`scriptLink` 实现
+  `transport.Datagram`（可注入读/写/`SetDeadline` 失败，按调用序号生效，并支持在
+  读空、读到帧、写完帧的时刻执行回调；`noLocalLink` 覆盖「链路报不出本端地址」的
+  退回分支），`simpleGateway` 用真实 codec 回 CONNECT/ACK/GroupValueResponse/
+  CONNECTIONSTATE/DISCONNECT，字节格式与真实网关没有差别，区别只在「谁决定回
+  什么」；`tunnelConn` + `prime` 直接置成「隧道已建立」，免去每个用例重跑握手。
+
+  - **配置与点表**：元数据全字段（能力矩阵里除读写外全部 `CapUnsupported`、
+    `address.dpt` 必填、`dataType` 九项枚举、配置字段的 Scope/Default/
+    Placeholder）；settings 默认值（60s / 1s / 2 次）与每个边界（心跳 1s..60s、
+    ACK 100ms..10s、重传 0..5，端点含）；解析失败保留原始原因（`invalid
+    duration` / `individual address`）；配置错在 Open 报 `ErrUnsupported`；
+    Open 保留 `device.timeout`、点位计划与 `byID` 索引（Read 依赖它把只给 ID
+    的引用落到组地址上）。`buildPlans` 跳过禁用点、保留全部启用点、拒绝重复 ID
+    且错误里点名「先出现的那个地址」。
+  - **建链矩阵**：CONNECT 写失败 / 设截止时间失败 / 无应答 / 坏响应 / 清截止时间
+    失败；建链前收到隧道报文与别人的服务（只丢弃、不 ACK，断言链路层没有写出
+    ACK）；route-back 与「分离数据端点」（后者只记日志、不换路由，并断言
+    route-back 不会被误报成分离端点）；非重试状态码必须回 DISCONNECT 并释放
+    通道号；可重试状态码（槽位满/地址耗尽）判成断链且可重试。
+  - **心跳/断链**：CONNECTIONSTATE 未到期不发、成功后推进 `lastActivity`
+    （否则每个事务都多发一轮心跳）；被拒（协议错、不重试）与通道回收（断链、
+    重建）分流；心跳等待期间的四类入站帧（隧道报文要 ACK、网关发 DISCONNECT
+    要应答并断链、网关反过来问状态要回响应、其余服务跳过）；DISCONNECT 在写
+    失败/设截止时间失败时短路（不再设截止时间、不再读）、收到响应即停（按登记
+    的读次数断言）；`dropTunnel` 复位 connected/channel/seq/inbox。
+  - **事务原语**：`sendLast` 的截止时间取 ctx / 设备预算 / 重传窗口三者最小；
+    写确认窗口取 `confirmWindow` 与 `ackTimeout` 的较小者——用「发送前一刻」与
+    链路记录的 deadline 做差断言，避免「等待本身让剩余时间归零」造成的假绿；
+    每个事务开始清空 inbox（上一轮残留的 GroupValueResponse 不能把这一轮读成
+    成功）；inbox 上限 64（灌 65 条只收 64）。
+  - **ACK 与等待**：重传同一序号、重传次数边界、非超时读错不重试且保留原始
+    原因（`udp read failed`）、坏 ACK 丢弃后继续、通道号不符（即使序号相同）
+    不算应答、序号错乱可重试且必须重建隧道；`awaitValue` 先消化 inbox、wait
+    报错时保留此前已接受的帧、四类入站帧，以及入站 ACK 写失败在 checkState /
+    disconnect / awaitACK / awaitValue 四处都必须把 `udp write failed` 传出去。
+  - **Read/Write 语义**：事务间 ctx 取消用 `countingCtx`（第 N 次 `Err()` 返回
+    取消）精确覆盖，不引入计时 flaky；ensure 失败把剩余点全部标坏并保持 `dial`
+    操作名；链路级失败（ACK 报通道不符）短路剩余点，按链路层看到的
+    TUNNELLING_REQUEST 数断言「只发了第一个点」；写超时/断链都短路；`Read` 只
+    接受「本组地址 + GroupValueResponse」（别的组地址、物理寻址、同总线的读/写
+    都不算，且用不同的值区分「被误接受」）；线宽不符（1 字节喂给 2 字节 DPT）
+    与保留值 0x7FFF 都判地址错；读超时的错误必须指到组地址
+    （`no GroupValueResponse`），协议层拒绝的样本质量是 `Bad`。
+  - 10 个 NOT_CAUGHT 全部核实为等价/不可达，不作「捕捉」记录：
+    `ensure-heartbeat`（`>=` 与 `>` 在真实时钟下取不到等值）、
+    `ensure-heartbeat-force`（调用点已保证到期，`force` 参数冗余）、
+    `connect-tunnel-case`（`case` 改到别的服务后两条分支都 `continue`）、
+    `status-connected`（随后 `disconnect` 立刻复位，最终状态相同）、
+    `disconnect-inbound-guard`（ACK 写失败时 `writeFrame` 已 `dropLink`，
+    循环里的下一次 `readFrame` 在 nil 链路上提前返回，不会产生额外线路流量）、
+    `read-firsterr`（该赋值是死存储，随后直接 `return out, err`）、
+    `readone-build` / `writeone-build`（常量消息码 + ≤4 字节载荷恒不报错，
+    即覆盖率里那 3 条不可达）、`istimeout-deadline` / `istimeout-as`
+    （`os.ErrDeadlineExceeded` 自身实现 `net.Error`，四个判据在本调用点等价）。
+（IEC 61850 MMS 主站）测试：覆盖率由 63.7% 提升到
   **97.5%**（436 语句仅剩 11 条不可达/防御性语句），并用 **175 个变异体**验证测试有效性
   （174 个变红 =「测试真的抓住」，1 个如实记 NOT_CAUGHT，0 个 COMPILE）。新增
   `driver_more_test.go`：一条同步脚本链路（`iedLink` 实现 `transport.Stream` +
