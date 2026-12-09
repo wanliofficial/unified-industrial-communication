@@ -2054,6 +2054,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
   交叉编译通过。
 
+- 补强 `internal/driver/xinje` 测试：由 38.3% 提升到 **98.8%**（仅 1 条不可达语句未覆盖），
+  覆盖信捷 XC/XD-XL Modbus profile 的传输选择与委托路径。新增 `driver_more_test.go`，用
+  「真 TCP + 内置 `sim/xinje`（底层 Modbus TCP 从站）」回环验证建链/探活/读写往返，并用注入
+  `Dialer`/串口 `Opener` 的哨兵错误确认注入链路被真正使用（而非仅构造非 nil），另以可注入
+  `stubConn` 直测 `Probe`/`Close` 透传。覆盖 `openInner` 的 tcp/serial × rtu/ascii ×
+  有无注入、未知编码/未知传输、`Open` 的三类错误与 series 归一（空/未知→xd、XC→xc）、
+  `spanTranslate`/`reqTranslate` 的未知区与字段保留、`translateRef` 的区名与 base 累加，
+  以及 `Lookup` 系列默认/区名归一、`Keys` 排序、`IsBits`、`OctalLabel` 八进制与负偏移。
+
+  变异体验证（43 个变体，40 可达/有语义 + 3 死码/等价）：40 个各自变红、还原复绿；剩余 3 处
+  未覆盖为结构性死代码或等价分支，如实记录、未凑覆盖：
+
+  - `Lookup` 的 `if s != "xc" { s = "xd" }` 归一：空/未知系列即使不改写成 `xd`，也会被下一行
+    `seriesTable[s]` 未命中后的 `seriesTable["xd"]` 兜底得到同一张表，等价。
+  - `Lookup` 的 `if !ok { tbl = seriesTable["xd"] }`：`s` 经上一分支后恒为 `xc|xd`，该兜底不可达。
+  - `Keys` 里字面量顺序：随后 `sort.Strings(out)` 会把任意顺序排成 `d,m,s,x,y`，改字面量等价
+    （故另以「把排序改成逆序」的变体验证 `Keys` 排序本身被断言）。
+
+  包总覆盖率 **38.3%→98.8%**（`area.go` 18 语句仅 1 条不可达、`driver.go` 全绿），
+  源文件零改动，gofmt/vet、`-race`、四平台交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
