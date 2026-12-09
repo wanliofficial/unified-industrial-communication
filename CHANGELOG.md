@@ -1993,6 +1993,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     零改动，gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、
     windows/amd64、darwin/arm64）交叉编译通过。
 
+  - **`driver/inovancelink` 汇川 Computer Link（FX-Links）主站驱动补测（质量补强，2.1%→97.9%）**：
+    该驱动把汇川 FX-Links 的「字设备 D/R/T/C 成批读（WR）/成批写（WW）、最多 64 字/帧」
+    接到统一模型上，ASCII 帧定界、CRC/SUM 校验、按 MaxWords 切块拼接。本实现的边界是**收敛**
+    的：位设备 X/Y/M/S 的 BR 读/BW 写帧未核实一手格式、且协议无「字设备第 n 位」原子写，
+    故**一律明确拒绝**而非猜一个格式。原包只有 `TestMeta`/`TestStationOf`，所有驱动逻辑
+    均未覆盖。新增/改写 `driver_test.go` 与 `driver_more_test.go`（包内测试，可直测私有
+    函数），走「真 TCP + 内置 `sim/inovancelink` 从站」回环，并用可编程链路/可拔线代理注入
+    内置从站不会产生、但现场会出现的异常应答（坏 SUM、空短应答、字数不符、错站号、中途断线、
+    写失败），覆盖建链/关闭/探活、空 span/混区/未知区/位设备拒绝/负地址、多帧拆分与断链即停、
+    可取消上下文、写闸门（字设备布尔写拒绝、位设备拒绝、字数超限、范围错、类型错）、`exchange`
+    的 deadline/静默期/断线/坏 SUM/错站号，以及纯函数 `spanWordRange`/`decodePoint`/`orderFor`/
+    `pointWords`/`reqWords`/`qualityOf`/`isTimeout`/`classify`/`deviceOf`/`kindLabel`/`errSample`/
+    `writeFail`。
+
+    变异体验证（76 个变体，68 可达/有语义 + 8 死码/等价）：68 个各自变红、还原复绿；剩余 8 处
+    未覆盖为结构性死代码或等价分支，如实记录、未凑覆盖：
+
+    - `readSpan` 首点 `deviceOf` 错误分支：紧随其后的逐点 `deviceOf` 循环会对同一点返回完全相
+      同的错误，分支冗余。
+    - `readWordSpan` 的 `max < min` 守卫：非空 span 经 `spanWordRange` 恒有 `max ≥ min`，不可达。
+    - `readWords` 的 `DecodeWords` 错误分支：`resp.Data` 恒为 `ParseResponse` 校验过的合法 hex，
+      不可达。
+    - `writeOne` 的 `BuildWriteWords` 错误分支：`Encode` 对支持宽度恒产出非空偶数字节、字数已
+      限 ≤64、区名有效，不可达。
+    - `classify` 的 `ChecksumError` 分支：与 fallback 都产出可重试的 `ErrProtocol`、kind 一致，
+      等价。
+    - `pointWords` 的 `TypeBool → 1` 特判：bool 的 `Registers()` 恒为 1，与后续分支等价。
+    - `pointWords`/`reqWords` 末尾 `return 1`：`Registers()` 恒 ≥1，不可达。
+
+    包总覆盖率 **2.1%→97.9%**（282 语句剩 6 语句即上述死码/等价），`driver.go` 零改动，
+    gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
+    交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
