@@ -930,8 +930,16 @@ func TestDiagnosticsArtifact(t *testing.T) {
 			if got := rec.Header().Get("Content-Type"); got != diagnosticsArtifactMime[name] {
 				t.Fatalf("%s: content type = %q, want %q", name, got, diagnosticsArtifactMime[name])
 			}
-			if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "uic-diag-"+name) {
-				t.Fatalf("%s: content disposition = %q", name, cd)
+			// 文件名必须带与其 Content-Type 相称的扩展名：调用方按扩展名决定
+			// 用什么工具打开（.json 给 JSON 编辑器、.txt 给文本查看）。旧实现
+			// 算好了带扩展名的 filename 却在写响应头时用回未带扩展名的名字，
+			// 下载得到的是 uic-diag-metrics 这种无后缀文件。
+			wantExt := ".json"
+			if name == "metrics" {
+				wantExt = ".txt"
+			}
+			if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "uic-diag-"+name+wantExt) {
+				t.Fatalf("%s: content disposition = %q, want filename uic-diag-%s%s", name, cd, name, wantExt)
 			}
 			if rec.Body.String() != string(want) {
 				t.Fatalf("%s: body = %q, want %q", name, rec.Body.String(), string(want))

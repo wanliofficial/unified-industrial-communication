@@ -681,6 +681,9 @@ POST /api/v1/commands
 - `artifact` 合法值：`manifest` / `config.redacted` / `metrics` / `logs` / `health` /
   `devices` / `outbox` / `history` / `alarms`。
 - 响应头 `Content-Type` 按工件类型给出（JSON / text-plain）。
+- 响应头 `Content-Disposition` 给出可保存的文件名 `uic-diag-<artifact>`，并附与其
+  `Content-Type` 相称的扩展名（JSON 类为 `.json`、`metrics` 为 `.txt`），便于调用方
+  按后缀选择打开工具，不再是无后缀的裸文件名。
 - `outbox` / `history` 为可选子系统：未启用时返回 404 `diagnostics.artifact_unavailable`
   （不是空文件），与整包在缺子系统时省略该条目保持一致。
 - 未知 `artifact` 返回 404 `diagnostics.unknown_artifact`，并在消息中列出全部合法名。

@@ -2094,6 +2094,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **单工件诊断下载丢扩展名（`/api/v1/diagnostics/{artifact}`）**：`diagnosticsArtifact`
+  照 `diagnosticsArtifactMime` 算好了带扩展名的 `filename`（`uic-diag-manifest.json`、
+  `uic-diag-metrics.txt`、`uic-diag-config.redacted.json`），写响应头时却用回未带
+  扩展名的 `"uic-diag-`+artifact+`"`——下载得到的是一批 `uic-diag-metrics` 这种无后缀
+  文件，`Content-Disposition` 与 `Content-Type` 不自洽，调用方只能自己补后缀。现改为
+  直接写计算好的 `filename`。`TestDiagnosticsArtifact` 收紧为断言每个工件的确切文件名
+  （含 `.json` / `metrics` 的 `.txt`）；回调原实现三例全红。
 - **`TestConnLimitRejectsBeyondMax` 高负载假红（拒绝日志在 conn.Close 之后才落）**：
   `acceptLoop` 拒绝超限连接时先 `conn.Close()`、再 `s.log("opcua_conn_rejected", …)`；
   客户端 `isClosedByPeer` 一读到 EOF 就断言「拒绝已被记录」，正好落在「已关闭、尚未

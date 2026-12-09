@@ -2404,7 +2404,7 @@ func (s *Server) diagnosticsArtifact(w http.ResponseWriter, r *http.Request) err
 		filename += ".json"
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Disposition", `attachment; filename="uic-diag-`+artifact+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	_ = writeWithDeadline(w, func() error { _, err := w.Write(data); return err })
