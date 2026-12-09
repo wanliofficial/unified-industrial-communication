@@ -30,17 +30,19 @@
         │ 驱动 SDK + 注册表     │   │ Uic.Codec.S7        │
         └─────────┬─────────────┘   │ Uic.Codec.Bacnet    │
                   │                 │ Uic.Codec.Mitsubishi│
-        ┌─────────▼─────────────┐   │ Uic.Transport       │
-        │ Uic.Driver.Modbus     │   └─────────────────────┘
-        │ Uic.Driver.S7         │   ┌───────────────────┐
-        │ Uic.Driver.Bacnet     │   │ Uic.Domain        │
-        │ Uic.Driver.Mitsubishi │   │ 模型 + 线上契约   │
-        │ Uic.Driver.OpcUa      │   └───────────────────┘
-        │ Uic.Driver.Virtual    │
+        ┌─────────▼─────────────┐   │ Uic.Codec.EipCip    │
+        │ Uic.Driver.Modbus     │   │ Uic.Transport       │
+        │ Uic.Driver.S7         │   └─────────────────────┘
+        │ Uic.Driver.Bacnet     │
+        │ Uic.Driver.Mitsubishi │   ┌───────────────────┐
+        │ Uic.Driver.EipCip     │   │ Uic.Domain        │
+        │ Uic.Driver.OpcUa      │   │ 模型 + 线上契约   │
+        │ Uic.Driver.Virtual    │   └───────────────────┘
         │ Uic.Sim.Modbus        │   ← 南向驱动（取数）
         │ Uic.Sim.S7            │
         │ Uic.Sim.Bacnet        │
         │ Uic.Sim.Mitsubishi    │
+        │ Uic.Sim.EipCip        │
         └───────────────────────┘
 ```
 
@@ -66,18 +68,21 @@
 | `Uic.Codec.S7` | TPKT/COTP 分帧、S7 PDU 编解码、区名与字节偏移解析 | socket、会话状态 |
 | `Uic.Codec.Bacnet` | BVLC/NPDU 封拆帧、BACnet 应用/上下文标签、ReadProperty/WriteProperty/Who-Is 编解码、对象标识符 | UDP socket、重试 |
 | `Uic.Codec.Mitsubishi` | MC 3E 副头/站参数/命令帧编解码、软元件名↔代码表、端码分类、16 位寄存器字节对调 | TCP socket、会话状态 |
+| `Uic.Codec.EipCip` | EtherNet/IP 24B 封装头与 Register Session、CIP 路径段/类型码/读写报文、status 分类、方言地址解析（符号标签 / 文件地址 / 对象属性） | TCP/UDP socket、会话状态 |
 | `Uic.Codec.Mqtt` | MQTT 3.1.1 报文编解码、订阅登记与重发、主题匹配、TLS 装载 | 采集节奏、点位映射 |
 | `Uic.Transport` | 字节流（TCP / 串口 / 内存）、超时、分帧 | 业务语义 |
 | `Uic.Driver.Modbus` | 主站：连接、探活、读写、异常码映射 | 采集节奏 |
 | `Uic.Driver.S7` | 主站：COTP 会话、PDU 协商、按 PDU 切片、位读写 | 采集节奏 |
 | `Uic.Driver.Bacnet` | 主站：Who-Is/I-Am 探活、按 invoke-id 配对、ReadProperty/WriteProperty、错误分类 | 采集节奏、COV 订阅 |
 | `Uic.Driver.Mitsubishi` | 主站：按软元件/字位拆帧、窗口合并与 480/3584 切分、`.bit` 读-改-写、端码→质量、断线重连 | 采集节奏、订阅（MC 无推送） |
+| `Uic.Driver.EipCip` | 主站：Register Session、SendRRData 显式信息、逐点规划（地址/类型码/元素数）、GetAttributesSingle 对象读、UCMM 裸 CIP、status→质量、断线重连 | 采集节奏、Class 1 I/O、分片读写 |
 | `Uic.Driver.OpcUa` | 主站（客户端）：NodeId 寻址、批量读、写、订阅、证书/PKI | 采集节奏、地址空间暴露 |
 | `Uic.Driver.Mqtt` | 订阅方：主题寻址、JSON 字段取值、订阅缓存、质量/过期判定 | 采集节奏、南向命令通道、写点位 |
 | `Uic.Sim.Modbus` | 从站：寄存器模型、异常注入 | 北向 |
 | `Uic.Sim.S7` | 从站：DB/I/Q/M 内存模型、返回码 |
 | `Uic.Sim.Bacnet` | 从站：BACnet 对象/属性内存模型、错误与拒绝响应 | 北向 |
 | `Uic.Sim.Mitsubishi` | 从站：软元件内存模型（默认每区 8192）、端码错误响应、TCP 帧服务 | 北向、`uic sim` 接入 |
+| `Uic.Sim.EipCip` | 从站：标签字典 + 标准 47 字节 Identity、ReadTag/WriteTag/GetAttributes、会话句柄校验、TCP + UDP 双路 | 北向、`uic sim` 接入 |
 | `Uic.Driver.Virtual` | 波形生成、故障注入 | 网络 |
 | `Uic.Engine` | 每设备 actor、读规划、加工、死区、缓存 | 序列化、网络出口 |
 | `Uic.Outbox` | 落盘队列、分区确认、三重上限、重放 | 认识 MQTT |

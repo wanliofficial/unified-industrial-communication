@@ -92,7 +92,7 @@
 | MQTT QoS2 | 现场 QoS1 + 持久化队列已经够用，QoS2 的握手复杂度不划算 | 在 `MqttClient` 里加 PUBREL 状态机 |
 | MQTT WebSocket | 现场 Broker 走原生 TCP；浏览器不直连 MQTT，控制台只走 REST/SSE | 在 `MqttClient` 的连接建立处换成 WebSocket 传输 |
 | MQTT 命令的 ACL 与跨重启幂等 | MQTT 命令这一版没有用户身份（TLS 只保护链路，不认证发布者），幂等窗口在进程内，重启即清空；命令本身已进审计 | 在 Broker 侧做主题 ACL；需要跨重启幂等时把幂等台账落到外部存储 |
-| 多协议（OPC DA / IEC 104 / FINS …；MC 3E 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E 是这条原则的一次延伸——它是 Wave 2 里第一个真正补齐的协议，仍有 UDP/4E 与 MC 的其它变体没做 | 见下「扩展点」 |
+| 多协议（OPC DA / IEC 104 / FINS …；MC 3E 与 EtherNet/IP CIP 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E 与 CIP 是这条原则的两次延伸——它们是 Wave 2 里第一、第二个真正补齐的协议，仍有 UDP/4E 与 MC 的其它变体、CIP 的 Class 1 I/O 与分片读写没做 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
 | object 寻址除核心闭环外的 BACnet 能力：COV 订阅、分段响应重组、ReadPropertyMultiple、写优先级与数组索引、跨路由器多跳 | 四类寻址已全部有驱动消费（register 由 Modbus/S7、symbol 由 OPC UA/MQTT、file 由 Modbus FC20/21、**object 由 BACnet/IP 核心闭环**）。object 这一侧先把「一条请求换一个值」的通路做透：ReadProperty/WriteProperty/Who-Is 就是 `Address.Object` 的全部语义。剩下的每一项都需要独立的状态机或额外的解析层——COV 要维护订阅生命周期与断线重订阅，分段要按 sequence/invoke-id 拼装并处理丢失的首段，RPM 要解析属性引用列表，写优先级/数组索引要给 `Address` 加字段并改校验。**这些遇到都明确报错，不静默降级**（例如分段 ComplexAck 直接返回 `Unsupported`，而不是把第一段当全值） | COV 在驱动里维持订阅并交给 `DeviceActor` 的订阅分支；分段要在驱动里加「按 invoke-id 攒段、超时丢弃」的缓冲；RPM 是一段独立的编解码；写优先级/数组索引需要扩 `Address.Object` 并把 `Validate` 的必填字段一起改 |
 | MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
@@ -471,6 +471,13 @@
 `Uic.Driver.<proto>`（会话与驱动）+ `Uic.Sim.<proto>`（进程内从站，供回环与
 `uic sim`）。值编解码（字节序/数组/40 值类型）直接复用 `Uic.Driver/ValueCodec.cs`，
 不要再写第二份——两份实现在奇数字节偏移或数组边界上迟早分叉。
+
+这条三段分法在 CIP 上第二次验证过：它的帧形态（24 字节封装 + CIP 显式报文）、
+寻址形态（符号标签与文件地址两套方言，外加与方言无关的 `object:` 属性前缀）与会话模型
+（Register Session 的 handle）都和 MC 不同，但落点仍是同样三个程序集，配置层从头到尾
+只看到一个 `addressName` 字符串。差别只在于「方言差异」被推进了解析层：两个方言解析器
+产出同一个 `EipTarget`，封装与报文路由对「这是符号标签还是文件地址」完全无感。加下一个
+多方言协议时照这个形状做，不要在每个报文组装点上都写 `if (方言 == ...)`。
 
 不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到 `IDaq` 的目的。
 

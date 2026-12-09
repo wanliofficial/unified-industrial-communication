@@ -36,8 +36,9 @@
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
 | 三菱 MC 3E | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
 | 三菱 MC 3E | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
+| EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
+| EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | FINS（欧姆龙） | 主站 | 未实现 | — | Wave 2 |
-| EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 未实现 | — | Wave 2 |
 | IEC 60870-5-104 | 主站 | 未实现 | — | PRD §6.1 明确不做 |
 | IEC 61850 | 客户端 | 未实现 | — | Wave 3 |
 | PROFINET IO | 主站/从站 | 不适合本架构 | — | 全局明确不做 |
@@ -47,8 +48,8 @@
 先给结论：
 
 - **能用的是 Modbus 三个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
-  三菱 MC 3E 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是 REST/SSE/MQTT/OPC UA 服务端。
-  这条链路是完整的，带黄金帧和端到端用例。
+  三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
 - OPC UA 客户端有两处**已验证边界**，不要当成「全都能接」：订阅没有接入采集主路径
@@ -59,8 +60,11 @@
 - **三菱 MC 3E 已落主站**（Q/L 系列 3E 二进制帧），字/位软元件批量读写 + `D:n.bit` 位寻址，
   黄金帧与主站↔内置从站回环验证；只有 TCP、只有 3E 变体，无 UDP/4E、`.bit` 写是
   读-改-写非原子（见 §2.5）。
-- **IEC 104、CIP、FINS 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E 不在其列——它已
-  经在 §2.5 实现了。
+- **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected + UCMM），符号标签与
+  PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读；不做 Class 1 I/O 与分片读写
+  （见 §2.6）。
+- **IEC 104、FINS 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E 与 CIP 不在其列——它们
+  已经在 §2.5、§2.6 实现了。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -251,6 +255,56 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 **明确不支持并报错**：UDP、4E 帧、FX 串行/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
 读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。
 
+## 2.6 EtherNet/IP + CIP（罗克韦尔/AB）主站
+
+`protocol: "ethernet-ip-cip"` 表示网关作为主站，走 EtherNet/IP 封装 + CIP 显式报文。
+只做 **Class 3 unconnected（SendRRData）+ UCMM**；不做 Class 1 I/O 连接、不做 Connected
+传输——这与本项目「按周期轮询取数」的主路径一致：CIP 显式信息由驱动按设备周期发起，
+不需要 Class 1 的订阅推送。UCMM 这一路是**本项目约定**的 UDP 裸 CIP（默认端口 2222，
+无 24 字节封装头、无会话），只由驱动的 `SendUcmmAsync` 暴露，不参与周期采集。
+
+| 能力 | 实现情况 |
+|---|---|
+| 封装 | 24 字节头（小端）；命令字 ListIdentity `0x0063` / RegisterSession `0x0065` / UnRegister `0x0066` / SendRRData `0x006F` / SendUnitData `0x0070`（后者留给 Class 1，本版不发）；RegisterSession 回读 handle |
+| 承载 | SendRRData（Null 地址项 `0x0000` + Unconnected 数据项 `0x00B2`）+ UCMM（UDP 裸 CIP 报文，无 24B 头、无会话）。口径按 pycomm3 钉死，`0x00B1` 是错的 |
+| 报文路由 | ReadTag `0x4C` / WriteTag `0x4D`；GetAttributesAll `0x01`（探活读 Identity）/ GetAttributesSingle `0x0E`（对象属性） |
+| 类型标记 | `DataType` ↔ CIP 类型码（BOOL `C1` / SINT `C2` / INT `C3` / DINT `C4` / LINT `C5` / USINT `C6` / UINT `C7` / UDINT `C8` / ULINT `C9` / REAL `CA` / LREAL `CB` / STRING `D0`；STRING 只映射到类型码、不参与解码）；解码复用 `ValueCodec` 的四态与数组字节序（每元素小端 = `DCBA`），不写第二份 |
+| 类型校验 | 按**回包里的 CIP 类型码**与 `CodeFor(DataType)` 比，不按 `DataType` 成员比：本项目的 40 值枚举里 `Int32`/`Int`、`UInt16`/`Ushort` 是同一 CIP 类型的别名，按成员比会把合法点位全判错。回包宽度还必须**恰好**等于 `元素数 × 宽度`——属性回包不带类型码，宽度是唯一的交叉校验 |
+| 地址（两方言） | ControlLogix/CompactLogix 符号标签（`Motor1.Run`、`Speed[3]`）；PLC-5/SLC 500 文件地址（`N7:0`、`F8:1`、`T4:2.ACC`）。设备标签 `dialect` 指定 `symbolic`/`file`/`auto`；`auto` 下「有冒号」判文件方言，其余符号方言。对象属性用显式前缀 `object:<class>:<instance>:<attribute>`，与方言无关 |
+| 数组 | 元素数有两个来源：地址里的 `[n]` 与点位 `count`；两者都给却不一致即 `address_error`，只有一个给时以它为准 |
+| 端口 | TCP 用 `channel.port` 填 **44818**（EtherNet/IP 显式信息端口）；UDP 默认 `2222`，用设备标签 `udpPort` 改 |
+| status | CIP general status → `(Ok, ErrorKind, Description)`：`0x03`/`0x04`/`0x05`/`0x09`/`0x0A` → `address`，`0x08`/`0x1F` → `unsupported`，其余（含未知码）→ `protocol`。**原始 status 始终进消息** |
+| 会话 | `OnAsync` Register Session + GetAttributesAll(Identity) 探活；断线后下一次读自动重连并重 Register（handle 可能变）。**不依赖 `TcpClient.Connected`** |
+| 对象属性 | 只读：`GetAttributesSingle` 回包不带类型码，类型由点位声明决定。写对象属性（SetAttributeSingle）不支持 |
+
+**明确不支持（v1）**：Class 1 I/O 连接与 RPI 周期采样、Connected 传输、结构体/定长字符串
+（含 CIP STRING 与 `product_name` 这类字符串域）、多维数组、事件/报警订阅、Logix 的 `Slot`
+背板路由、写对象属性；单次读写超过 `MaxReadElements`/`MaxWriteElements`（500）的元素数按
+`address_error` 拒绝——**不做分片读写，也不静默截断**。另外 8 位有符号 `SINT`（`C2`）没有
+对应的标量类型（`byte` 走的是 USINT `C6`），读到它按 `address_error` 拒绝并点名 SINT，
+不会硬塞进 16 位类型里。每加一项都是另一套会话/连接模型，v1 先把「显式轮询标签读 + 写」
+这条主路径做扎实。
+
+证据：`eip/address_symbolic_parses`、`eip/address_file_parses`、`eip/address_detect_dialect`、
+`eip/address_rejects_garbage`、`eip/encap_header_golden`、`eip/register_session_golden`、
+`eip/register_session_parses_handle`、`eip/encap_rejects_length_mismatch`、
+`eip/unregister_session_golden`、`eip/read_tag_golden`、`eip/write_tag_golden`、
+`eip/get_attributes_golden`、`eip/ucmm_read_golden`、`eip/type_marker_maps`、
+`eip/sint_is_rejected`、`eip/status_maps_to_quality`、`eip/read_response_parses_scalar_and_array`、
+`eip/basics_defaults`、`eip/basics_dialect_label`（纯函数黄金帧）；从站
+`eip/slave_round_trips_one_frame`、`eip/slave_write_and_unknown_tag`、`eip/slave_udp_round_trips`；
+主站↔从站回环 `eip/probe_establishes_full_session`、`eip/read_scalar_tag`、`eip/read_real_tag`、
+`eip/read_array_tag`、`eip/read_object_identity`、`eip/object_attribute_width_must_match`、
+`eip/read_mixed_dialects`、`eip/write_then_read_back`、`eip/write_bit_tag`、
+`eip/unknown_tag_is_address_error`、`eip/bad_targets_never_reach_the_wire`、`eip/ucmm_read_path`、
+`eip/silent_slave_times_out`、`eip/reconnect_after_peer_closes`、
+`eip/devices_do_not_share_a_session`。
+
+**从站只在进程内**：`Uic.Sim.EipCip` 是回环自测用的 TCP + UDP 从站（标准 47 字节 Identity、
+ReadTag/WriteTag/GetAttributes、会话句柄校验），**没有接进 `uic sim`**——所以
+`examples/eip-cip-loopback.json` 目前是「字段齐全、能过 check」的示例，直接跑需要自备一台
+CIP 从站或按该示例起进程内从站。
+
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
 ### 3.1 REST + SSE
@@ -405,14 +459,15 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 |---|---|---|
 | BACnet/IP | Wave 2 | `docs/03-product/07-roadmap.md` |
 | IEC 60870-5-104 | Wave 2 | 同上 |
-| EtherNet/IP + CIP | Wave 2 | 同上 |
 | FINS（欧姆龙） | Wave 2 | 同上 |
 
-**MC 3E（三菱）已在本版落地**，不再是路线图缺口，见 §2.5。本表其余各行仍是未做或只做了核心闭环（BACnet 的 COV/分段）的部分。
+**MC 3E（三菱）与 EtherNet/IP + CIP 已在本版落地**，不再是路线图缺口，见 §2.5、§2.6。
+本表其余各行仍是未做或只做了核心闭环（BACnet 的 COV/分段）的部分。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
-北向或 UI。差别只在协议本身的复杂度（CIP 的标签/结构体、BACnet 的对象模型、
-104 的遥测/遥信分类）。
+北向或 UI。差别只在协议本身的复杂度（FINS 的地址形态与命令族、BACnet 的 COV/分段、
+104 的遥测/遥信分类）。CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻址形态
+加一层会话句柄，仍然只落在 codec/driver/sim 三个程序集里。
 
 ### 4.3 不适合本架构（不是排期问题）
 
@@ -444,7 +499,11 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
    与一条端到端回环（有仿真的协议优先用仿真）。S7 的四步是
    `Uic.Codec.S7` + `Uic.Driver.S7` + `Uic.Sim.S7` + `s7/*` 用例。MC 3E 走的是同一条路，
    而且证明「寄存器寻址」这一形态可以承载完全不同的协议语义：`D:100` 里的 `D` 是软元件名、
-   偏移是软元件编号，配置层只看到 `area:offset` 文本。
+   偏移是软元件编号，配置层只看到 `area:offset` 文本。CIP 走的也是同一条路
+   （`Uic.Codec.EipCip` + `Uic.Driver.EipCip` + `Uic.Sim.EipCip` + `eip/*` 用例），
+   并且证明不透明的 `addressName` 不止承载一种寻址形态：符号标签 `Motor1.Run`、文件地址
+   `N7:0`、对象属性 `object:1:1:3` 三种毫不相干的写法由 codec 里的方言解析器各自吸收，
+   收敛成同一个 `EipTarget` 之后封装层与报文路由完全不感知方言差异。
 
 ## 6. 怎么核对这份文档
 

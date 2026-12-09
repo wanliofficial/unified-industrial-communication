@@ -56,7 +56,7 @@ N passed, 0 failed, 0 skipped · <耗时>
 无 --opcua  537 passed, 0 failed, 5 skipped · 196.6 s
 ```
 
-### 子项目 2：三菱 MC 3E（当前基线）
+### 子项目 2：三菱 MC 3E
 
 补第一个 Wave 2 缺失协议，并把 MC 从站接进 `uic sim` 与示例配置后，全量实测（同一份代码）：
 
@@ -112,6 +112,48 @@ N passed, 0 failed, 0 skipped · <耗时>
 | `TryParseDataType` 未知名字返回 `true`（静默降级 `uint16`） | `csv/...` 的 `a misspelled type is rejected instead of becoming uint16`、`json/...` 的 `unknown wire names are a parse failure` |
 | `ElementType(UInt16Array)`→`Float` | `uint16array x 3 occupies 3 registers: expected <3>, got <6>`（原有用例只覆盖 `dataType:"uint16"` + `count`，已补数组线名断言） |
 | `ValueCodec` 只认 `Float`、不认 `Single` 别名 | `NotSupportedException: type Single is not decodable`（别名在编解码侧此前零断言） |
+
+### 子项目 2：EtherNet/IP + CIP（当前基线）
+
+补第二个 Wave 2 缺失协议（罗克韦尔/AB，Class 3 unconnected + UCMM）后，全量实测（同一份代码）：
+
+```
+--opcua    621 passed, 0 failed, 0 skipped · 199.1 s
+无 --opcua  616 passed, 0 failed, 5 skipped · 172.3 s
+```
+
+增量 = 37 条，全部落在 `eip/` 组内：地址方言与封装/CIP 报文/类型的纯函数黄金帧 19 条
+（`eip/address_*`、`eip/encap_*`、`eip/register_session_*`、`eip/unregister_session_golden`、
+`eip/read_tag_golden`、`eip/write_tag_golden`、`eip/get_attributes_golden`、`eip/ucmm_read_golden`、
+`eip/type_marker_maps`、`eip/sint_is_rejected`、`eip/status_maps_to_quality`、
+`eip/read_response_parses_scalar_and_array`、`eip/basics_*`）、进程内从站 3 条
+（`eip/slave_round_trips_one_frame`、`eip/slave_write_and_unknown_tag`、`eip/slave_udp_round_trips`）、
+主站↔从站回环 15 条（`eip/probe_establishes_full_session` … `eip/devices_do_not_share_a_session`）。
+
+回环 15 条走的是**真链路**：`EipCipFactory` → `EipCipDaq` → `DaqSession` → 真 TCP/UDP 从站，
+不是替身字节流；会话句柄生命周期、SendRRData 封装、CIP 路径与类型码、逐点失败粒度、断线重连
+全部在生产路径上跑。逐条扰动（每项**独立**改坏 → 只跑相关用例确认 FAIL → 还原，10 项全部验过）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| 通道端口错位（`Port + 1`） | `eip/probe_establishes_full_session`：注册会话/探活连不上 |
+| 重连时丢弃新句柄（`_ = RegisterSessionAsync(...)`） | `eip/reconnect_after_peer_closes`：重连后沿用旧句柄被拒 |
+| 类型校验写死 `CipTypes.DInt` | `eip/read_real_tag`、`eip/write_bit_tag`：REAL/BOOL 回包被判类型不符 |
+| CIP `0x05` 归为 `Protocol` 而非 `Address` | `eip/unknown_tag_is_address_error` 的 `expected <DataTypeError>, got <Exception>` |
+| 文件设备标成 `dialect: symbolic` | `eip/read_mixed_dialects`：`N7:0` 被当符号标签解析失败 |
+| seed 名与点位地址大小写不一致（`Motor1.run`） | `eip/read_scalar_tag`：`path destination unknown` |
+| 从站接受任意会话句柄（删掉 `_sessions.ContainsKey`） | `eip/slave_round_trips_one_frame`：注销后的旧句柄仍被服务（应为 `0x0064`） |
+| 对象读改走 ReadTag（不进 `GetAttributesSingle`） | `eip/read_object_identity`：属性路径被当标签路径 |
+| 放过「地址 `[n]` 与点位 `count` 不一致」 | `eip/bad_targets_never_reach_the_wire`：矛盾配置发了帧 |
+| 回包宽度检查弱化成「只挡太短」（`!=` → `<`） | `eip/object_attribute_width_must_match`：32 字节 `product_name` 被截成 2 字节「正常数字」 |
+
+其中两条值得单列：**从站句柄校验**与**宽度恰好相等**。前者若从站迁就旧句柄，「主站重连忘了
+重新注册」会一直读到好值，回环永远发现不了；后者是属性回包（不带类型码）唯一的交叉校验，
+弱化成「只挡太短」就会把定长字符串域静默截断成任意数字。
+
+`eip/` 组不接 `uic sim`（`Uic.Sim.EipCip` 只在进程内），因此没有 MC 那样的 `sim_mode_*`
+端到端用例；示例 `examples/eip-cip-loopback.json` 由 `config/repository_examples_validate`
+保证能过 `check`。
 
 ### 历史增长日志（1c 之前）
 

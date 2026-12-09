@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `bacnet` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none` |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -346,6 +346,80 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
 端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
 
+### EtherNet/IP + CIP 通道（主站）
+
+`protocol: "ethernet-ip-cip"` 表示网关作为主站，走 EtherNet/IP 封装 + CIP 显式报文。
+`transport` 取 `tcp`，`port` 填 **44818**（EtherNet/IP 显式信息端口）。UDP 2222 只用于
+UCMM 裸 CIP 报文（本项目约定，见下文）。
+
+```json
+{
+  "id": "ch-eip",
+  "name": "EtherNet/IP 显式信息",
+  "protocol": "ethernet-ip-cip",
+  "transport": "tcp",
+  "host": "192.168.1.60",
+  "port": 44818,
+  "maxConcurrency": 1,
+  "timeout": "1s",
+  "connectTimeout": "3s"
+}
+```
+
+`maxConcurrency` 建议 1：一台 PLC 的显式信息会话是共享的，多条并发连接没有收益，
+反而更容易撞上 PLC 的会话数上限。
+
+设备 `labels` 里放协议私有开关（都可省略）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `dialect` | `auto` | `symbolic` / `file` / `auto`；决定 `addressName` 交给哪个解析器 |
+| `udpPort` | `2222` | UCMM（裸 CIP 报文）目标端口；只影响驱动暴露的 `SendUcmmAsync` 路径，不影响周期采集 |
+
+点位地址 `addressName` 分三类，**具体用哪一类由设备方言与写法决定**：
+
+| 写法 | 方言 | 含义 |
+|---|---|---|
+| `Motor1.Run` | symbolic | 控制器标签；点号分段，支持数组下标 `Motor1.Temps[3]` |
+| `N7:0` | file | PLC-5/SLC 500 文件地址：`<文件号>:<元素>[.<成员>]`，如 `F8:1`、`T4:2.ACC` |
+| `object:1:1:3` | 任意 | 对象属性：`object:<class>:<instance>:<attribute>`（十进制的正整数） |
+
+`dialect: "auto"`（默认）按形态猜：**有冒号**判文件方言，其余判符号方言。文件数组
+（`N7[3]`）剥掉下标后只剩文件号、与符号标签形态无法可靠区分，因此**必须显式写
+`dialect: "file"`**。
+
+```json
+{
+  "id": "motor-speed",
+  "name": "电机转速",
+  "channelId": "ch-eip",
+  "addressName": "Motor1.Speed",
+  "dataType": "float32"
+}
+```
+
+**类型必须与设备上的真实类型一致**：驱动拿回包里的 CIP 类型码与 `dataType` 比对，
+不一致当场报 `address_error`（不会拿 4 字节按另一种类型硬解出一个「看起来正常」的值）。
+`int32`/`int`、`uint16`/`ushort` 这类同义写法都行——比的是 CIP 类型码，不是枚举成员。
+
+**数组**：元素数可以写在地址里（`Motor1.Temps[3]`），也可以写在点位 `count`（`count: 3`），
+两者等价；**两处都写且不相等**即自相矛盾，驱动在发帧前报 `address_error` 并点名 `count`。
+单次读/写超过 500 个元素会按 `address_error` 拒绝——v1 不做分片读写，也不静默截断。
+
+**对象属性只读**：`GetAttributesSingle` 的回包不带类型码，类型只能由 `dataType` 声明；
+因此驱动要求回包字节数**恰好等于** `元素数 × 宽度`（`object:1:1:7` 是 32 字节的
+`product_name`，配 `uint16` 会被宽度挡下）。写对象属性（`SetAttributeSingle`）不支持。
+
+**明确不支持**：Class 1 I/O 与 RPI 周期采样、Connected 传输、结构体/定长字符串、
+多维数组、`Slot` 背板路由、写对象属性；8 位有符号 `SINT` 没有对应的 `dataType`
+（8 位无符号用 `byte`，CIP 上是 USINT）。协议细节见
+[protocol-status.md](protocol-status.md) §2.6。
+
+**从站只在进程内**：`Uic.Sim.EipCip` 是回环自测用的 TCP + UDP 从站，**没有接进
+`uic sim`**（与 MC 3E 不同）。`examples/eip-cip-loopback.json` 是按本节写法给出的完整示例，
+能过 `check`；要真跑起来需要自备 CIP 从站，或在测试里按该示例起进程内从站
+（见 `tests/Uic.Tests/EipCip/EipCipLoopbackTests.cs`）。
+
 ## 设备 `devices[]`
 
 | 字段 | 默认 | 说明 |
@@ -484,6 +558,9 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 "addressName": "symbol:plant/line1/temp#data.temp"  // MQTT：symbol: + 主题#字段路径
 "addressName": "object:0:1:85"                      // BACnet：object:类型号:实例:属性号[:属性索引]
 "addressName": "D:100"                              // 三菱 MC 3E：软元件:编号[.位号]
+"addressName": "Motor1.Temps[3]"                    // EtherNet/IP：符号标签（数组带 [n]）
+"addressName": "N7:0"                               // EtherNet/IP：文件地址（SLC/PLC-5）
+"addressName": "object:1:1:3"                       // EtherNet/IP：Class:Instance:Attribute
 "addressName": "file:1:0"                           // 文件记录：file:文件号:记录号[:记录内偏移]
 ```
 
