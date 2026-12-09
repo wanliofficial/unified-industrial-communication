@@ -1881,6 +1881,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     gofmt/vet、`-race`、四平台（linux/amd64、linux/arm64、windows/amd64、
     darwin/arm64）交叉编译通过。
 
+  - **`driver/keyence` 基恩士 KV 系列主站驱动补测与缺陷修复（质量补强，0%→98.4%）**：
+    该驱动把 KV 上位链路的继电器平面编号（通道×100+位号）、字区多档宽度
+    （16 位 `.H`/32 位 `.D`/64 位 2×`.D` 低字在前）、错误码→错误分类接到统一
+    点位模型上，含多帧/多段拆分、bool 取位、强制置位/复位、写闸门。原包没有任何
+    测试。新增 `driver_test.go` 与 `driver_more_test.go`（包内测试，可直测私有
+    函数），走「真 TCP + 内置 `sim/keyence` 从站」回环，并用可编程链路/可拔线
+    TCP 代理注入内置从站不会产生、但现场会出现的异常应答（错误码、坏帧、字数
+    不符、中途断线、写失败、读超时、静默期取消），覆盖建链/选项/握手、空 span/
+    混区/未知区、三类错误码分类、`exchange` 的 deadline/断线、以及纯函数
+    `widthClass`/`relayFlat`/`qualityOf`/`isTimeout`/`classify`。
+
+    **修复真实缺陷**：`readWordSpan` 原用 `record(driver.RawSample{}, err)` 追加
+    一个空样本（`Err=nil`、`Quality=""`）来携带错误，导致 `countGood` 把整轮
+    失败误判为「有成功点」、`PartialReadError` 返回 nil，并向上泄漏一个
+    `PointID` 为空的假样本。改为 `setErr(err)` 只记错误、`out=append(out,s...)`
+    只收真实点位样本，并新增 `TestReadWordErrorLeaksNoPhantomSample` 钉住该回归。
+
+    变异体验证（98 个变体，90 可达/有语义 + 8 死码/等价/冗余）：90 个各自变红、
+    还原复绿；剩余 8 处未覆盖为结构性死代码或等价/冗余分支，如实记录、未凑
+    覆盖：
+
+    - `driver.go` `Probe` 的 `keyence.Lookup("dm")` 失败守卫：dm 区在查找表里
+      恒存在，不可达。
+    - `Read.countGood` 中「质量非 good 但 err 为 nil」的兜底：样本只会是
+      「成功 + good」或「err 非 nil」，无该来源，不可达。
+    - `readNumericChunk` 的 `value.Decode` 错误分支：帧宽度恒 ≥ 类型字节数，
+      解码错不可达。
+    - `writeWords` 的非 `ErrRange` 编码错误分支：该路径只会产出 `ErrRange`，
+      不可达。
+    - `exchange` 的 `ParseResponse` 空 body 错误分支：收帧层已剥离帧首 CR/LF，
+      空 body 从 `exchange` 不可达。
+    - `probe.dm_dead`/`num.decode_dead`/`ww.nonrange_dead`/`ex.parse_dead`：
+      对应上述不可达守卫。
+    - `read.fallback`/`read.firstsample_continue`：连续错误样本 `Err` 相同，
+      去重赋值等价。
+    - `word.neg`（`readWordSpan` 负字地址守卫）：`BuildReadSeries` 亦拒绝负
+      地址，两层冗余。
+    - `relay.bitrange`（继电器 `bit 0..15` 守卫）：`codec.parseDevice` 对
+      relay 编号恒校验 `n%100>15`（`channel*100` 是 100 的倍数），驱动层守卫
+      与之完全冗余，单点仍报地址错，测试无法区分——纵深防御，如实记 NOT_CAUGHT。
+    - `bw.index`（布尔字 `off-start` 索引）：现有用例布尔字均从偏移 0 起，
+      `off-start==off`，等价。
+    - `relay.linkfail_return`（单段即时 return）：断链时单段末尾也返回
+      `firstErr`，跳过即时 return 对单段等价。
+
+    包总覆盖率 **0%→98.4%**（450 语句剩 7 语句即上述死码），gofmt/vet、
+    `-race`、四平台（linux/amd64、linux/arm64、windows/amd64、darwin/arm64）
+    交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——

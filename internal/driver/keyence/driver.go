@@ -475,22 +475,17 @@ func (c *conn) readWordSpan(ctx context.Context, area keyence.Area, points []dri
 	}
 
 	var firstErr error
-	record := func(s driver.RawSample, err error) {
+	setErr := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		out = append(out, s)
 	}
 	if len(boolPts) > 0 {
 		s, err := c.readBoolWords(ctx, area, boolPts)
-		for _, x := range s {
-			record(x, nil)
-		}
-		if err != nil {
-			record(driver.RawSample{}, err)
-			if driver.IsLinkFailure(err) {
-				return out, firstErr
-			}
+		out = append(out, s...)
+		setErr(err)
+		if err != nil && driver.IsLinkFailure(err) {
+			return out, firstErr
 		}
 	}
 	for class, items := range wide {
@@ -498,14 +493,10 @@ func (c *conn) readWordSpan(ctx context.Context, area keyence.Area, points []dri
 			continue
 		}
 		s, err := c.readNumeric(ctx, area, items, class)
-		for _, x := range s {
-			record(x, nil)
-		}
-		if err != nil {
-			record(driver.RawSample{}, err)
-			if driver.IsLinkFailure(err) {
-				return out, firstErr
-			}
+		out = append(out, s...)
+		setErr(err)
+		if err != nil && driver.IsLinkFailure(err) {
+			return out, firstErr
 		}
 	}
 	return out, firstErr
