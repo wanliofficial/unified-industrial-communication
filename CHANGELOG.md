@@ -1365,6 +1365,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     WriteProperty tag0/tag1/tag2/tag4、BuildComplexACK tag0/tag1），如实记录、不强行凑
     「100%」。包总覆盖率 **90.9%→98.0%**（剩余 30 语句即上述 9 处死代码）。
 
+  - **`codec/secs` SECS-II / HSMS 编解码边角补强（质量补强，91.8%→99.8%）**：
+    secs 包实现 SEMI E5（SECS-II 数据项）与 E37（HSMS 帧）的纯函数编解码，以及网关
+    采集用到的一小组 SxFy 消息体（S1F3/4、S1F11/12、S2F13-16、S5F1/2、S6F11/12、
+    S1F1/2、S1F13/14）。既有测试钉了金帧、往返、ID 列表、状态/常数/名应答、事件与
+    报警报告、帧层长度护栏，但 **S1F4 纯值列表（EncodeValueReply/DecodeValueReply
+    此前 0% 覆盖）、各解码函数的畸形形状拒绝、itemUint 的 U8 溢出与有符号负值、
+    EncodeItem 的 nil 与 L 子项失败、decodeLen 边角、Item.F4 格式不符、帧层控制
+    消息带载荷与 ParseFrame 的错误传播** 未逐一覆盖。补 `secs_extra_test.go`：
+
+    - S1F4：EncodeValueReply 的 nil 值/非法格式子项拒绝与正常往返；DecodeValueReply
+      的空体/非 L 拒绝（函数此前 0%）。
+    - S2F14/S1F12 解码：非 L 顶层、编号非整数的拒绝。
+    - S1F14：DecodeCommAckCode 空体拒绝。
+    - S6F11：空体、CEID/RPTID 非整数、报告取值非 L,2、VID 非整数逐层拒绝。
+    - S5F1：空体、ALID 非整数拒绝。
+    - itemUint：U8 超 32 位溢出、I1 负值/正值、I2 正值、I4 负值。
+    - EncodeItem：nil 项、L 内未知格式子项（错误须指出第几个子项）。
+    - decodeLen：1 字节长度但无内容、非法长度字节数（raw=4）。
+    - Item.F4：对非 F4 格式项取值必须报格式不符。
+    - 帧层：Encode 控制消息带载荷拒绝；Decode 过短帧；Decode 载荷超 MaxPayload；
+      FrameDataLen/ParseFrame 长度字段小于 10 字节头；ParseFrame 载荷超上限；
+      ParseFrame 把 Decode 的 PType 错误如实上抛。
+
+    变异体验证（20+ 个变异体各自变红、还原复绿）：各解码拒绝、itemUint 溢出/负值、
+    EncodeItem nil/子项失败、decodeLen 边角、F4 格式、帧层各护栏均被抓。其中
+    Decode 过短帧、FrameDataLen/ParseFrame 长度字段、ParseFrame 载荷超限四处原断言只
+    验「报错」，被后续「长度不一致」「uint32 下溢被上限兜住」「长度不够 ErrTruncated」
+    掩盖，改为断言具体文案后转 CAUGHT。**1 处 32 位平台专属分支**经变异确认在 64 位
+    不可达、如实记录：ParseFrame 的 `total < 4`（`4+int(uint32)` 在 int 为 64 位时不会
+    小于 4；仅 32 位 int 对超大长度前缀溢出时才可能，本项目交叉编译目标均为 64 位）。
+    包总覆盖率 **91.8%→99.8%**（剩余 3 语句即上述 32 位专属死分支）。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
