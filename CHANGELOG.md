@@ -2146,6 +2146,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
   包总覆盖率 **76.9%→99.3%**，源文件零改动，gofmt/vet、`-race`（3 次）、四平台交叉编译通过。
 
+- 补强 `internal/driver/mc`（三菱 MC 3E 二进制）测试：覆盖率由 72.2% 提升到 **98.6%**
+  （352 语句仅剩 5 条不可达语句）。新增 `driver_more_test.go` 补齐此前只测部分读与
+  结束码映射的空缺：
+
+  - 真 TCP + 内置 `sim/mc` 回环：`Probe` 读 D0 探活；位区 M 写 true/false 后读回；
+    字软元件 D5 的 bool 点位（`address.bit=3`）走「读整字 → 改位 → 写整字」，
+    断言邻位 bit2 保留（`0x0004→0x000C→0x0004`）；`D7.5` 的位读取；字符串写 D100
+    两字后读回 `0x4142/0x4344`，钉住补零与字内小端；`0x11223344` 的 32 位读回钉住
+    「线内小端 + 低字在前」归一化（`normalizeWords` 的逐字对调与步长）。
+  - `New` 的 dial 闭包拨到已关闭监听地址必须失败；`Open` 的空地址/非 tcp/拨号失败
+    三类错误（非 tcp 在拨号前判 `ErrUnsupported`，拨号失败归可重试断链并带目标地址）。
+  - `Read` 骨架：空 spans、ctx 取消（剩余 span 全部显式标超时且一帧不发）、零点位
+    span、未知区、混区 span（`ErrInternal`）、首点非最小偏移时读窗口从真正的最小
+    偏移开始（请求 11 点而非 1 点）、病态溢出范围退化为空操作、跨块分块读成功合并。
+  - `decodeSpan` 边界：位区非 bool、位应答过短/正常解包、字应答过短、字区 bool
+    缺 `bit`/按位提取、`value.Decode` 宽度不足逐点标坏；`read` 自身的区名校验与
+    `BuildRead` 范围错误；`spanRange`/`registerWidth`/`reqWords`/`mcOrder`。
+  - `Write` 骨架：ctx 取消（剩余条目显式标坏且不发帧）、位区写非 bool、字位写读整字
+    失败（断链，不得继续写）/短读（协议错）/置位与清位 payload、未知数据类型拒绝、
+    类型宽度超过地址声明字数时拒绝、组帧失败、结束码使写结果失败；`checkRange`
+    全类型边界（含 NaN/±Inf、float32 上溢成 Inf 与下溢成 0、int64/uint64 边界）。
+  - 错误→质量码：超时/地址/不支持/断链、结束码 C052/C060、普通错误；被不透明
+    `OpError` 包装的 C052 仍沿 `Unwrap` 链认成地址错；`asEndCode` 的包装链/普通
+    错误/nil；`writeFail` 带质量码。
+  - 分帧：ctx 截止时间写入 `DeadlineSetter`、流不支持 setter 时不报错、写失败归可
+    重试断链、头合法但体读不满报读体失败、坏副头部按 `dataLen` 排空（<0 与 >4096
+    不尝试读、4096 合法上限仍尽力读）、`classifyNetErr(nil)`、`Timeout()==true/false`。
+
+  变异体验证 **75 个变体：71 CAUGHT + 4 诚实 NOT_CAUGHT**（每个变体各自变红、
+  还原复绿）：
+
+  - `readChunked` 里 `decodeSpan` 的 err 分支：`decodeSpan` 恒返回 nil error（解码
+    错误逐点记在样本上），该分支不可达。
+  - `registerWidth` / `reqWords` 的 `return 1` 兜底：`DataType.Registers()` 对任何
+    类型都至少返回 1，`n > 0` 恒真，兜底不可达；把条件改成 `n > 1` 行为完全等价。
+  - `writeWords` 的 `words <= 0` 守卫：`reqWords` 恒 ≥1（显式 length 或类型宽度），
+    分支不可达。
+
+  包总覆盖率 **72.2%→98.6%**，源文件零改动，gofmt/vet、`-race`（3 次）、四平台
+  交叉编译通过。
+
 ### Security
 - **进程外驱动清单的 `driverId` 绑定在运行期被静默跳过（安全缺口）**：ADR-0015
   本应在 fork/exec 前把「这份清单签给哪个驱动」与「当前通道声明的是哪个协议」绑死——
