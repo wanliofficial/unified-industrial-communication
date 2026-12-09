@@ -619,6 +619,12 @@ func (c *conn) requestLinkStatus(ctx context.Context) error {
 		if f.Kind == iec101.KindSingle && f.Byte == iec101.NackByte {
 			return true, c.busyError("link-status")
 		}
+		// 否定确认有两种承载：单字节 A2，以及固定帧 FC=1。只认前者会把
+		// 「从站说忙」当成链路状态正常——复位链路的判据两种都认，这里
+		// 漏掉一种，症状是探活成功而实际总线还没准备好。
+		if f.Kind == iec101.KindFixed && f.Ctrl.Func == iec101.FCNack {
+			return true, c.busyError("link-status")
+		}
 		return true, nil
 	})
 	return err

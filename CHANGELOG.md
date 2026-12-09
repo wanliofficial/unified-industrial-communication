@@ -550,6 +550,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/driver/iec101`（FT1.2 串行主站）测试：覆盖率由 73.0% 提升到
+  **99.8%**（457 语句仅剩 1 条不可达语句），并用 **242 个变异体**验证测试有效性
+  （**241 个变红** =「测试真的抓住」，1 个如实记 NOT_CAUGHT = 等价变异体，
+  0 个 COMPILE）。新增 `driver_more_test.go`（77 个用例）：`scriptLink` 实现
+  `link.Link`（可注入写/读/设截止时间失败，记录排空次数与每次截止时间，并在
+  「写完一帧」的时刻回调注入应答），`fakeStation` 用真实 `codec/iec101` +
+  `codec/iec60870` 组帧，按功能码分别回固定帧/可变帧，带 12 个故障开关
+  （否定确认、静默、丢弃某一级、访问需求位常置、不补终止报文、只回链路确认、
+  前 N 帧不确认等）；与真实从站的区别只在「谁决定回什么」。**并修复了一个真实
+  缺陷**（链路状态请求漏认固定帧否定确认，见 `### Fixed`），由
+  `TestRequestLinkStatusFixedNackIsBusy` 钉住。
+
+  - **元数据与标签**：`Meta` 全字段（能力矩阵里订阅/浏览/发现/位访问/结构体全部
+    `CapUnsupported`、`address.kind` 枚举**只有** `register`、`address.area` 与
+    `iec60870.Areas()` 同源、`dataType` 九项、每个配置字段的 Scope/Default/
+    Placeholder）；链路地址三种宽度（0/1/2 字节）与互斥规则（宽度 0 时地址必须为
+    0、1 字节时上限 `0xFF`）、公共地址 1 字节上限、`ioaSize` 决定 IOA 上限；
+    `interrogate` 的 duration 解析与负值、`class2` 的多种真假写法（大小写与前后
+    空白）；`labelInt`/`parseBool` 的错误都点名到具体字段，且 `parseBool` 自己
+    负责去空白与大小写（不依赖调用方）。
+  - **建链与复位矩阵**：串口配置错判 `ErrUnsupported`（配置问题，不重试）、无启用
+    点位、UDP 等不支持的传输被拒；复位成功 / 单字节 `A2` 否定 / 固定帧 `FC=1`
+    否定 / 静默超时 / 外来帧耗尽上限；复位失败时 `Open` 必须关闭半成品链路（串口
+    fd 不泄漏）；链路状态探活失败不挡建链，但要在 Debug 日志留痕；`Open` 期 FCB
+    归零（第一帧用户数据才从 1 开始）。
+  - **帧收发原语**：固定帧与用户帧的 PRM/FCV/FCB（每帧翻转、**重传复用同一份
+    字节**——用「两次写出的帧完全相同」钉住「一条命令只执行一次」）；截止时间取
+    ctx / 设备超时中更早者；写失败、读失败、ctx 先到期、超时、地址不符的错误分类
+    与可重试性；外来帧上限 32（用字面量断言，避免「改小上限时断言跟着缩水」）；
+    帧计数只统计成功写出的帧，且收发方向不许对调。
+  - **总召唤与轮询**：三种终止形态（类型 100/101 的激活终止、类型 70 的初始化
+    结束）都能收手，**激活确认不是结束**；总召唤后立刻把数据取回来，而不是只发一
+    条命令；电能量召唤独立发起，同样受终止 / 空应答 / 上限约束；访问需求位常置时
+    两段各停在上限 512（字面量）；`interrogate=0` 是「只召唤一次」，建链后第一次
+    仍然必须召唤；总召唤命令发不出去时立刻失败，不被后续成功的电能量召唤掩盖；
+    第 1 级空应答立刻收手（断言只请求两次，不靠上限兜底）。
+  - **读/写语义**：`Read` 先排空再轮询，轮询失败仍返回已缓存样本；第 1 级超时
+    不能被第 2 级的成功掩盖；未监控 IOA 与「只用于控制方向」的 IOA 给出不同提示；
+    坏质量原样上送。`Write` 逐条串行：不可编码的命令在触网前失败（不排空、不发
+    帧）、每条结果独立保留且只记第一个错误、链路复位失败归到 write、应用层否定
+    确认按传送原因分成地址/协议/权限三类且拒绝的命令不写缓存、成功写只补「没有
+    或更旧」的缓存、确认落在第 2 级也能配对、超时错误点名 IOA。
+  - **缓存与诊断**：旁路表上限 4096（字面量）、已知 IOA 持续刷新不触发丢弃、
+    点位 ID 排序稳定、`Dropped`/`BadFrames`/`Frames` 计数、`Observed` 按 IOA
+    排序；不可解析 ASDU、公共地址不符、无关类型、类型不匹配（保留旧值）各走各的
+    分支。
+  - 1 个 NOT_CAUGHT 核实为等价变异体，不作「捕捉」记录：`istimeout-nil`
+    （删掉 `err == nil` 早退后，`errors.As(nil, …)` 与 `errors.Is(nil, …)` 仍返回
+    false，结果不变）。那条不可达语句是 `parseOptions` 里的 `profile.Validate()`：
+    `labelInt` 已把 `orgSize`/`caSize`/`ioaSize` 限死在 0..1 / 1..2 / 1..3，四个
+    字段不可能越界。
+
 - 补强 `internal/driver/knx`（KNXnet/IP 隧道主站）测试：覆盖率由 70.8% 提升到
   **99.4%**（527 语句仅剩 3 条不可达语句），并用 **245 个变异体**验证测试有效性
   （235 个变红 =「测试真的抓住」，10 个如实记 NOT_CAUGHT = 等价/不可达/死存储，
@@ -2451,6 +2503,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **IEC 101 链路状态探活把「从站说忙」当成链路正常**：`internal/driver/iec101/driver.go`
+  的 `requestLinkStatus` 只把单字节 `A2` 当否定确认；FT1.2 的固定帧否定确认
+  （`FC=1`，即 `FCNack`）落到末尾的 `return true, nil`，被当成「链路状态正常」。
+  复位链路 `resetLink` 两种承载都认，两处判据不一致本身就是隐患：从站在状态请求
+  上回「忙」时，自检（`Probe`）会把一条尚未就绪的链路报成正常，随后第一轮采集
+  才失败，故障点被推迟到更难定位的地方。现补上固定帧判据，与复位一致。新增
+  `TestRequestLinkStatusFixedNackIsBusy` 钉住（去掉该判据后探活不再返回错误，用例
+  立刻变红）；`TestSendUserFixedNackIsBusy` 同时钉住用户数据帧的同类判据。
 - **IEC 61850 驱动把整帧传给 COTP 断开判据，对端发 DR 时只能等超时**：
   `internal/driver/iec61850/driver.go` 的三处（`awaitCOTPConfirm`、`awaitAssociation`、
   `roundTrip`）都用 `ieccodec.IsCOTPDisconnect(frame)` 判断对端是否发来 COTP DR，但
