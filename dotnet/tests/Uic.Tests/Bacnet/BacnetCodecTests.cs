@@ -29,6 +29,13 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/i_am_parses_device_instance", IAmParsesDeviceInstance));
         tests.Add(new TestCase("bacnet/object_id_wire_encoding", ObjectIdWireEncoding));
         tests.Add(new TestCase("bacnet/address_validation", AddressValidation));
+        tests.Add(new TestCase("bacnet/object_address_parses_index_and_priority", ObjectAddressIndexAndPriority));
+        tests.Add(new TestCase("bacnet/object_address_rejects_bad_priority", ObjectAddressRejectsBadPriority));
+        tests.Add(new TestCase("bacnet/object_address_round_trips", ObjectAddressRoundTrips));
+        tests.Add(new TestCase("bacnet/read_property_with_array_index_frame", ReadPropertyWithArrayIndexFrame));
+        tests.Add(new TestCase("bacnet/read_property_ack_checks_array_index", ReadPropertyAckChecksArrayIndex));
+        tests.Add(new TestCase("bacnet/write_property_index_and_priority_frame", WritePropertyIndexAndPriorityFrame));
+        tests.Add(new TestCase("bacnet/write_property_rejects_priority_out_of_range", WritePropertyRejectsPriorityOutOfRange));
         tests.Add(new TestCase("bacnet/tags_round_trip", TagsRoundTrip));
         tests.Add(new TestCase("bacnet/tags_reject_invalid", TagsRejectInvalid));
         tests.Add(new TestCase("bacnet/npdu_version_must_be_one", NpduVersionMustBeOne));
@@ -353,6 +360,149 @@ internal static class BacnetCodecTests
         t.Throws<DriverException>(
             () => BacnetObjectId.PropertyOf(PointAddress.Object("0", 1, "present-value")),
             "a named property is rejected rather than guessed");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ObjectAddressIndexAndPriority(TestContext t)
+    {
+        var plain = AddressText.Parse("object:0:1:85");
+        t.Equal(-1, plain.PropIndex, "no index segment means the whole value");
+        t.Equal(0, plain.WritePriority, "no priority segment");
+
+        var element = AddressText.Parse("object:0:1:85:2");
+        t.Equal(2, element.PropIndex, "array index 2");
+        t.Equal(0, element.WritePriority, "index alone does not imply a priority");
+
+        var zero = AddressText.Parse("object:0:1:85:0");
+        t.Equal(0, zero.PropIndex, "index 0 is a real array index, not 'no index'");
+
+        var withPriority = AddressText.Parse("object:0:1:85:2:8");
+        t.Equal(2, withPriority.PropIndex, "index and priority coexist");
+        t.Equal(8, withPriority.WritePriority, "write priority 8");
+
+        var wholeWithPriority = AddressText.Parse("object:0:1:85::8");
+        t.Equal(-1, wholeWithPriority.PropIndex, "an empty index segment means the whole value");
+        t.Equal(8, wholeWithPriority.WritePriority, "priority still applies to the whole value");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ObjectAddressRejectsBadPriority(TestContext t)
+    {
+        foreach (var text in new[]
+                 {
+                     "object:0:1:85:2:0",
+                     "object:0:1:85:2:17",
+                     "object:0:1:85:2:x",
+                     "object:0:1:85:",
+                     "object:0:1:85:2:8:9",
+                 })
+        {
+            t.Throws<DriverException>(() => AddressText.Parse(text), $"'{text}' is rejected");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ObjectAddressRoundTrips(TestContext t)
+    {
+        foreach (var text in new[]
+                 {
+                     "object:0:1:85",
+                     "object:0:1:85:0",
+                     "object:0:1:85:2",
+                     "object:0:1:85:2:8",
+                     "object:0:1:85::8",
+                 })
+        {
+            var once = AddressText.Format(AddressText.Parse(text));
+            t.Equal(text, once, $"'{text}' formats back identically");
+            t.Equal(once, AddressText.Format(AddressText.Parse(once)), $"'{text}' is stable on reparse");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ReadPropertyWithArrayIndexFrame(TestContext t)
+    {
+        // 00 04 07 0C           确认请求 / invoke-id 7 / 服务码 0C
+        // 0C 00000001           [0] analog-input:1
+        // 19 55                 [1] present-value 85
+        // 29 02                 [2] 数组索引 2（上下文标签 2 + 1 字节）
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var apdu = BacnetApdu.BuildReadProperty(id, BacnetConstants.PropertyPresentValue,
+            arrayIndex: 2, invokeId: 7);
+        t.Equal("0004070C0C0000000119552902", Hex(apdu), "read-property carries the array index");
+
+        var whole = BacnetApdu.BuildReadProperty(id, BacnetConstants.PropertyPresentValue, invokeId: 7);
+        t.Equal("0004070C0C000000011955", Hex(whole), "no index segment when reading the whole value");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ReadPropertyAckChecksArrayIndex(TestContext t)
+    {
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1), DataType.Float);
+
+        var indexedAck = BacnetApdu.BuildReadPropertyAck(
+            invokeId: 7, id, BacnetConstants.PropertyPresentValue, arrayIndex: 1, value);
+        var parsed = BacnetApdu.ParseReadProperty(indexedAck, expectedInvokeId: 7, expectedArrayIndex: 2);
+        t.Ok(!parsed.Ok, "an ack for a different array index is not accepted");
+        t.Contains(parsed.Describe, "array index", "the error names the index mismatch");
+
+        var matching = BacnetApdu.ParseReadProperty(indexedAck, expectedInvokeId: 7, expectedArrayIndex: 1);
+        t.Ok(matching.Ok, $"the matching index parses ({matching.Describe})");
+        t.Equal(1, matching.ArrayIndex, "the parsed result carries the index");
+
+        var wholeRequest = BacnetApdu.ParseReadProperty(indexedAck, expectedInvokeId: 7);
+        t.Ok(!wholeRequest.Ok, "a whole-value request does not accept an indexed ack");
+
+        // 反向：请求某个元素，设备忽略索引回整段——不能拿第一个元素冒充。
+        var plainAck = BacnetApdu.BuildReadPropertyAck(
+            invokeId: 7, id, BacnetConstants.PropertyPresentValue, value);
+        var missing = BacnetApdu.ParseReadProperty(plainAck, expectedInvokeId: 7, expectedArrayIndex: 2);
+        t.Ok(!missing.Ok, "an ack that drops the requested index is rejected");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task WritePropertyIndexAndPriorityFrame(TestContext t)
+    {
+        // 00 04 09 0F           确认请求 / invoke-id 9 / 服务码 0F
+        // 0C 00000001           [0] analog-input:1
+        // 19 55                 [1] present-value 85
+        // 29 02                 [2] 数组索引 2
+        // 3E 44 3FC00000 3F     [3] 打开标签 + real 1.5 + 关闭标签
+        // 49 08                 [4] 写优先级 8
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1.5), DataType.Float);
+        t.Equal("443FC00000", Hex(value), "real 1.5");
+
+        var apdu = BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue,
+            arrayIndex: 2, priority: 8, value, invokeId: 9);
+
+        t.Equal("0004090F0C00000001195529023E443FC000003F4908", Hex(apdu),
+            "index sits before the value and priority after it");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task WritePropertyRejectsPriorityOutOfRange(TestContext t)
+    {
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 1), DataType.Float);
+
+        t.Throws<DriverException>(
+            () => BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue, -1, 17, value, 1),
+            "priority 17 is rejected");
+        t.Throws<DriverException>(
+            () => BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue, -1, -1, value, 1),
+            "a negative priority is rejected");
+        t.Throws<DriverException>(
+            () => BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue, -2, 0, value, 1),
+            "an array index below -1 is rejected");
 
         return Task.CompletedTask;
     }

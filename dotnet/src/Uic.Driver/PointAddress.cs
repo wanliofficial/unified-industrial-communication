@@ -40,7 +40,15 @@ public sealed record PointAddress
     public string? ObjectType { get; init; }
     public int Instance { get; init; }
     public string? Property { get; init; }
-    public int PropIndex { get; init; }
+
+    /// <summary>
+    /// 数组元素索引；<c>-1</c> 表示「整段、不带索引」。0 是合法索引（数组长度元素），
+    /// 所以不能用 0 当「没有索引」的哨兵。
+    /// </summary>
+    public int PropIndex { get; init; } = -1;
+
+    /// <summary>写优先级（BACnet priority 1..16）；<c>0</c> 表示不指定。只对写有意义。</summary>
+    public int WritePriority { get; init; }
 
     // file（Modbus 文件记录）
     public int FileId { get; init; }
@@ -62,13 +70,15 @@ public sealed record PointAddress
         Property = property,
     };
 
-    public static PointAddress Object(string objectType, int instance, string property, int propIndex = 0) => new()
+    public static PointAddress Object(
+        string objectType, int instance, string property, int propIndex = -1, int writePriority = 0) => new()
     {
         Kind = PointAddressKind.Object,
         ObjectType = objectType,
         Instance = instance,
         Property = property,
         PropIndex = propIndex,
+        WritePriority = writePriority,
     };
 
     public static PointAddress File(int fileId, int recordId, int offset = 0) => new()

@@ -332,11 +332,14 @@ public static class ConfigMigrations
                 var property = ReadString(address, "property");
                 if (string.IsNullOrWhiteSpace(objectType) || string.IsNullOrWhiteSpace(property)) return null;
 
+                // 旧结构化地址里的 propIndex=0 表示「没有索引」（旧驱动本来就不带索引），
+                // 只有 >0 才是数组元素；新文本格式用 -1 表示无索引、0 是合法元素索引。
+                var legacyIndex = ReadInt(address, "propIndex", 0);
                 return AddressText.Format(PointAddress.Object(
                     objectType,
                     ReadInt(address, "instance", 0),
                     property,
-                    ReadInt(address, "propIndex", 0)));
+                    legacyIndex > 0 ? legacyIndex : -1));
             }
 
             case "file":

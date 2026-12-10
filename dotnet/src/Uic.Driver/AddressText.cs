@@ -10,7 +10,7 @@ namespace Uic.Driver;
 /// <list type="bullet">
 /// <item>寄存器：<c>holding:10</c>、<c>db1:0</c>、<c>m:0.3</c>（<c>.位号</c>）、Modbus 参考号 <c>40001</c></item>
 /// <item>文件记录：<c>file:1:0</c>（文件号:记录号[:记录内偏移]，偏移按校验恒为 0）</item>
-/// <item>对象：<c>object:0:1:85</c>（对象类型:实例:属性[:属性索引]）</item>
+/// <item>对象：<c>object:0:1:85</c>（对象类型:实例:属性[:数组索引[:写优先级]]）</item>
 /// <item>符号：<c>symbol:ns=2;s=Demo.Temp</c>；MQTT 用 <c>topic#字段路径</c> 表达载荷字段</item>
 /// </list>
 ///
@@ -74,7 +74,12 @@ public static class AddressText
         PointAddressKind.Object =>
             $"object:{address.ObjectType}:{address.Instance.ToString(CultureInfo.InvariantCulture)}:" +
             $"{address.Property}" +
-            (address.PropIndex != 0 ? $":{address.PropIndex.ToString(CultureInfo.InvariantCulture)}" : ""),
+            (address.PropIndex >= 0
+                ? $":{address.PropIndex.ToString(CultureInfo.InvariantCulture)}"
+                : address.WritePriority > 0 ? ":" : "") +
+            (address.WritePriority > 0
+                ? $":{address.WritePriority.ToString(CultureInfo.InvariantCulture)}"
+                : ""),
 
         PointAddressKind.Symbol => FormatSymbol(address),
 
@@ -216,9 +221,10 @@ public static class AddressText
         error = null;
         var parts = rest.Split(':');
 
-        if (parts.Length is < 3 or > 4)
+        if (parts.Length is < 3 or > 5)
         {
-            error = $"object address '{rest}' must be object:<type>:<instance>:<property>[:<propIndex>]";
+            error = $"object address '{rest}' must be " +
+                    "object:<type>:<instance>:<property>[:<arrayIndex>[:<writePriority>]]";
             return false;
         }
 
@@ -242,15 +248,40 @@ public static class AddressText
             return false;
         }
 
-        var propIndex = 0;
-        if (parts.Length == 4 &&
-            (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out propIndex) || propIndex < 0))
+        var propIndex = -1;
+        if (parts.Length >= 4)
         {
-            error = $"object address '{rest}' has an invalid property index '{parts[3]}'";
-            return false;
+            var indexText = parts[3].Trim();
+            if (indexText.Length == 0)
+            {
+                // 索引留空只允许在「后面还有写优先级」时出现（object:0:1:85::8）。
+                if (parts.Length < 5)
+                {
+                    error = $"object address '{rest}' has an empty array index; " +
+                            "leave the segment out for the whole value, or write :<index>[:<priority>]";
+                    return false;
+                }
+            }
+            else if (!int.TryParse(indexText, NumberStyles.Integer, CultureInfo.InvariantCulture, out propIndex) ||
+                     propIndex < 0)
+            {
+                error = $"object address '{rest}' has an invalid array index '{parts[3]}'";
+                return false;
+            }
         }
 
-        address = PointAddress.Object(objectType, instance, property, propIndex);
+        var writePriority = 0;
+        if (parts.Length == 5)
+        {
+            if (!int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out writePriority) ||
+                writePriority is < 1 or > 16)
+            {
+                error = $"object address '{rest}' has an invalid write priority '{parts[4]}' (must be 1..16)";
+                return false;
+            }
+        }
+
+        address = PointAddress.Object(objectType, instance, property, propIndex, writePriority);
         return true;
     }
 

@@ -26,13 +26,15 @@ public static class BacnetApdu
     /// <summary>上下文标签：对象标识符 [0]、属性标识符 [1]。</summary>
     private const int ContextObjectId = 0;
     private const int ContextPropertyId = 1;
+    private const int ContextArrayIndex = 2;
 
     /// <summary>
-    /// 上下文标签：ReadProperty-ACK 的属性值 [3]（[2] 是可选 array index）、
-    /// WriteProperty-Request 的属性值 [3]。
+    /// 属性值 [3]（ReadProperty-ACK 与 WriteProperty-Request 共用；ReadProperty-ACK 的
+    /// [2] 是可选 array index）、写优先级 [4]。
     /// </summary>
     private const int ContextReadValue = 3;
     private const int ContextWriteValue = 3;
+    private const int ContextWritePriority = 4;
 
     // ------------------------------------------------------------------
     // 请求（主站侧）
@@ -42,11 +44,19 @@ public static class BacnetApdu
     public static byte[] BuildWhoIs()
         => new[] { BacnetConstants.ApduUnconfirmedRequest, BacnetConstants.ServiceWhoIs };
 
-    /// <summary>ReadProperty 确认请求：对象标识符 + 属性标识符。</summary>
+    /// <summary>ReadProperty 确认请求：对象标识符 + 属性标识符（无数组索引）。</summary>
     public static byte[] BuildReadProperty(BacnetObjectId id, int property, byte invokeId)
+        => BuildReadProperty(id, property, arrayIndex: -1, invokeId);
+
+    /// <summary>
+    /// ReadProperty 确认请求：对象标识符 + 属性标识符 + 可选数组索引。
+    /// <paramref name="arrayIndex"/> 为 <c>-1</c> 表示不带索引；<c>0</c> 是合法索引。
+    /// </summary>
+    public static byte[] BuildReadProperty(BacnetObjectId id, int property, int arrayIndex, byte invokeId)
     {
         var propertyField = PropertyField(property);
-        var apdu = new byte[ConfirmedRequestHeaderLength + 5 + propertyField.Length];
+        var indexField = IndexField(arrayIndex);
+        var apdu = new byte[ConfirmedRequestHeaderLength + 5 + propertyField.Length + indexField.Length];
 
         WriteConfirmedHeader(apdu, BacnetConstants.ServiceReadProperty, invokeId);
 
@@ -54,21 +64,40 @@ public static class BacnetApdu
         apdu[4] = BacnetConstants.ContextTagHeader(ContextObjectId, 4);
         BinaryPrimitives.WriteUInt32BigEndian(apdu.AsSpan(5, 4), id.ToWire());
 
-        propertyField.CopyTo(apdu.AsSpan(9));
+        var offset = 9;
+        propertyField.CopyTo(apdu.AsSpan(offset));
+        offset += propertyField.Length;
+        indexField.CopyTo(apdu.AsSpan(offset));
         return apdu;
     }
 
     /// <summary>
-    /// WriteProperty 确认请求：对象标识符 + 属性标识符 + 属性值。
-    ///
-    /// 值由调用方用 <see cref="BacnetTags.EncodeValue"/> 编成应用标签后传入——
-    /// 「标签怎么选」属类型层，「字节怎么排」属编码层，这条界线与 ValueCodec 一致。
+    /// WriteProperty 确认请求（无数组索引、无优先级）：对象标识符 + 属性标识符 + 属性值。
     /// </summary>
     public static byte[] BuildWriteProperty(
         BacnetObjectId id, int property, ReadOnlySpan<byte> valueWithTag, byte invokeId)
+        => BuildWriteProperty(id, property, arrayIndex: -1, priority: 0, valueWithTag, invokeId);
+
+    /// <summary>
+    /// WriteProperty 确认请求：对象标识符 + 属性标识符 + 可选数组索引 + 属性值 + 可选优先级。
+    ///
+    /// 值由调用方用 <see cref="BacnetTags.EncodeValue"/> 编成应用标签后传入——
+    /// 「标签怎么选」属类型层，「字节怎么排」属编码层，这条界线与 ValueCodec 一致。
+    ///
+    /// <paramref name="arrayIndex"/> 为 <c>-1</c> 表示不带索引；<paramref name="priority"/>
+    /// 为 <c>0</c> 表示不带优先级，1..16 表示写优先级。顺序固定为 [2] 索引、[3] 值、[4] 优先级：
+    /// 把优先级编进值里会让设备把 8 当成 REAL 的载荷。
+    /// </summary>
+    public static byte[] BuildWriteProperty(
+        BacnetObjectId id, int property, int arrayIndex, int priority,
+        ReadOnlySpan<byte> valueWithTag, byte invokeId)
     {
         var propertyField = PropertyField(property);
-        var apdu = new byte[ConfirmedRequestHeaderLength + 5 + propertyField.Length + 1 + valueWithTag.Length + 1];
+        var indexField = IndexField(arrayIndex);
+        var priorityField = PriorityField(priority);
+
+        var apdu = new byte[ConfirmedRequestHeaderLength + 5 + propertyField.Length +
+                            indexField.Length + 1 + valueWithTag.Length + 1 + priorityField.Length];
 
         WriteConfirmedHeader(apdu, BacnetConstants.ServiceWriteProperty, invokeId);
 
@@ -78,12 +107,16 @@ public static class BacnetApdu
         var offset = 9;
         propertyField.CopyTo(apdu.AsSpan(offset));
         offset += propertyField.Length;
+        indexField.CopyTo(apdu.AsSpan(offset));
+        offset += indexField.Length;
 
         // [3] 属性值是「打开标签 + 应用标签值 + 关闭标签」。
         apdu[offset++] = BacnetConstants.ContextTagOpening(ContextWriteValue);
         valueWithTag.CopyTo(apdu.AsSpan(offset));
         offset += valueWithTag.Length;
-        apdu[offset] = BacnetConstants.ContextTagClosing(ContextWriteValue);
+        apdu[offset++] = BacnetConstants.ContextTagClosing(ContextWriteValue);
+
+        priorityField.CopyTo(apdu.AsSpan(offset));
 
         return apdu;
     }
@@ -113,6 +146,45 @@ public static class BacnetApdu
         var field = new byte[1 + bytes.Length];
         field[0] = BacnetConstants.ContextTagHeader(ContextPropertyId, bytes.Length);
         bytes.CopyTo(field, 1);
+        return field;
+    }
+
+    /// <summary>
+    /// 可选数组索引字段：上下文标签 2 + 极小编码无符号整数；<c>-1</c> 返回空数组。
+    /// 索引 0 是合法值（数组长度），不能被当成「没有索引」。
+    /// </summary>
+    private static byte[] IndexField(int arrayIndex)
+    {
+        if (arrayIndex == -1) return Array.Empty<byte>();
+        if (arrayIndex < 0)
+            throw DriverException.Address("bacnet", "encode",
+                $"array index {arrayIndex} is invalid; use -1 for the whole value");
+        return ContextUnsignedField(ContextArrayIndex, (ulong)arrayIndex);
+    }
+
+    /// <summary>可选写优先级字段：上下文标签 4 + 无符号整数；<c>0</c> 返回空数组。</summary>
+    private static byte[] PriorityField(int priority)
+    {
+        if (priority == 0) return Array.Empty<byte>();
+        if (priority is < 1 or > 16)
+            throw DriverException.Address("bacnet", "encode",
+                $"write priority {priority} out of range (1..16, or 0 for no priority)");
+        return ContextUnsignedField(ContextWritePriority, (ulong)priority);
+    }
+
+    /// <summary>上下文标签 + 极小编码的无符号整数（1..4 字节）。</summary>
+    private static byte[] ContextUnsignedField(int contextTag, ulong value)
+    {
+        Span<byte> buffer = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64BigEndian(buffer, value);
+
+        var start = 0;
+        while (start < buffer.Length - 1 && buffer[start] == 0) start++;
+        var payloadLength = buffer.Length - start;
+
+        var field = new byte[1 + payloadLength];
+        field[0] = BacnetConstants.ContextTagHeader(contextTag, payloadLength);
+        buffer[start..].CopyTo(field.AsSpan(1));
         return field;
     }
 
@@ -175,13 +247,22 @@ public static class BacnetApdu
         return bytes[start..];
     }
 
-    /// <summary>ReadProperty-ACK：ComplexAck，带回对象标识符、属性标识符与属性值。</summary>
+    /// <summary>ReadProperty-ACK（无数组索引）：ComplexAck，带回对象标识符、属性标识符与属性值。</summary>
     public static byte[] BuildReadPropertyAck(
         byte invokeId, BacnetObjectId id, int property, ReadOnlySpan<byte> valueWithTag)
+        => BuildReadPropertyAck(invokeId, id, property, arrayIndex: -1, valueWithTag);
+
+    /// <summary>
+    /// ReadProperty-ACK：对象标识符 [0] + 属性标识符 [1] + 可选数组索引 [2] +
+    /// 属性值 [3]（打开标签 + 应用标签值 + 关闭标签）。
+    /// </summary>
+    public static byte[] BuildReadPropertyAck(
+        byte invokeId, BacnetObjectId id, int property, int arrayIndex, ReadOnlySpan<byte> valueWithTag)
     {
         var propertyField = PropertyField(property);
+        var indexField = IndexField(arrayIndex);
 
-        var apdu = new byte[3 + 5 + propertyField.Length + 1 + valueWithTag.Length + 1];
+        var apdu = new byte[3 + 5 + propertyField.Length + indexField.Length + 1 + valueWithTag.Length + 1];
         apdu[0] = BacnetConstants.ApduComplexAck;
         apdu[1] = invokeId;
         apdu[2] = BacnetConstants.ServiceReadProperty;
@@ -192,6 +273,8 @@ public static class BacnetApdu
         var offset = 8;
         propertyField.CopyTo(apdu.AsSpan(offset));
         offset += propertyField.Length;
+        indexField.CopyTo(apdu.AsSpan(offset));
+        offset += indexField.Length;
 
         apdu[offset++] = BacnetConstants.ContextTagOpening(ContextReadValue);
         valueWithTag.CopyTo(apdu.AsSpan(offset));
@@ -230,9 +313,11 @@ public static class BacnetApdu
         int ErrorClass,
         int ErrorCode,
         string Describe,
-        ErrorKind Kind)
+        ErrorKind Kind,
+        int ArrayIndex = -1)
     {
-        public static AckResult Success(byte[] valueWithTag) => new(true, valueWithTag, 0, 0, "ok", ErrorKind.Internal);
+        public static AckResult Success(byte[] valueWithTag, int arrayIndex = -1)
+            => new(true, valueWithTag, 0, 0, "ok", ErrorKind.Internal, arrayIndex);
 
         public static AckResult Failure(int errorClass, int errorCode)
             => new(false, null, errorClass, errorCode, DescribeError(errorClass, errorCode),
@@ -266,6 +351,20 @@ public static class BacnetApdu
     /// 这是 BACnet 采集里最隐蔽的一类错值。
     /// </summary>
     public static AckResult ParseReadProperty(ReadOnlySpan<byte> apdu, byte expectedInvokeId)
+        => ParseReadProperty(apdu, expectedInvokeId, expectedArrayIndex: -1);
+
+    /// <summary>
+    /// 解析 ReadProperty 的响应。
+    ///
+    /// <paramref name="expectedInvokeId"/> 用于核对响应确实属于本请求：同一条 UDP 流上
+    /// 晚到的上一个请求的响应如果被当成这个请求的值，点位质量仍会是 good——
+    /// 这是 BACnet 采集里最隐蔽的一类错值。
+    ///
+    /// <paramref name="expectedArrayIndex"/> 用于核对回包里的可选数组索引：请求要的是
+    /// 第 2 个元素、设备回整段（不带索引）时不能拿第一个元素冒充。
+    /// </summary>
+    public static AckResult ParseReadProperty(
+        ReadOnlySpan<byte> apdu, byte expectedInvokeId, int expectedArrayIndex)
     {
         if (apdu.IsEmpty)
             return AckResult.Failure("empty response");
@@ -318,6 +417,27 @@ public static class BacnetApdu
             return AckResult.Failure($"complex-ack property identifier has implausible length {propertyLength}");
         i += 1 + propertyLength;
 
+        // [2] 可选数组索引：请求/回包的索引必须一致。请求整段（-1）时设备不应回索引；
+        // 请求某个元素时设备必须回同一个索引，否则不能拿整段或别的元素冒充。
+        var actualArrayIndex = -1;
+        if (i < apdu.Length &&
+            (apdu[i] & BacnetConstants.ContextTagClassBit) != 0 &&
+            (apdu[i] >> 4) == ContextArrayIndex)
+        {
+            var indexLength = apdu[i] & 0x07;
+            if (indexLength is 0 or > 4)
+                return AckResult.Failure($"complex-ack array index has implausible length {indexLength}");
+            if (!TryReadContextUnsigned(apdu, i, out var parsedIndex))
+                return AckResult.Failure("complex-ack array index is malformed");
+            actualArrayIndex = checked((int)parsedIndex);
+            i += 1 + indexLength;
+        }
+
+        if (actualArrayIndex != expectedArrayIndex)
+            return AckResult.Failure(
+                $"complex-ack array index {actualArrayIndex} does not match the requested " +
+                $"index {expectedArrayIndex}");
+
         // [3] 属性值：打开标签 + 应用标签值 + 关闭标签。
         if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(ContextReadValue))
             return AckResult.Failure("complex-ack has no open tag for the property value");
@@ -345,7 +465,20 @@ public static class BacnetApdu
         if (valueLen == 0)
             return AckResult.Failure("complex-ack property value is empty");
 
-        return AckResult.Success(apdu.Slice(valueStart, valueLen).ToArray());
+        return AckResult.Success(apdu.Slice(valueStart, valueLen).ToArray(), actualArrayIndex);
+    }
+
+    /// <summary>读取上下文标签的无符号整数载荷（标签头已确认是目标 tag）。</summary>
+    private static bool TryReadContextUnsigned(ReadOnlySpan<byte> apdu, int headerOffset, out ulong value)
+    {
+        value = 0;
+        var length = apdu[headerOffset] & 0x07;
+        if (length is 0 or > 4 || headerOffset + 1 + length > apdu.Length)
+            return false;
+
+        for (var i = 0; i < length; i++)
+            value = (value << 8) | apdu[headerOffset + 1 + i];
+        return true;
     }
 
     private static AckResult ParseError(ReadOnlySpan<byte> apdu, byte expectedInvokeId)
