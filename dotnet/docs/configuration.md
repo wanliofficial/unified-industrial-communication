@@ -241,15 +241,22 @@ Broker 侧用 TLS + 网络 ACL 把订阅方限定到固定网段，与 OPC UA �
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `deviceInstance` | `-1`（不核对） | 期望的 device 对象实例号（0..4194303）。配了 `ProbeAsync` 会核对回来的 I-Am 实例号，避免同网段回错设备 |
+| `rpm` | `auto` | ReadPropertyMultiple 策略：同对象至少两个点时 `auto` 批量，设备明确拒绝后逐点回退并记住；`off` 始终逐点读；`require` 失败不回退 |
 
-点位用 `object` 寻址，文本形如 `object:<类型>:<实例>[:<属性>]`，类型/实例都是**整数**、属性是
-属性标识符（缺省 85=present-value）：
+点位用 `object` 寻址，文本形如 `object:<类型>:<实例>:<属性>[:<数组索引>[:<写优先级>]]`。
+类型、实例、属性都是**整数**；属性标识符缺省 85=present-value。数组索引与写优先级是可选的：
 
 | 片段 | 说明 |
 |---|---|
 | 类型 | 对象类型号（0..1023）：0=analog-input，1=analog-output，2=analog-value，3=binary-input，8=device |
 | 实例 | 对象实例号（0..4194303） |
 | 属性 | 属性标识符（缺省 85=present-value）：77=object-name，111=status-flags |
+| 数组索引 | 可选，非负整数；0 是合法索引，表示数组长度。无索引时省略第 5 段 |
+| 写优先级 | 可选，1..16，仅对写有效；无索引但有优先级时留空第 5 段，如 `object:1:2:85::8` |
+
+示例：`object:0:1:85:2` 访问属性 85 的元素 2；`object:1:2:85:2:8` 以优先级 8 写元素 2。
+读地址不能带写优先级；声明为数组（`count > 1`）的点读时不能同时带元素索引，
+读单个元素请用标量点并在地址中给索引。写数组点必须给元素索引；不带索引的整数组写会被拒绝。
 
 ```json
 {
@@ -265,6 +272,10 @@ Broker 侧用 TLS + 网络 ACL 把订阅方限定到固定网段，与 OPC UA �
 配对错了，会把上一条（甚至别的点位的）响应当成这个点位的值——而质量仍是 `good`，
 现场极难发现。本驱动每条请求递增 invoke-id，只取匹配的那条，其余丢弃重读。
 
+**COV 订阅**：驱动通过 `ISubscriptionSession` 提供对象级 SubscribeCOV/UnsubscribeCOV，
+按对象、属性与可选数组索引匹配通知；同一驱动实例同时只允许一个活动订阅。
+这条接口用于显式订阅方，**采集主路径仍由调度器轮询**，不把 COV 接入 `DeviceActor`。
+
 **`uic sim` 也能跑通这条链路**：`sim` 模式会额外在 `127.0.0.1:47810/UDP` 起一个
 BACnet/IP 从站（端口用 `--bacnet-port` 改；默认不取 47808 是为了不挡住现场或本机
 真实设备），并把示例配置里的 `bacnet-1` 设备启用。从站里种了 `analog-input:1`
@@ -272,9 +283,10 @@ BACnet/IP 从站（端口用 `--bacnet-port` 改；默认不取 47808 是为了�
 （运行状态），值与 Modbus/S7 侧同一条正弦脉搏。`bacnet/sim_mode_demo_config_reads_every_point`
 把「示例配置 → 真实从站 → 真实主站」串起来跑一遍。
 
-**本版本明确不支持并报错**（不静默降级）：分段响应（segmented ComplexAck）、
-ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路由器的多跳（NPDU
-控制字节固定为 0）。遇到都明确报错，见 [protocol-status.md](protocol-status.md) §2.4。
+**本版本明确不支持**：WritePropertyMultiple、RPM 数组范围读、SubscribeCOVProperty、
+ConfirmedCOVNotification、事件通知、请求侧分段、数组整体值编解码、跨 BACnet 路由器的多跳
+（NPDU 控制字节固定为 0）。对象级 COV、响应侧分段、RPM、数组元素索引与写优先级已实现；
+边界见 [protocol-status.md](protocol-status.md) §2.4。
 
 ### 三菱 MC 3E 通道（主站）
 
@@ -556,7 +568,8 @@ UCMM 裸 CIP 报文（本项目约定，见下文）。
 "addressName": "db1:0"                              // S7：区名:字节偏移[.位号]
 "addressName": "symbol:ns=2;s=Demo.Temp"            // OPC UA：symbol: + NodeId 文本
 "addressName": "symbol:plant/line1/temp#data.temp"  // MQTT：symbol: + 主题#字段路径
-"addressName": "object:0:1:85"                      // BACnet：object:类型号:实例:属性号[:属性索引]
+"addressName": "object:0:1:85:2:8"                  // BACnet：对象属性 + 数组索引 + 写优先级
+"addressName": "object:1:2:85::8"                   // BACnet：不带数组索引、写优先级 8
 "addressName": "D:100"                              // 三菱 MC 3E：软元件:编号[.位号]
 "addressName": "Motor1.Temps[3]"                    // EtherNet/IP：符号标签（数组带 [n]）
 "addressName": "N7:0"                               // EtherNet/IP：文件地址（SLC/PLC-5）
@@ -1182,10 +1195,13 @@ uic user reset-password --user admin   # 重置为一次性口令，口令走 st
 | `devices[].channel` | `devices[].channelId` |
 | `channels[].transport`（`{kind,address}` / `{kind,port,baud,…}` 对象） | 扁平化：`transport` 变字符串，`address` 拆成 `host`/`port`，串口参数落到 `channels[].serial` |
 | `serial.stopBits`（数字 `1` / `1.5` / `2`） | 字符串 `one` / `onePointFive` / `two` |
-| 点位 `address`（结构化 `{kind,area,offset,length,bit,…}` 对象） | `addressName` 文本（`area:offset[.bit]` / `db1:0` / `file:1:0` / `object:Type:Inst:Prop` / `symbol:…`）；缺 `kind` 默认 `register` |
+| 点位 `address`（结构化 `{kind,area,offset,length,bit,…}` 对象） | `addressName` 文本（`area:offset[.bit]` / `db1:0` / `file:1:0` / `object:Type:Inst:Prop[:index[:priority]]` / `symbol:…`）；缺 `kind` 默认 `register` |
 
 时长也接受 Go 风格的复合写法（`1h0m0s`、`1h30m`、`2m30s`），
 因为早期示例配置就是这么写的。
+
+旧结构化 BACnet 地址中的 `propIndex=0` 仍迁移为「无数组索引」；`propIndex>0` 才迁移为
+文本地址的元素索引。新文本地址中 `:0` 是合法数组索引（表示数组长度），与旧字段迁移口径不同。
 
 规则：
 

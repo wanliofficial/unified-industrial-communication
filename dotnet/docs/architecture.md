@@ -66,21 +66,21 @@
 | `Uic.Driver` | `IDaq` 会话适配（`DaqSession`）、`DaqRegistry` 工厂表、错误分类、`AddressText`/`PointAddress` 地址解析、协议无关的 `ValueCodec`（字节序 / 数组 / 40 值数据类型编解码） | 具体协议字节 |
 | `Uic.Codec.Modbus` | PDU 编解码、CRC/LRC、批量窗口计算 | socket、重试 |
 | `Uic.Codec.S7` | TPKT/COTP 分帧、S7 PDU 编解码、区名与字节偏移解析 | socket、会话状态 |
-| `Uic.Codec.Bacnet` | BVLC/NPDU 封拆帧、BACnet 应用/上下文标签、ReadProperty/WriteProperty/Who-Is 编解码、对象标识符 | UDP socket、重试 |
+| `Uic.Codec.Bacnet` | BVLC/NPDU/APDU、应用标签、ReadProperty/WriteProperty/RPM/COV 编解码、SegmentACK 与响应分段重组、对象标识符 | UDP socket、重试 |
 | `Uic.Codec.Mitsubishi` | MC 3E 副头/站参数/命令帧编解码、软元件名↔代码表、端码分类、16 位寄存器字节对调 | TCP socket、会话状态 |
 | `Uic.Codec.EipCip` | EtherNet/IP 24B 封装头与 Register Session、CIP 路径段/类型码/读写报文、status 分类、方言地址解析（符号标签 / 文件地址 / 对象属性） | TCP/UDP socket、会话状态 |
 | `Uic.Codec.Mqtt` | MQTT 3.1.1 报文编解码、订阅登记与重发、主题匹配、TLS 装载 | 采集节奏、点位映射 |
 | `Uic.Transport` | 字节流（TCP / 串口 / 内存）、超时、分帧 | 业务语义 |
 | `Uic.Driver.Modbus` | 主站：连接、探活、读写、异常码映射 | 采集节奏 |
 | `Uic.Driver.S7` | 主站：COTP 会话、PDU 协商、按 PDU 切片、位读写 | 采集节奏 |
-| `Uic.Driver.Bacnet` | 主站：Who-Is/I-Am 探活、按 invoke-id 配对、ReadProperty/WriteProperty、错误分类 | 采集节奏、COV 订阅 |
+| `Uic.Driver.Bacnet` | 主站：常驻接收泵、invoke-id 路由、RP/RPM、响应分段重组、数组索引/写优先级、COV 订阅与通知分发 | 采集节奏、把 COV 接入 `DeviceActor` |
 | `Uic.Driver.Mitsubishi` | 主站：按软元件/字位拆帧、窗口合并与 480/3584 切分、`.bit` 读-改-写、端码→质量、断线重连 | 采集节奏、订阅（MC 无推送） |
 | `Uic.Driver.EipCip` | 主站：Register Session、SendRRData 显式信息、逐点规划（地址/类型码/元素数）、GetAttributesSingle 对象读、UCMM 裸 CIP、status→质量、断线重连 | 采集节奏、Class 1 I/O、分片读写 |
 | `Uic.Driver.OpcUa` | 主站（客户端）：NodeId 寻址、批量读、写、订阅、证书/PKI | 采集节奏、地址空间暴露 |
 | `Uic.Driver.Mqtt` | 订阅方：主题寻址、JSON 字段取值、订阅缓存、质量/过期判定 | 采集节奏、南向命令通道、写点位 |
 | `Uic.Sim.Modbus` | 从站：寄存器模型、异常注入 | 北向 |
 | `Uic.Sim.S7` | 从站：DB/I/Q/M 内存模型、返回码 |
-| `Uic.Sim.Bacnet` | 从站：BACnet 对象/属性内存模型、错误与拒绝响应 | 北向 |
+| `Uic.Sim.Bacnet` | 从站：对象/属性与数组元素模型、RPM、COV 订阅/通知、分段响应注入、错误与拒绝响应 | 北向 |
 | `Uic.Sim.Mitsubishi` | 从站：软元件内存模型（默认每区 8192）、端码错误响应、TCP 帧服务 | 北向、`uic sim` 接入 |
 | `Uic.Sim.EipCip` | 从站：标签字典 + 标准 47 字节 Identity、ReadTag/WriteTag/GetAttributes、会话句柄校验、TCP + UDP 双路 | 北向、`uic sim` 接入 |
 | `Uic.Driver.Virtual` | 波形生成、故障注入 | 网络 |

@@ -32,7 +32,7 @@
 | REST + SSE | 北向 | 已实现 | `Uic.Northbound/RestApi*.cs` | FR-NOR-01..03 |
 | S7comm（西门子） | 主站 | 已实现 | `Uic.Codec.S7` + `Uic.Driver.S7` | FR-COL-04 |
 | S7comm | 从站 | 已实现（仅仿真） | `Uic.Sim.S7` | FR-COL-04 的自测 |
-| BACnet/IP | 主站 | 部分实现（核心闭环） | `Uic.Codec.Bacnet` + `Uic.Driver.Bacnet` | FR-CFG-01 的 object 寻址 |
+| BACnet/IP | 主站 | 已实现（对象读写、RPM、响应分段、COV） | `Uic.Codec.Bacnet` + `Uic.Driver.Bacnet` | FR-CFG-01 的 object 寻址 |
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
 | 三菱 MC 3E | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
 | 三菱 MC 3E | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
@@ -54,9 +54,8 @@
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
 - OPC UA 客户端有两处**已验证边界**，不要当成「全都能接」：订阅没有接入采集主路径
   （仍是轮询），Basic256Sha256 没有仓内端到端（见 §3.4）。
-- **BACnet/IP 已落核心闭环**（ReadProperty/WriteProperty/Who-Is），把 `object` 寻址
-  从「有模型没驱动」变成有驱动消费；COV、分段、ReadPropertyMultiple、数组与跨路由
-  明确不支持并报错（见 §2.4）。
+- **BACnet/IP 已实现**：对象读写、ReadPropertyMultiple、响应分段重组、COV 订阅、
+  数组元素索引与写优先级；COV 通过可选订阅会话提供，采集主路径仍轮询（见 §2.4）。
 - **三菱 MC 3E 已落主站**（Q/L 系列 3E 二进制帧），字/位软元件批量读写 + `D:n.bit` 位寻址，
   黄金帧与主站↔内置从站回环验证；只有 TCP、只有 3E 变体，无 UDP/4E、`.bit` 写是
   读-改-写非原子（见 §2.5）。
@@ -152,25 +151,29 @@ S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计
 `return_code_maps_to_quality`（返回码→质量码四条映射逐码钉住）等纯函数用例。
 自建 Snet 体系后驱动不再自述能力四态，故原 `metadata_declares_capabilities` 已删除。
 
-## 2.4 BACnet/IP 主站（核心闭环）
+## 2.4 BACnet/IP 主站
 
-`Uic.Codec.Bacnet` 管三层帧（BVLC / NPDU / APDU）与应用标签，`Uic.Driver.Bacnet`
-管 UDP 链路上的请求/响应配对，`Uic.Sim.Bacnet` 是进程内从站。三层与 S7 同构。
-
-这一版只做**采集主路径的最小闭环**，目的是让 `object` 寻址真正有驱动消费：
+`Uic.Codec.Bacnet` 管 BVLC/NPDU/APDU、应用标签、RP/WP/RPM/COV 编解码与分段重组；
+`Uic.Driver.Bacnet` 用常驻 UDP 接收泵按 invoke-id 配对响应并分发 COV；
+`Uic.Sim.Bacnet` 提供可注入 RPM、数组、分段与 COV 的进程内从站。
 
 | 能力 | 实现情况 |
 |---|---|
 | 传输 | UDP（Annex J），端口默认 47808（0xBAC0）。`Uic.Transport` 新增 `UdpByteStream`：一次读 = 一条完整数据报，不做字节流拼接 |
-| 寻址 | `addressName` 写成 `object:类型:实例[:属性]`：类型（0..1023，整数类型号）、实例（0..4194303）、属性（标识符，缺省 85=present-value）；对象标识符按 10 位类型 / 22 位实例拼 4 字节 |
-| 读 | ReadProperty（确认请求，带 invoke-id）→ ComplexAck 取值；Error 按错误类映射质量码 |
-| 写 | WriteProperty（属性值按 [3] 构造上下文标签封装）；SimpleAck 视为成功 |
+| 寻址 | `object:<类型>:<实例>:<属性>[:<数组索引>[:<写优先级>]]`；类型 0..1023、实例 0..4194303，数组索引 0 合法；优先级只用于写，取 1..16 |
+| 读 | ReadProperty；同对象多个属性默认由 ReadPropertyMultiple 合并，可用 `labels.rpm=off|auto|require` 控制；逐属性错误独立映射 |
+| 写 | WriteProperty；支持数组元素索引与 1..16 写优先级；整数组写（无索引）明确拒绝 |
 | 发现 | Who-Is（广播）→ I-Am；`labels.deviceInstance` 配了就核对实例号，避免同网段回错设备 |
 | 响应配对 | **按 invoke-id 配对**。UDP 上「上一条请求超时、它的响应晚到」是常态；不配对就会把别的点位的值当成这个点位的值，而质量仍是 `good` |
+| 分段 | 主站重组响应侧 segmented ComplexAck、校验 sequence 并回 SegmentACK；请求侧不分段 |
+| COV | SubscribeCOV/UnsubscribeCOV 与 UnconfirmedCOVNotification；通过 `ISubscriptionSession` 回调投递，按订阅者、对象、属性与索引过滤 |
 | 应用标签 | null / boolean / unsigned / signed / real / double / enumerated / character-string；长度 ≥5 字节走扩展长度（LVT=5） |
-| 错误映射 | object/unknown-object、property/unknown-property、resources → `address_error`（点表写错）；security → `disabled`；其余 → `bad` |
+| 错误映射 | object/unknown-object、property/unknown-property、resources → `address_error`；security/permission 与协议错误 → `bad` |
 | 探活 | 发 Who-Is 等 I-Am；超时明确报「检查 47808/UDP 与网段」 |
-| 明确不支持 | 分段响应（segmented ComplexAck）、ReadPropertyMultiple、COV 订阅、写优先级与数组索引、跨 BACnet 路由器（NPDU 控制字节固定 0）；遇到都明确报错，不静默降级 |
+| 明确不支持 | WritePropertyMultiple、RPM 数组范围读、SubscribeCOVProperty、ConfirmedCOVNotification、事件通知、请求分段、数组整体值编解码、跨 BACnet 路由器（NPDU 控制字节固定 0）；遇到明确报错或不投递，不静默降级 |
+
+`labels.rpm` 默认 `auto`：同对象至少两个点时批量；设备 Reject 或 services 类错误后本实例记住不支持并逐点回退。`require` 不回退，`off` 始终逐点读。
+COV 一台驱动实例只允许一个活动订阅；断线重建时尝试恢复订阅，失败清除状态。**COV 不接调度器**：当前仍由 `DeviceActor` 轮询采集，订阅仅通过 `ISubscriptionSession` 供显式订阅方使用。
 
 **为什么应用标签必须真的按规范编**：BACnet 的值不是裸字节，是「标签 + 载荷」。
 标签头低 3 位既是长度也是「这是个 boolean 值」的标志；长度 ≥5 时必须换成
@@ -195,7 +198,7 @@ S7 从站，示例配置里的 `s7-1` 设备直连它（DB1 放温度/压力/计
 所以每条请求由驱动按自己的时延预算挂 linked CTS，预算内没等到数据报就交给 deadline 循环收尾，
 诊断消息由驱动按错误类决定。
 
-测试证据：`bacnet/*`（16 条黄金帧与地址解析 + 13 条主站↔从站回环 + 1 条 `uic sim` 端到端，共 30 条）。
+测试证据：`bacnet/*` 共 70 条（38 条 codec/地址用例 + 31 条主站↔从站回环 + 1 条 `uic sim` 端到端），包含 RPM 回退、数组元素/优先级、响应分段重组与 COV 生命周期。
 错误类 → ErrorKind 的四条分界（object/property/resources → `address_error`、security → `permission`、其余 → `protocol`）
 由 `bacnet/error_class_maps_to_kind` 逐类钉住（`resources` 与兜底两条此前零断言，把 `resources` 误判成 bad 会让一次点表越界
 触发整条链路熔断、把兜底误判成 address_error 则真正的链路故障永不熔断；两条各做过扰动验证）。
@@ -426,15 +429,11 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 
 ## 4. 没实现的协议：分三类，不要混为一谈
 
-### 4.1 剩余延期项（不是 M 级采集缺口）
+### 4.1 M 级采集协议缺口已补齐
 
-**PRD 中 M 级的采集协议缺口已全部补齐**：Modbus、S7、OPC UA 客户端与 MQTT 南向
-订阅都已落地并有可自动跑的用例。剩余延期项（非 M 级采集缺口，逐条记录在
-[requirements-traceability.md](requirements-traceability.md)）：
-
-| 项 | 状态 | 说明 |
-|---|---|---|
-| BACnet/IP 的 COV / 分段 / 多属性读 | 未做 | 核心闭环（ReadProperty/WriteProperty/Who-Is）已落地并有回环用例；COV 订阅、分段重组、ReadPropertyMultiple、写优先级与数组索引都明确报错。补法与 S7 相同：编解码 + 从站 + 用例，不需要改调度 |
+**PRD 中 M 级的采集协议缺口已全部补齐**：Modbus、S7、OPC UA 客户端、MQTT 南向订阅
+与 BACnet/IP 剩余能力均已落地并有可自动跑的用例。当前没有待实现的 BACnet 核心采集延期项；
+非 M 级范围边界见 §2.4 与 [requirements-traceability.md](requirements-traceability.md)。
 
 **file 寻址已落地**：Modbus（TCP/RTU/ASCII）实现 FC20 读文件记录与 FC21 写文件记录，
 `address.kind = "file"` 的 `fileId` / `recordId` 直接映射到帧里的「文件号 + 记录号」，
@@ -457,16 +456,16 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 
 | 协议 | 计划 | 依据 |
 |---|---|---|
-| BACnet/IP | Wave 2 | `docs/03-product/07-roadmap.md` |
+| BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
 | IEC 60870-5-104 | Wave 2 | 同上 |
 | FINS（欧姆龙） | Wave 2 | 同上 |
 
 **MC 3E（三菱）与 EtherNet/IP + CIP 已在本版落地**，不再是路线图缺口，见 §2.5、§2.6。
-本表其余各行仍是未做或只做了核心闭环（BACnet 的 COV/分段）的部分。
+本表的计划标记记录原路线图，不代表当前实现状态；BACnet/IP 已在本轮补齐，见 §2.4。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
-北向或 UI。差别只在协议本身的复杂度（FINS 的地址形态与命令族、BACnet 的 COV/分段、
-104 的遥测/遥信分类）。CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻址形态
+北向或 UI。差别只在协议本身的复杂度（FINS 的地址形态与命令族、104 的遥测/遥信分类）。
+CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻址形态
 加一层会话句柄，仍然只落在 codec/driver/sim 三个程序集里。
 
 ### 4.3 不适合本架构（不是排期问题）

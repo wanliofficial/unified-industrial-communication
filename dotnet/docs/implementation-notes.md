@@ -94,11 +94,10 @@
 | MQTT 命令的 ACL 与跨重启幂等 | MQTT 命令这一版没有用户身份（TLS 只保护链路，不认证发布者），幂等窗口在进程内，重启即清空；命令本身已进审计 | 在 Broker 侧做主题 ACL；需要跨重启幂等时把幂等台账落到外部存储 |
 | 多协议（OPC DA / IEC 104 / FINS …；MC 3E 与 EtherNet/IP CIP 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E 与 CIP 是这条原则的两次延伸——它们是 Wave 2 里第一、第二个真正补齐的协议，仍有 UDP/4E 与 MC 的其它变体、CIP 的 Class 1 I/O 与分片读写没做 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
-| object 寻址除核心闭环外的 BACnet 能力：COV 订阅、分段响应重组、ReadPropertyMultiple、写优先级与数组索引、跨路由器多跳 | 四类寻址已全部有驱动消费（register 由 Modbus/S7、symbol 由 OPC UA/MQTT、file 由 Modbus FC20/21、**object 由 BACnet/IP 核心闭环**）。object 这一侧先把「一条请求换一个值」的通路做透：ReadProperty/WriteProperty/Who-Is 就是 `Address.Object` 的全部语义。剩下的每一项都需要独立的状态机或额外的解析层——COV 要维护订阅生命周期与断线重订阅，分段要按 sequence/invoke-id 拼装并处理丢失的首段，RPM 要解析属性引用列表，写优先级/数组索引要给 `Address` 加字段并改校验。**这些遇到都明确报错，不静默降级**（例如分段 ComplexAck 直接返回 `Unsupported`，而不是把第一段当全值） | COV 在驱动里维持订阅并交给 `DeviceActor` 的订阅分支；分段要在驱动里加「按 invoke-id 攒段、超时丢弃」的缓冲；RPM 是一段独立的编解码；写优先级/数组索引需要扩 `Address.Object` 并把 `Validate` 的必填字段一起改 |
 | MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
 | OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（暴露为 `ISubscriptionSession`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `bad`，断线重订阅时按代次丢弃旧回调 |
 | 报警引擎与专用时序库 | 报警需要独立的状态机（阈值、抑制、确认）；专用时序库需要保留策略与索引，塞进采集进程会把边缘设备压垮 | 历史查询已先用 journal NDJSON 做了「时间范围 + 降采样 + 分页」的轻量实现（FR-NOR-08）；报警与更高数据量的保留策略仍按 PRD 路线图 Wave 2 单独立项 |
-| 计算点 / 订阅型协议（COV、事件、通知） | 计算点依赖「输入质量传播」的产品定义；订阅型协议在 Wave 2 | `Pipeline` 已留出质量传播点；驱动侧已有 `ISubscriptionSession` 这条可选路径，接入调度器时逐步放开 |
+| 订阅驱动接入 DeviceActor 主采集路径 | 主路径仍按周期轮询；BACnet COV 与 OPC UA 客户端通过可选 `ISubscriptionSession` 提供显式推送订阅，但接入 actor 需要重做无周期看门狗、推送重试/熔断与代次隔离；事件通知尚未实现 | 在 `DeviceActor` 里另行设计推送采集分支；本版不把 COV 接入调度器 |
 | Sparkplug B、进程外驱动 | PRD §6.1 明确列为不做；进程外驱动需要稳定的 IPC 契约与进程生命周期管理 | Sparkplug 可作为一个 MQTT sink；进程外驱动按 `IDaq`/`DaqSession` 的进程内形状定义 IPC 协议后再拆 |
 | 浸泡测试（72h）、安全扫描、三平台 CI 矩阵 | 验收门槛里的工程活动，不是代码功能；本仓库只提供可自动化的部分 | 用 `scripts/` 起容器化长时间运行；安全扫描接入 CI；产物矩阵见路线图 |
 

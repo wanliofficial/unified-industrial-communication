@@ -19,6 +19,17 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
+## 当前全量基线（2026-12-10，BACnet/IP 剩余能力收口）
+
+同一份代码的完整实测：
+
+```
+无 --opcua  656 passed, 0 failed, 5 skipped · 178.8 s
+--opcua     661 passed, 0 failed, 0 skipped · 197.5 s
+```
+
+`bacnet/*` 当前 70 条；子项目增量拆分与各项扰动验证见下方「子项目 2：BACnet/IP 剩余能力」。
+
 本轮（434 条）的改动是**纯增量**：补齐北向 `/api/v1/commands` 两条此前无断言的错误分类——
 `contract/command_rejects_missing_parameter`（命令缺必填参数，如 `driver.restart` 不带 `device`：400 +
 `request.missing_parameter`、消息点名缺失的参数名；用静态 Admin Token 发命令，正是要把「权限」这条岔路排除掉，
@@ -113,7 +124,7 @@ N passed, 0 failed, 0 skipped · <耗时>
 | `ElementType(UInt16Array)`→`Float` | `uint16array x 3 occupies 3 registers: expected <3>, got <6>`（原有用例只覆盖 `dataType:"uint16"` + `count`，已补数组线名断言） |
 | `ValueCodec` 只认 `Float`、不认 `Single` 别名 | `NotSupportedException: type Single is not decodable`（别名在编解码侧此前零断言） |
 
-### 子项目 2：EtherNet/IP + CIP（当前基线）
+### 子项目 2：EtherNet/IP + CIP（该轮结束时基线）
 
 补第二个 Wave 2 缺失协议（罗克韦尔/AB，Class 3 unconnected + UCMM）后，全量实测（同一份代码）：
 
@@ -154,6 +165,34 @@ N passed, 0 failed, 0 skipped · <耗时>
 `eip/` 组不接 `uic sim`（`Uic.Sim.EipCip` 只在进程内），因此没有 MC 那样的 `sim_mode_*`
 端到端用例；示例 `examples/eip-cip-loopback.json` 由 `config/repository_examples_validate`
 保证能过 `check`。
+
+### 子项目 2：BACnet/IP 剩余能力（当前基线）
+
+补齐 BACnet/IP 的协议口径、数组索引/写优先级、RPM、响应分段与 COV 后，`bacnet/*` 共 70 条：
+
+| 阶段 | 数量 | 内容 |
+|---|---:|---|
+| 原核心闭环基线 | 30 | 16 条 codec/地址、13 条主站↔从站回环、1 条 `uic sim` 端到端 |
+| 任务 1–5：codec 与地址 | +22 | I-Am / ReadProperty-ACK 协议修正、对象地址索引/优先级、RPM、分段与 COV 黄金帧 |
+| 任务 7：数组索引/优先级回环 | +4 | `read_array_element`、`write_array_element_and_priority`、`read_with_priority_is_rejected`、`array_point_with_index_is_rejected` |
+| 任务 8：RPM 回环 | +7 | 批量单请求、逐属性部分失败、auto 回退、require 不回退、off 逐点读、大组分片、坏地址逐点错误 |
+| 任务 9：分段响应回环 | +2 | 长字符串完整重组/SegmentACK、只发首段时有界超时 |
+| 任务 10：COV 回环 | +5 | 初始值与更新、迟到通知/退订、过滤其他 pid、拒绝重复订阅、部分失败回滚 |
+| **当前合计** | **70** | 38 条 codec/地址 + 31 条主站↔从站回环 + 1 条 `uic sim` 端到端 |
+
+任务 6 只把请求内收包改成常驻接收泵，没有新增用例。任务 7–10 的新增回环都通过真实 UDP、
+`BacnetFactory`/`BacnetDaq`、`DaqSession` 与内置从站运行；COV 用例走 `ISubscriptionSession`
+回调路径。当前全量实测见本文开头：默认 656 passed / 5 skipped，`--opcua` 661 passed。
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| ReadProperty-ACK 值标签从 `[3]` 偏移；或地址格式化丢索引 | `bacnet/read_property_ack_value_tag_is_three`、`bacnet/object_address_round_trips` |
+| ACK 数组索引一致性校验移除；WriteProperty 漏 `[2]` 索引 | `bacnet/read_property_ack_checks_array_index`、`bacnet/write_array_element_and_priority` |
+| RPM 不按 `(property,index)` 匹配；auto 删除回退；require 也回退；分片条件反转 | `bacnet/rpm_partial_failure_marks_only_that_point`、`bacnet/rpm_falls_back_when_device_rejects`、`bacnet/rpm_require_does_not_fall_back`、`bacnet/rpm_chunks_large_request` |
+| 末段仍置 more-follows；不回 SegmentACK；重组保留 5 字节段头；请求超时预算越过断言上限 | `bacnet/segmented_response_reassembles`、`bacnet/segmented_response_timeout_does_not_hang` |
+| COV 值按 `[3]` 解析；不校验 subscriber id；退订不清 `_cov`；部分失败不回滚 | `bacnet/cov_subscription_delivers_initial_and_update`、`bacnet/cov_notification_ignores_other_subscriber`、`bacnet/cov_unsubscribe_stops_notifications`、`bacnet/cov_subscribe_failure_rolls_back_partial` |
 
 ### 历史增长日志（1c 之前）
 
@@ -327,7 +366,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `loopback/*` | 20 | Modbus 主站 ↔ 内置从站的真实链路；含**指向未监听端口的真实连接拒绝**（`SocketException` → `comm_error`、可重试、消息带出端点、且立即返回而不是等到 `connectTimeout`）；**写超时折成逐条 `timeout` 质量而不是抛异常**（`write_to_silent_slave_times_out`：向只 accept、永不回包的从站写入 → `ok=false`、`Quality.Timeout`——写入三态 `ok`/`disabled`/`timeout` 里前两态已有用例（写后回读、写只读区），但超时这态此前零断言，`silent_slave_times_out` 只测了读；驱动若把传输层的 `DriverException.Timeout` 直接往上抛，调用方拿到的是异常而不是带 `timeout` 质量的结果，前端无法逐点显示「这台从站慢了」；非空验证把 Modbus 驱动 `catch (DriverException)` 里的 `QualityMap.From(ex.Kind)` 改成 `Quality.Bad` → FAIL `expected <Timeout>, got <Bad>`，恢复后 2.6 s PASS）；**TCP 事务号校验**（`wrong_transaction_is_rejected`：`protocol-status.md` 承诺「事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果）」，但分片用例只主动回显事务号、从没让事务号不匹配过——用原始 `TcpListener` 回一个**值完全合法、只有事务号不对**的响应（探活读保持寄存器 0、数量 1，回单寄存器值 10 本可完美解码成 Good），断言 `ProbeAsync` 抛 `DriverException` 且 `Kind=Protocol`、消息点名 `transaction mismatch`；这正是「只看值不看事务号」的实现在线上最危险的后果——一次超时后的迟到响应被下一次读吞掉、值看起来对其实张冠李戴；非空验证把 `TcpFraming.RoundTripAsync` 的 `if (gotTx != tx)` 改成 `if (false && gotTx != tx)` → 该响应被当成 10 读成功、用例 FAIL `must not be accepted`，恢复后 215 ms PASS）；**FC21 超出定型长度被拒**（`file_record_write_past_length_is_rejected`：`protocol-status.md` §2.2 明写「FC21 首次写入定型记录长度，之后只允许写前一段，超出长度回 02」，从站 `TryWriteFileRecord` 也是这么实现的，但唯一那条文件记录回环 `file_record_read_and_write_round_trip` 只写记录**内部**的前两段、长度足够，从不越过定型长度——「超出 → 02」这半条分支此前零断言，把 `values.Length > existing.Length` 那道判断删掉、写入会被静默接受用例照常全绿；允许「写多长就长多长」的后果是同一记录在不同时刻长度不一、回读按点位声明的长度取到错位的一段（值看着是合法数字、实为静默错位），比直接失败难查。用一条定型为 2 寄存器、却声明 4 寄存器的点位写过去，断言逐点 `ok=false` + `Quality.AddressError`（02 是地址类错误、落 `address_error`，与 03 非法值走协议类要区分开；1c 起地址错同样按 `retries` 重试并计入熔断）+ 记录长度仍为 2 + 已有寄存器值未被改动。四条断言**各做扰动**：接受增长 → FAIL `not ok`；只增长记录但仍回 02 → FAIL `expected <2>, got <4>`；先污染再拒 → FAIL `expected <100>, got <7>`；把 02 改 03 → FAIL `expected <AddressError>, got <Bad>`，各自独立、恢复后 152 ms PASS） |
 | `s7/*` | 33 | S7comm：17 条手算黄金帧与地址解析（TPKT/COTP 握手、PDU 协商、读/写/位读写、长度字段按传输尺寸解释（0x03–0x07 位 / 0x09 字节）、错误分类、地址字段上限、**项数字段只有一字节（256 项当场失败而不是静默截断）**），15 条主站 ↔ 内置从站回环（探活、DB/I/Q/M 读、位读写、写输入区被拒、越界落 `address_error`、bool 缺 bit 被拒、数组、按 PDU 切片、单点装不下点名失败、沉默 PLC 超时、断线重连），设备标签越界拒绝（`s7/label_out_of_range_is_rejected`：rack 0..7、slot 0..31、pduSize 240..960 越界时明确报 Unsupported、不静默截断；边界值被接受），以及**返回码 → 质量码的四条映射逐码钉住**（`s7/return_code_maps_to_quality`：`S7Write.QualityFor` 的 switch 0xFF→Good、0x05/0x0A→`address_error`、0x03→`disabled`、兜底→`Bad`；此前全库只有 `read_response_error_code_keeps_other_items` 顺带断言了 0x05→`address_error` 一处，0x0A/0x03/兜底三个分支从没被断言过——三处分野是上层「要不要熔断」的依据（address_error 是点表写错、disabled 是 CPU 保护、bad 才是链路故障），塌成一条也无人红；四条断言逐条扰动验证：挪走 0x0A → `expected <AddressError>, got <Bad>`，删 0x03 分支 → `expected <Disabled>, got <Bad>`，兜底改落 address_error → `expected <Bad>, got <AddressError>`，恢复后 4 ms PASS） |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
-| `bacnet/*` | 30 | BACnet/IP：16 条手算黄金帧与地址解析（BVLC/NPDU 封拆帧、NPDU 版本必须为 1、ReadProperty/WriteProperty 帧字节、I-Am 设备实例、对象标识符 10/22 位编码、应用标签往返含扩展长度（LVT=5）、类型不符拒绝、NPDU 路由控制字节拒绝、**ACK 值里出现形似关闭标签的字节也不得截断**、**错误类→ErrorKind 四条分界逐类钉住**（`bacnet/error_class_maps_to_kind`：object/property/resources→`Address`、security→`Permission`、其余→`Protocol`；`resources` 与兜底两条此前零断言——把 `resources` 误判成 bad 会让一次点表越界触发整条链路熔断、把兜底误判成 address_error 则真正的链路故障永不熔断；两条各做过扰动验证：`expected <3>, got <2>` / `expected <2>, got <3>`）），13 条主站 ↔ 内置从站回环（Who-Is/I-Am 探活、**按 invoke-id 配对（从站先回一条 invoke-id 不对的响应，取错会读到别的点位的值而质量仍 good）**、多对象读、bool/字符串、写后回读、**数组点位写被明确拒绝（逐点失败、映射 Disabled 而非 Bad、消息点名不支持，检查在建连前）**、unknown-object/property 落 `address_error`、沉默设备超时、**实例号核对（配了 deviceInstance 却回错设备即失败，消息带出期望实例号）**、**deviceInstance 越界与非数字拒绝（22 位实例号上限 -1..4194303 越界明确报错，-1 是「没配、不核对」哨兵、纯构造不启 UDP）**、元数据声明 object 寻址与 udp），1 条 `uic sim` 端到端（**拿 DemoConfig 的开发配置起真实从站再用真实主站读一遍：端口/transport/对象号/四个点位全 good**，值域按正弦基线核对） |
+| `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
 | `mqtt/*` | 42 | 测试内 broker：CONNECT/SUBSCRIBE 字段、QoS0/1、主题渲染、重连补发、**重连退避的算术（`reconnect_backoff_doubles_then_caps`：`MqttClient.NextReconnectDelay` 纯函数，逐次翻倍、16s×2 截到 30s——此前这段 `Math.Min(30_000, delay*2)` 零断言，把上限改小会让 Broker 重启时被整批网关瞬间打崩、去掉翻倍则失去错峰，两条断言各做过扰动验证：去掉 `*2` → `expected <00:00:01>, got <00:00:00.5>`，上限改 60s → `expected <00:00:30>, got <00:00:32>`）**、`publishedSnapshotOnStart` 真正控制已知状态回放（`snapshot_replay_can_be_disabled` 用同一套测试 broker 钉住——关掉开关后重连仍补发 `$birth`（retained 会被 Broker 清掉，在线标记必须重发），但已知 `$state` 不再回放，用 2.5 s 稳定窗口确认「确实没发生」而不是恰好没取样）、**下线设备清 retained `$state`**、**命令去重窗口用单调时钟（校时跳变不会重复执行命令）**、**过期判定用单调「多久没收到报文」（校时跳变不伪造也不放过过期）**、TLS 发布与不可信 CA 拒绝、**证书链可信但主机名不符仍拒绝**（`mqtt/tls_rejects_hostname_mismatch`：用 SAN 只含 `broker.local`、不含 `127.0.0.1` 的证书当信任根，客户端连 `127.0.0.1`——链能建起来，但主机名必须让握手失败；这是防中间人的关键，§3.2 明写「校验证书链与主机名」，此前只测了「链不可信」这一半。非空验证把重建链后的 `errors &= ~RemoteCertificateChainErrors` 改成 `errors = None`，主机名不符的 broker 立刻被连上、用例 FAIL）；南向驱动：主题通配匹配、JSON 字段/类型/信封取值、首次读数前报 `Bad`（旧 `stale`）、QoS0/1 取数、点位字段覆盖、坏载荷与恢复、断线重订阅、标签越界与非布尔拒绝（`mqtt/options_reject_out_of_range_labels`：qos 0..1、keepAlive 5..600、reconnect 500..300000、staleAfter 0..86400 越界明确报错、tlsEnabled 非布尔报错，纯构造不连 Broker）、南向凭据与「CA 无 TLS」拒绝、订阅被 ACL 拒绝、**`config.rollback` 与 `outbox.drop` 在匿名 MQTT 通道上都固定被拒 `command.forbidden`**（文档明列这两个是「必须留在可挂 Bearer Token 的 REST 上的破坏性动作」；`command_privileged_action_is_forbidden` 与 `command_destructive_drop_is_forbidden` 各钉一条——尤其 `outbox.drop`：删掉 `CommandExecutor` 里那道 `Require(scope, OutboxDrop)` 守卫，匿名通道就能清空待投递数据，而带 confirm:true 发送时它退化成「not implemented」无 error 字段，实测 FAIL `expected <command.forbidden>, got <null>`，证明这道门真的在、且先于 confirm 检查触发） |
 | `template/*` | 4 | 50 实例批量生成、参数类型/缺失/未知参数拒绝、未声明占位符拒绝；**同一模板产出 Modbus 与 S7 两台设备并同时通过校验**（FR-CFG-01 验收口径） |
 | `csv/*` | 7 | 地址表达式（参考号/区域偏移/分列）、按 id 合并与冲突行号、死区模式与量程列、点位周期列、数组元素个数列、**dataType 接受线名/40 值别名并拒绝拼错的类型（不静默降级成 uint16）** |
