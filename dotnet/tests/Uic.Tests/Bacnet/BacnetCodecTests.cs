@@ -36,6 +36,11 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/read_property_ack_checks_array_index", ReadPropertyAckChecksArrayIndex));
         tests.Add(new TestCase("bacnet/write_property_index_and_priority_frame", WritePropertyIndexAndPriorityFrame));
         tests.Add(new TestCase("bacnet/write_property_rejects_priority_out_of_range", WritePropertyRejectsPriorityOutOfRange));
+        tests.Add(new TestCase("bacnet/rpm_request_frame", RpmRequestFrame));
+        tests.Add(new TestCase("bacnet/rpm_ack_parses_values_and_errors", RpmAckParsesValuesAndErrors));
+        tests.Add(new TestCase("bacnet/rpm_ack_rejects_object_mismatch", RpmAckRejectsObjectMismatch));
+        tests.Add(new TestCase("bacnet/rpm_ack_rejects_trailing_bytes", RpmAckRejectsTrailingBytes));
+        tests.Add(new TestCase("bacnet/rpm_group_error_fields", RpmGroupErrorFields));
         tests.Add(new TestCase("bacnet/tags_round_trip", TagsRoundTrip));
         tests.Add(new TestCase("bacnet/tags_reject_invalid", TagsRejectInvalid));
         tests.Add(new TestCase("bacnet/npdu_version_must_be_one", NpduVersionMustBeOne));
@@ -503,6 +508,114 @@ internal static class BacnetCodecTests
         t.Throws<DriverException>(
             () => BacnetApdu.BuildWriteProperty(id, BacnetConstants.PropertyPresentValue, -2, 0, value, 1),
             "an array index below -1 is rejected");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task RpmRequestFrame(TestContext t)
+    {
+        // 00 04 03 0E           确认请求 / invoke-id 3 / 服务码 0E
+        // 0C 00000001           [0] analog-input:1
+        // 1E                    [1] 属性引用列表打开
+        // 09 55                 [0] present-value 85
+        // 09 6F                 [0] status-flags 111
+        // 1F                    [1] 关闭
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var apdu = BacnetApdu.BuildReadPropertyMultiple(
+            id, new[] { (85, -1), (111, -1) }, invokeId: 3);
+        t.Equal("0004030E0C000000011E0955096F1F", Hex(apdu), "two properties share one RPM request");
+
+        // 带索引的属性引用：09 55 19 02（[0] 属性 85、[1] 索引 2）。
+        var indexed = BacnetApdu.BuildReadPropertyMultiple(
+            id, new[] { (85, 2) }, invokeId: 3);
+        t.Equal("0004030E0C000000011E095519021F", Hex(indexed), "an indexed property reference");
+
+        t.Throws<DriverException>(
+            () => BacnetApdu.BuildReadPropertyMultiple(id, Array.Empty<(int, int)>(), 1),
+            "an empty RPM request is rejected");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task RpmAckParsesValuesAndErrors(TestContext t)
+    {
+        // 30 05 0E                ComplexAck / invoke 5 / 服务码 0E
+        // 0C 00000001             [0] analog-input:1
+        // 1E                      [1] 结果列表打开
+        // 29 55                   [2] present-value 85
+        // 4E 44 3F800000 4F       [4] real 1.0
+        // 29 6F                   [2] status-flags 111
+        // 5E 91 02 91 20 5F       [5] error class 2 / code 32 (unknown-property)
+        // 1F                      [1] 关闭
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var frame = Convert.FromHexString("30050E0C000000011E29554E443F8000004F296F5E910291205F1F");
+
+        var parsed = BacnetApdu.ParseReadPropertyMultiple(frame, expectedInvokeId: 5, id);
+        t.Ok(parsed.Ok, $"the RPM ack parses ({parsed.Describe})");
+        t.Equal(2, parsed.Results.Count, "both property results are present");
+
+        var value = parsed.Results[0];
+        t.Equal(85, value.Property, "the first result is present-value");
+        t.Equal(-1, value.ArrayIndex, "no array index on the value");
+        t.Ok(value.Ok, "the first result is a value");
+        var (tag, body, _) = BacnetTags.DecodeTag(value.ValueWithTag!);
+        t.Equal((int)BacnetConstants.TagReal, (int)tag, "the value is tagged real");
+        t.Close(1.0, BacnetTags.DecodeValue(tag, body, DataType.Float).AsNumber(), 1e-6, "the value round-trips");
+
+        var error = parsed.Results[1];
+        t.Equal(111, error.Property, "the second result is status-flags");
+        t.Ok(!error.Ok, "the second result is an error");
+        t.Equal(2, error.ErrorClass, "error class property");
+        t.Equal(32, error.ErrorCode, "error code unknown-property");
+        t.Equal((int)ErrorKind.Address, (int)error.Kind, "unknown-property is an address problem");
+        t.Contains(error.Describe, "unknown-property", "the reason is preserved");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task RpmAckRejectsObjectMismatch(TestContext t)
+    {
+        var frame = Convert.FromHexString("30050E0C000000011E29554E443F8000004F1F");
+        var other = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 2);
+
+        var parsed = BacnetApdu.ParseReadPropertyMultiple(frame, expectedInvokeId: 5, other);
+        t.Ok(!parsed.Ok, "an ack for another object is rejected");
+        t.Contains(parsed.Describe, "request was for", "the error names the object mismatch");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task RpmAckRejectsTrailingBytes(TestContext t)
+    {
+        var bytes = new List<byte>(
+            Convert.FromHexString("30050E0C000000011E29554E443F8000004F1F"));
+        bytes.Add(0x00);
+
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var parsed = BacnetApdu.ParseReadPropertyMultiple(bytes.ToArray(), 5, id);
+        t.Ok(!parsed.Ok, "trailing bytes after the result list are rejected");
+        t.Contains(parsed.Describe, "trailing", "the error names the trailing bytes");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task RpmGroupErrorFields(TestContext t)
+    {
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+
+        // 整条 Error PDU：error class 5 (services) → auto 回退判断依据。
+        var error = BacnetApdu.BuildError(
+            invokeId: 5, BacnetConstants.ServiceReadPropertyMultiple, errorClass: 5, errorCode: 1);
+        var parsedError = BacnetApdu.ParseReadPropertyMultiple(error, 5, id);
+        t.Ok(!parsedError.Ok, "a group error is not a value list");
+        t.Equal(5, parsedError.ErrorClass, "the group error class is preserved");
+        t.Equal(1, parsedError.ErrorCode, "the group error code is preserved");
+        t.Ok(!parsedError.Rejected, "an Error PDU is not a Reject");
+
+        var reject = new[] { BacnetConstants.ApduReject, (byte)5, (byte)9 };
+        var parsedReject = BacnetApdu.ParseReadPropertyMultiple(reject, 5, id);
+        t.Ok(!parsedReject.Ok, "a reject is not a value list");
+        t.Ok(parsedReject.Rejected, "the reject flag is set for fallback");
 
         return Task.CompletedTask;
     }

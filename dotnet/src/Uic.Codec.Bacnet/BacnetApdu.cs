@@ -36,6 +36,15 @@ public static class BacnetApdu
     private const int ContextWriteValue = 3;
     private const int ContextWritePriority = 4;
 
+    // ReadPropertyMultiple 的上下文标签：请求里的属性引用是 [0]/[1]；
+    // 响应里的结果列表每项是 [2] 属性、[3] 索引、[4] 值、[5] 错误。
+    private const int ContextRpmRefProperty = 0;
+    private const int ContextRpmRefIndex = 1;
+    private const int ContextRpmResultProperty = 2;
+    private const int ContextRpmResultIndex = 3;
+    private const int ContextRpmValue = 4;
+    private const int ContextRpmError = 5;
+
     // ------------------------------------------------------------------
     // 请求（主站侧）
     // ------------------------------------------------------------------
@@ -121,6 +130,51 @@ public static class BacnetApdu
         return apdu;
     }
 
+    /// <summary>
+    /// ReadPropertyMultiple 确认请求：对象标识符 [0] + 属性引用列表 [1]。
+    ///
+    /// 每个引用是「属性标识符 [0] + 可选数组索引 [1]」，整体包在 [1] 打开/关闭标签里。
+    /// 同一对象多个属性合并成一条请求，是 RPM 减少请求数的全部意义。
+    /// </summary>
+    public static byte[] BuildReadPropertyMultiple(
+        BacnetObjectId id, IReadOnlyList<(int Property, int ArrayIndex)> refs, byte invokeId)
+    {
+        if (refs.Count == 0)
+            throw DriverException.Address("bacnet", "encode",
+                "ReadPropertyMultiple needs at least one property reference");
+
+        var fields = new byte[refs.Count][];
+        var fieldsLength = 0;
+        for (var r = 0; r < refs.Count; r++)
+        {
+            var (property, arrayIndex) = refs[r];
+            var propertyField = PropertyField(property, ContextRpmRefProperty);
+            var indexField = IndexField(arrayIndex, ContextRpmRefIndex);
+            var field = new byte[propertyField.Length + indexField.Length];
+            propertyField.CopyTo(field, 0);
+            indexField.CopyTo(field, propertyField.Length);
+            fields[r] = field;
+            fieldsLength += field.Length;
+        }
+
+        var apdu = new byte[ConfirmedRequestHeaderLength + 5 + 1 + fieldsLength + 1];
+        WriteConfirmedHeader(apdu, BacnetConstants.ServiceReadPropertyMultiple, invokeId);
+
+        apdu[4] = BacnetConstants.ContextTagHeader(ContextObjectId, 4);
+        BinaryPrimitives.WriteUInt32BigEndian(apdu.AsSpan(5, 4), id.ToWire());
+
+        var offset = 9;
+        apdu[offset++] = BacnetConstants.ContextTagOpening(1);
+        foreach (var field in fields)
+        {
+            field.CopyTo(apdu.AsSpan(offset));
+            offset += field.Length;
+        }
+        apdu[offset] = BacnetConstants.ContextTagClosing(1);
+
+        return apdu;
+    }
+
     private static void WriteConfirmedHeader(byte[] apdu, byte service, byte invokeId)
     {
         apdu[0] = BacnetConstants.ApduConfirmedRequest;
@@ -129,8 +183,8 @@ public static class BacnetApdu
         apdu[3] = service;
     }
 
-    /// <summary>属性标识符字段：上下文标签 1 + 极小编码的无符号整数（1..4 字节）。</summary>
-    private static byte[] PropertyField(int property)
+    /// <summary>属性标识符字段：上下文标签（默认 1）+ 极小编码的无符号整数（1..4 字节）。</summary>
+    private static byte[] PropertyField(int property, int contextTag = ContextPropertyId)
     {
         if (property is < 0 or > 0x3FFFFF)
             throw DriverException.Address("bacnet", "encode",
@@ -144,7 +198,7 @@ public static class BacnetApdu
         };
 
         var field = new byte[1 + bytes.Length];
-        field[0] = BacnetConstants.ContextTagHeader(ContextPropertyId, bytes.Length);
+        field[0] = BacnetConstants.ContextTagHeader(contextTag, bytes.Length);
         bytes.CopyTo(field, 1);
         return field;
     }
@@ -153,13 +207,13 @@ public static class BacnetApdu
     /// 可选数组索引字段：上下文标签 2 + 极小编码无符号整数；<c>-1</c> 返回空数组。
     /// 索引 0 是合法值（数组长度），不能被当成「没有索引」。
     /// </summary>
-    private static byte[] IndexField(int arrayIndex)
+    private static byte[] IndexField(int arrayIndex, int contextTag = ContextArrayIndex)
     {
         if (arrayIndex == -1) return Array.Empty<byte>();
         if (arrayIndex < 0)
             throw DriverException.Address("bacnet", "encode",
                 $"array index {arrayIndex} is invalid; use -1 for the whole value");
-        return ContextUnsignedField(ContextArrayIndex, (ulong)arrayIndex);
+        return ContextUnsignedField(contextTag, (ulong)arrayIndex);
     }
 
     /// <summary>可选写优先级字段：上下文标签 4 + 无符号整数；<c>0</c> 返回空数组。</summary>
@@ -333,7 +387,14 @@ public static class BacnetApdu
         /// 「点表写错」，重试一万次也一样，应落成 address_error 让人去改配置；
         /// 其余（资源不足、服务不支持）才更像链路或设备问题。
         /// </summary>
-        private static ErrorKind KindFor(int errorClass, int errorCode) => errorClass switch
+        private static ErrorKind KindFor(int errorClass, int errorCode)
+            => KindForError(errorClass, errorCode);
+    }
+
+    /// <summary>把 BACnet 错误类/码公开映射成驱动质量分类，RPM 逐属性错误也要用同一口径。</summary>
+    public static ErrorKind KindForError(int errorClass, int errorCode)
+    {
+        return errorClass switch
         {
             1 => ErrorKind.Address, // object: unknown-object
             2 => ErrorKind.Address, // property: unknown-property / invalid-data-type
@@ -341,6 +402,49 @@ public static class BacnetApdu
             4 => ErrorKind.Permission, // security: 越权
             _ => ErrorKind.Protocol,
         };
+    }
+
+    /// <summary>ReadPropertyMultiple 单个属性的结果：正常值（带应用标签）或逐属性错误。</summary>
+    public readonly record struct RpmPropertyResult(
+        int Property,
+        int ArrayIndex,
+        byte[]? ValueWithTag,
+        int ErrorClass,
+        int ErrorCode,
+        string Describe,
+        ErrorKind Kind)
+    {
+        public bool Ok => ValueWithTag is not null;
+    }
+
+    /// <summary>
+    /// ReadPropertyMultiple 的整条响应结果。
+    ///
+    /// 组级失败（整条 Error PDU / Reject PDU）带 <see cref="ErrorClass"/>、<see cref="ErrorCode"/>、
+    /// <see cref="Kind"/> 与 <see cref="Rejected"/>：驱动靠 `Rejected || ErrorClass == 5` 判断
+    /// 「设备不支持 RPM」并回退，超时/链路故障不算不支持。
+    /// </summary>
+    public readonly record struct RpmAckResult(
+        bool Ok,
+        string Describe,
+        IReadOnlyList<RpmPropertyResult> Results,
+        int ErrorClass,
+        int ErrorCode,
+        ErrorKind Kind,
+        bool Rejected)
+    {
+        public static RpmAckResult Success(IReadOnlyList<RpmPropertyResult> results)
+            => new(true, "ok", results, 0, 0, ErrorKind.Internal, false);
+
+        public static RpmAckResult Failure(int errorClass, int errorCode)
+            => new(false, DescribeError(errorClass, errorCode), Array.Empty<RpmPropertyResult>(),
+                errorClass, errorCode, KindForError(errorClass, errorCode), false);
+
+        public static RpmAckResult Failure(
+            string describe, ErrorKind kind = ErrorKind.Protocol, bool rejected = false,
+            int errorClass = -1, int errorCode = -1)
+            => new(false, describe, Array.Empty<RpmPropertyResult>(),
+                errorClass, errorCode, kind, rejected);
     }
 
     /// <summary>
@@ -478,6 +582,215 @@ public static class BacnetApdu
 
         for (var i = 0; i < length; i++)
             value = (value << 8) | apdu[headerOffset + 1 + i];
+        return true;
+    }
+
+    /// <summary>
+    /// 解析 ReadPropertyMultiple 的响应。
+    ///
+    /// 与 ReadProperty 不同：每个属性值在 [4]、逐属性错误在 [5]（不是整条 Error PDU）。
+    /// 一个属性 unknown-property 不能连带其它属性一起失败，所以结果是一个列表。
+    /// </summary>
+    public static RpmAckResult ParseReadPropertyMultiple(
+        ReadOnlySpan<byte> apdu, byte expectedInvokeId, BacnetObjectId expectedObject)
+    {
+        if (apdu.IsEmpty)
+            return RpmAckResult.Failure("empty response");
+
+        var pduType = (byte)(apdu[0] & 0xF0);
+
+        if (pduType == BacnetConstants.ApduError)
+        {
+            if (apdu.Length < 7)
+                return RpmAckResult.Failure("error PDU is shorter than 7 bytes");
+            if (apdu[1] != expectedInvokeId)
+                return RpmAckResult.Failure(
+                    $"error carries invoke-id {apdu[1]} but the request used {expectedInvokeId}");
+            return RpmAckResult.Failure(apdu[4], apdu[6]);
+        }
+
+        if (pduType == BacnetConstants.ApduReject)
+            return RpmAckResult.Failure(
+                $"device rejected the ReadPropertyMultiple request (reject reason " +
+                $"0x{(apdu.Length > 2 ? apdu[2] : 0):x2})",
+                ErrorKind.Protocol, rejected: true);
+
+        if (pduType != BacnetConstants.ApduComplexAck)
+            return RpmAckResult.Failure(
+                $"unexpected APDU type 0x{apdu[0]:x2} for a ReadPropertyMultiple response");
+
+        if (apdu.Length < 3)
+            return RpmAckResult.Failure("complex-ack shorter than its header");
+
+        if ((apdu[0] & 0x08) != 0)
+            return RpmAckResult.Failure(
+                "device returned a segmented complex-ack; this build does not reassemble segments",
+                ErrorKind.Unsupported);
+
+        if (apdu[1] != expectedInvokeId)
+            return RpmAckResult.Failure(
+                $"response carries invoke-id {apdu[1]} but the request used {expectedInvokeId}");
+
+        if (apdu[2] != BacnetConstants.ServiceReadPropertyMultiple)
+            return RpmAckResult.Failure(
+                $"complex-ack is for service 0x{apdu[2]:x2}, not ReadPropertyMultiple");
+
+        var i = 3;
+
+        // [0] 对象标识符：必须是本请求的对象，否则回包串了对象。
+        if (i + 5 > apdu.Length || apdu[i] != BacnetConstants.ContextTagHeader(ContextObjectId, 4))
+            return RpmAckResult.Failure("complex-ack does not start with an object identifier");
+        var actualObject = BacnetObjectId.FromWire(BinaryPrimitives.ReadUInt32BigEndian(apdu.Slice(i + 1, 4)));
+        i += 5;
+        if (actualObject != expectedObject)
+            return RpmAckResult.Failure(
+                $"response is for {actualObject.Describe()}, but the request was for {expectedObject.Describe()}");
+
+        // [1] 结果列表打开标签。
+        if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(1))
+            return RpmAckResult.Failure("complex-ack has no opening tag for the result list");
+        i += 1;
+
+        var results = new List<RpmPropertyResult>();
+        var closed = false;
+
+        while (i < apdu.Length)
+        {
+            if (apdu[i] == BacnetConstants.ContextTagClosing(1))
+            {
+                i++;
+                closed = true;
+                break;
+            }
+
+            // [2] 属性标识符。
+            if ((apdu[i] & BacnetConstants.ContextTagClassBit) == 0 ||
+                (apdu[i] >> 4) != ContextRpmResultProperty)
+                return RpmAckResult.Failure(
+                    $"RPM result has no property identifier (byte 0x{apdu[i]:x2})");
+            var propertyLength = apdu[i] & 0x07;
+            if (propertyLength is 0 or > 4 || i + 1 + propertyLength > apdu.Length)
+                return RpmAckResult.Failure("RPM result property identifier is malformed");
+            var property = ReadBigEndianInt(apdu.Slice(i + 1, propertyLength));
+            i += 1 + propertyLength;
+
+            // [3] 可选数组索引。
+            var arrayIndex = -1;
+            if (i < apdu.Length &&
+                (apdu[i] & BacnetConstants.ContextTagClassBit) != 0 &&
+                (apdu[i] >> 4) == ContextRpmResultIndex)
+            {
+                var indexLength = apdu[i] & 0x07;
+                if (indexLength is 0 or > 4 || !TryReadContextUnsigned(apdu, i, out var parsedIndex))
+                    return RpmAckResult.Failure("RPM result array index is malformed");
+                arrayIndex = checked((int)parsedIndex);
+                i += 1 + indexLength;
+            }
+
+            if (i >= apdu.Length)
+                return RpmAckResult.Failure("RPM result ends before its value or error");
+
+            if (apdu[i] == BacnetConstants.ContextTagOpening(ContextRpmValue))
+            {
+                i += 1;
+                var valueStart = i;
+                if (!BacnetTags.TryMeasureApplicationValue(apdu, i, out _, out var valueLength, out var lengthError))
+                    return RpmAckResult.Failure(lengthError ?? "RPM property value is malformed");
+                i += valueLength;
+
+                if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagClosing(ContextRpmValue))
+                    return RpmAckResult.Failure("RPM property value is not closed by context tag [4]");
+                i += 1;
+
+                if (valueLength == 0)
+                    return RpmAckResult.Failure("RPM property value is empty");
+
+                results.Add(new RpmPropertyResult(
+                    property, arrayIndex, apdu.Slice(valueStart, valueLength).ToArray(),
+                    0, 0, "ok", ErrorKind.Internal));
+            }
+            else if (apdu[i] == BacnetConstants.ContextTagOpening(ContextRpmError))
+            {
+                i += 1;
+                if (!TryReadEnumerated(apdu, ref i, out var errorClass, out var classError))
+                    return RpmAckResult.Failure(classError!);
+                if (!TryReadEnumerated(apdu, ref i, out var errorCode, out var codeError))
+                    return RpmAckResult.Failure(codeError!);
+
+                if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagClosing(ContextRpmError))
+                    return RpmAckResult.Failure("RPM property error is not closed by context tag [5]");
+                i += 1;
+
+                results.Add(new RpmPropertyResult(
+                    property, arrayIndex, null,
+                    errorClass, errorCode, DescribeError(errorClass, errorCode),
+                    KindForError(errorClass, errorCode)));
+            }
+            else
+            {
+                return RpmAckResult.Failure(
+                    $"RPM result has neither a [4] value nor a [5] error (byte 0x{apdu[i]:x2})");
+            }
+        }
+
+        if (!closed)
+            return RpmAckResult.Failure("RPM result list is not closed by context tag [1]");
+        if (i != apdu.Length)
+            return RpmAckResult.Failure(
+                $"complex-ack has {apdu.Length - i} unexpected trailing byte(s) after the result list");
+        if (results.Count == 0)
+            return RpmAckResult.Failure("RPM ack carries no property results");
+
+        return RpmAckResult.Success(results);
+    }
+
+    private static int ReadBigEndianInt(ReadOnlySpan<byte> bytes)
+    {
+        var value = 0u;
+        foreach (var b in bytes) value = (value << 8) | b;
+        return checked((int)value);
+    }
+
+    /// <summary>读一个应用标签 enumerated（RPM 逐属性错误的 error-class / error-code）。</summary>
+    private static bool TryReadEnumerated(
+        ReadOnlySpan<byte> apdu, ref int offset, out int value, out string? error)
+    {
+        value = 0;
+        error = null;
+
+        if (offset >= apdu.Length)
+        {
+            error = "missing enumerated value";
+            return false;
+        }
+
+        byte tag;
+        byte[] body;
+        int consumed;
+        try
+        {
+            (tag, body, consumed) = BacnetTags.DecodeTag(apdu[offset..]);
+        }
+        catch (DriverException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        if (tag != BacnetConstants.TagEnumerated)
+        {
+            error = $"expected an enumerated application tag, got tag {tag}";
+            return false;
+        }
+
+        if (body.Length is 0 or > 4)
+        {
+            error = $"enumerated value has implausible length {body.Length}";
+            return false;
+        }
+
+        value = ReadBigEndianInt(body);
+        offset += consumed;
         return true;
     }
 

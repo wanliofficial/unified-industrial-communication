@@ -80,6 +80,7 @@ public static class BacnetConstants
     public const byte ServiceIAm = 0x00;
 
     public const byte ServiceReadProperty = 0x0C;
+    public const byte ServiceReadPropertyMultiple = 0x0E;
     public const byte ServiceWriteProperty = 0x0F;
 
     // ---- 应用标签号（BACnet Application Tags，ASHRAE 135 §20.2）----
