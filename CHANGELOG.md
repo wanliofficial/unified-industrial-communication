@@ -580,6 +580,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   - **9 个 NOT_CAUGHT 理由**：上述 7 条不可达，另加 `serve-copy`（单线程顺序处理，
     不拷贝收包缓冲等价）与 `serve-err`（收包循环仅在 Close 后出错，测试期内无
     可观察差异）。
+- 修复 `internal/driver/dnp3` 测试夹具 `scriptConn.Write` 的竞态：`closed` 判定与
+  向 `out` 通道发送原本分处两段临界区，`Close` 可在两者之间关闭通道，`-race` 下
+  偶发 `send on closed channel` panic。改为同一把锁内完成判定与发送（`Close` 同锁
+  串行），`-race -count=5` 复绿。仅测试夹具改动，不动驱动实现与既有断言。
 - 补强 `internal/sim/facon`（永宏 FACON 内存从站）测试：覆盖率由 70.6% 提升到
   **97.4%**（仅剩 6 条结构性不可达），并用 **99 个变异体**验证测试有效性
   （**87 个变红**，12 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增

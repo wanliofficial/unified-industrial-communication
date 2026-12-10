@@ -81,22 +81,22 @@ func (s *scriptConn) Read(p []byte) (int, error) {
 }
 
 func (s *scriptConn) Write(p []byte) (int, error) {
+	// closed 判定与向 out 发送必须在同一把锁内完成：否则 Close 可能在
+	// 「读到 closed=false」与「真正发送」之间关掉 out，导致 send on closed
+	// channel  panic。
 	s.mu.Lock()
-	err, closed := s.writeErr, s.closed
-	s.mu.Unlock()
-	if err != nil {
-		return 0, err
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return 0, s.writeErr
 	}
-	if closed {
+	if s.closed {
 		return 0, net.ErrClosed
 	}
 	cp := append([]byte(nil), p...)
-	s.mu.Lock()
 	select {
 	case s.out <- cp:
 	default:
 	}
-	s.mu.Unlock()
 	return len(p), nil
 }
 
