@@ -175,6 +175,131 @@ public static class BacnetApdu
         return apdu;
     }
 
+    /// <summary>
+    /// SubscribeCOV 确认请求：订阅者进程号 [0] + 被监视对象 [1] + 是否要确认通知 [2]
+    /// + 可选生命周期 [3]。
+    ///
+    /// 本版固定 <paramref name="issueConfirmedNotifications"/> = false（只要 Unconfirmed 通知），
+    /// 且默认不带 lifetime（永久直到退订）。
+    /// </summary>
+    public static byte[] BuildSubscribeCov(
+        byte invokeId, ushort subscriberProcessId, BacnetObjectId objectId,
+        bool issueConfirmedNotifications = false, uint? lifetime = null)
+    {
+        var pidField = ContextUnsignedField(0, subscriberProcessId);
+        var objectField = ObjectIdField(1, objectId);
+        var issueField = new[] { BacnetConstants.ContextTagHeader(2, issueConfirmedNotifications ? 1 : 0) };
+        var lifeField = lifetime.HasValue
+            ? ContextUnsignedField(3, lifetime.Value)
+            : Array.Empty<byte>();
+
+        var apdu = new byte[ConfirmedRequestHeaderLength + pidField.Length + objectField.Length +
+                            issueField.Length + lifeField.Length];
+        WriteConfirmedHeader(apdu, BacnetConstants.ServiceSubscribeCov, invokeId);
+
+        var offset = ConfirmedRequestHeaderLength;
+        pidField.CopyTo(apdu.AsSpan(offset));
+        offset += pidField.Length;
+        objectField.CopyTo(apdu.AsSpan(offset));
+        offset += objectField.Length;
+        issueField.CopyTo(apdu.AsSpan(offset));
+        offset += issueField.Length;
+        lifeField.CopyTo(apdu.AsSpan(offset));
+
+        return apdu;
+    }
+
+    /// <summary>
+    /// UnsubscribeCOV 确认请求：订阅者进程号 [0] + 被监视对象 [1] + cancelCOV [2]=TRUE。
+    ///
+    /// cancelCOV 是上下文标签 boolean，值就写在标签头的 LVT 里（TRUE = 0x29，没有载荷），
+    /// 不是「标签 + 一个 0x01 字节」。
+    /// </summary>
+    public static byte[] BuildUnsubscribeCov(
+        byte invokeId, ushort subscriberProcessId, BacnetObjectId objectId)
+    {
+        var pidField = ContextUnsignedField(0, subscriberProcessId);
+        var objectField = ObjectIdField(1, objectId);
+
+        var apdu = new byte[ConfirmedRequestHeaderLength + pidField.Length + objectField.Length + 1];
+        WriteConfirmedHeader(apdu, BacnetConstants.ServiceSubscribeCov, invokeId);
+
+        var offset = ConfirmedRequestHeaderLength;
+        pidField.CopyTo(apdu.AsSpan(offset));
+        offset += pidField.Length;
+        objectField.CopyTo(apdu.AsSpan(offset));
+        offset += objectField.Length;
+        apdu[offset] = BacnetConstants.ContextTagHeader(2, 1); // cancelCOV = TRUE, value in LVT
+
+        return apdu;
+    }
+
+    /// <summary>
+    /// UnconfirmedCOVNotification：订阅者进程号 [0] + 发起设备 [1] + 被监视对象 [2] +
+    /// time-remaining [3] + 值列表 [4]。
+    ///
+    /// 注意值列表里每个值的上下文标签是 [2]（与 ReadProperty-ACK 的 [3]、RPM 的 [4] 都不同）。
+    /// </summary>
+    public static byte[] BuildUnconfirmedCovNotification(CovNotification notification)
+    {
+        var pidField = ContextUnsignedField(0, notification.SubscriberProcessId);
+        var initiatingField = ObjectIdField(1, notification.InitiatingDevice);
+        var monitoredField = ObjectIdField(2, notification.MonitoredObject);
+        var timeField = ContextUnsignedField(3, notification.TimeRemaining);
+
+        var valueFields = new byte[notification.Values.Count][];
+        var valuesLength = 0;
+        for (var v = 0; v < notification.Values.Count; v++)
+        {
+            var value = notification.Values[v];
+            var propertyField = PropertyField(value.Property, ContextRpmRefProperty);
+            var indexField = IndexField(value.ArrayIndex, ContextRpmRefIndex);
+            var field = new byte[propertyField.Length + indexField.Length + 1 + value.ValueWithTag.Length + 1];
+            propertyField.CopyTo(field, 0);
+            indexField.CopyTo(field, propertyField.Length);
+            var offset = propertyField.Length + indexField.Length;
+            field[offset++] = BacnetConstants.ContextTagOpening(2);
+            value.ValueWithTag.CopyTo(field, offset);
+            offset += value.ValueWithTag.Length;
+            field[offset] = BacnetConstants.ContextTagClosing(2);
+            valueFields[v] = field;
+            valuesLength += field.Length;
+        }
+
+        var apdu = new byte[2 + pidField.Length + initiatingField.Length + monitoredField.Length +
+                            timeField.Length + 1 + valuesLength + 1];
+        apdu[0] = BacnetConstants.ApduUnconfirmedRequest;
+        apdu[1] = BacnetConstants.ServiceUnconfirmedCovNotification;
+
+        var cursor = 2;
+        pidField.CopyTo(apdu.AsSpan(cursor));
+        cursor += pidField.Length;
+        initiatingField.CopyTo(apdu.AsSpan(cursor));
+        cursor += initiatingField.Length;
+        monitoredField.CopyTo(apdu.AsSpan(cursor));
+        cursor += monitoredField.Length;
+        timeField.CopyTo(apdu.AsSpan(cursor));
+        cursor += timeField.Length;
+        apdu[cursor++] = BacnetConstants.ContextTagOpening(4);
+        foreach (var field in valueFields)
+        {
+            field.CopyTo(apdu.AsSpan(cursor));
+            cursor += field.Length;
+        }
+        apdu[cursor] = BacnetConstants.ContextTagClosing(4);
+
+        return apdu;
+    }
+
+    /// <summary>对象标识符上下文标签字段：[tag] + 4 字节线上对象标识符。</summary>
+    private static byte[] ObjectIdField(int contextTag, BacnetObjectId id)
+    {
+        var field = new byte[5];
+        field[0] = BacnetConstants.ContextTagHeader(contextTag, 4);
+        BinaryPrimitives.WriteUInt32BigEndian(field.AsSpan(1, 4), id.ToWire());
+        return field;
+    }
+
     private static void WriteConfirmedHeader(byte[] apdu, byte service, byte invokeId)
     {
         apdu[0] = BacnetConstants.ApduConfirmedRequest;
@@ -446,6 +571,17 @@ public static class BacnetApdu
             => new(false, describe, Array.Empty<RpmPropertyResult>(),
                 errorClass, errorCode, kind, rejected);
     }
+
+    /// <summary>COV 通知里的一个属性值：属性标识符、可选数组索引、带应用标签的值。</summary>
+    public readonly record struct CovValue(int Property, int ArrayIndex, byte[] ValueWithTag);
+
+    /// <summary>UnconfirmedCOVNotification 的参数。</summary>
+    public readonly record struct CovNotification(
+        ushort SubscriberProcessId,
+        BacnetObjectId InitiatingDevice,
+        BacnetObjectId MonitoredObject,
+        uint TimeRemaining,
+        IReadOnlyList<CovValue> Values);
 
     /// <summary>
     /// 解析 ReadProperty 的响应。
@@ -791,6 +927,225 @@ public static class BacnetApdu
 
         value = ReadBigEndianInt(body);
         offset += consumed;
+        return true;
+    }
+
+    /// <summary>
+    /// 解析 UnconfirmedCOVNotification。
+    ///
+    /// 值列表里每个值用上下文标签 [2] 包住（不是 ReadProperty-ACK 的 [3]）：解析时必须
+    /// 先按应用标签量出值的长度再跳，不能扫 0x2F 找关闭标签——REAL 的载荷完全可能撞上它。
+    /// </summary>
+    public static bool TryParseUnconfirmedCovNotification(
+        ReadOnlySpan<byte> apdu, out CovNotification notification, out string? error)
+    {
+        notification = default;
+        error = null;
+
+        if (apdu.Length < 2)
+        {
+            error = "COV notification is shorter than its APDU header";
+            return false;
+        }
+
+        if ((apdu[0] & 0xF0) != BacnetConstants.ApduUnconfirmedRequest)
+        {
+            error = $"unexpected APDU type 0x{apdu[0]:x2} for a COV notification";
+            return false;
+        }
+
+        if (apdu[1] != BacnetConstants.ServiceUnconfirmedCovNotification)
+        {
+            error = $"APDU is service 0x{apdu[1]:x2}, not UnconfirmedCOVNotification";
+            return false;
+        }
+
+        var i = 2;
+
+        // [0] subscriberProcessIdentifier。
+        if (!TryReadContextUnsignedAt(apdu, ref i, 0, out var pidValue, out error))
+            return false;
+        if (pidValue > ushort.MaxValue)
+        {
+            error = $"COV subscriber process id {pidValue} exceeds 16 bits";
+            return false;
+        }
+
+        // [1] initiatingDeviceIdentifier。
+        if (!TryReadContextObjectId(apdu, ref i, 1, out var initiatingDevice, out error))
+            return false;
+
+        // [2] monitoredObjectIdentifier。
+        if (!TryReadContextObjectId(apdu, ref i, 2, out var monitoredObject, out error))
+            return false;
+
+        // [3] timeRemaining。
+        if (!TryReadContextUnsignedAt(apdu, ref i, 3, out var timeRemaining, out error))
+            return false;
+        if (timeRemaining > uint.MaxValue)
+        {
+            error = $"COV time-remaining {timeRemaining} exceeds 32 bits";
+            return false;
+        }
+
+        // [4] listOfValues 打开标签。
+        if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(4))
+        {
+            error = "COV notification has no opening tag for the value list";
+            return false;
+        }
+        i += 1;
+
+        var values = new List<CovValue>();
+        var closed = false;
+
+        while (i < apdu.Length)
+        {
+            if (apdu[i] == BacnetConstants.ContextTagClosing(4))
+            {
+                i += 1;
+                closed = true;
+                break;
+            }
+
+            // [0] propertyIdentifier。
+            if (!TryReadContextUnsignedAt(apdu, ref i, ContextRpmRefProperty, out var propertyValue, out error))
+                return false;
+            if (propertyValue > 0x3FFFFF)
+            {
+                error = $"COV property identifier {propertyValue} out of range";
+                return false;
+            }
+
+            // [1] propertyArrayIndex（可选）。
+            var arrayIndex = -1;
+            if (i < apdu.Length &&
+                (apdu[i] & BacnetConstants.ContextTagClassBit) != 0 &&
+                (apdu[i] >> 4) == ContextRpmRefIndex)
+            {
+                if (!TryReadContextUnsignedAt(apdu, ref i, ContextRpmRefIndex, out var indexValue, out error))
+                    return false;
+                if (indexValue > int.MaxValue)
+                {
+                    error = $"COV array index {indexValue} exceeds 31 bits";
+                    return false;
+                }
+                arrayIndex = (int)indexValue;
+            }
+
+            // [2] propertyValue 打开 + 应用值 + 关闭。
+            if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(2))
+            {
+                error = "COV value has no opening tag [2]";
+                return false;
+            }
+            i += 1;
+
+            var valueStart = i;
+            if (!BacnetTags.TryMeasureApplicationValue(apdu, i, out _, out var valueLength, out var lengthError))
+            {
+                error = lengthError ?? "COV property value is malformed";
+                return false;
+            }
+            i += valueLength;
+
+            if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagClosing(2))
+            {
+                error = "COV property value is not closed by context tag [2]";
+                return false;
+            }
+            i += 1;
+
+            if (valueLength == 0)
+            {
+                error = "COV property value is empty";
+                return false;
+            }
+
+            values.Add(new CovValue(
+                (int)propertyValue, arrayIndex, apdu.Slice(valueStart, valueLength).ToArray()));
+        }
+
+        if (!closed)
+        {
+            error = "COV value list is not closed by context tag [4]";
+            return false;
+        }
+
+        if (i != apdu.Length)
+        {
+            error = $"COV notification has {apdu.Length - i} unexpected trailing byte(s)";
+            return false;
+        }
+
+        notification = new CovNotification(
+            (ushort)pidValue, initiatingDevice, monitoredObject, (uint)timeRemaining, values);
+        return true;
+    }
+
+    private static bool TryReadContextUnsignedAt(
+        ReadOnlySpan<byte> apdu, ref int offset, int expectedTag, out ulong value, out string? error)
+    {
+        value = 0;
+        error = null;
+
+        if (offset >= apdu.Length)
+        {
+            error = $"missing context tag [{expectedTag}]";
+            return false;
+        }
+
+        var header = apdu[offset];
+        if ((header & BacnetConstants.ContextTagClassBit) == 0 || (header >> 4) != expectedTag)
+        {
+            error = $"expected context tag [{expectedTag}], got byte 0x{header:x2}";
+            return false;
+        }
+
+        var length = header & 0x07;
+        if (length is 0 or > 4)
+        {
+            error = $"context tag [{expectedTag}] has implausible length {length}";
+            return false;
+        }
+
+        if (!TryReadContextUnsigned(apdu, offset, out value))
+        {
+            error = $"context tag [{expectedTag}] is truncated";
+            return false;
+        }
+
+        offset += 1 + length;
+        return true;
+    }
+
+    private static bool TryReadContextObjectId(
+        ReadOnlySpan<byte> apdu, ref int offset, int expectedTag, out BacnetObjectId id, out string? error)
+    {
+        id = default;
+        error = null;
+
+        if (offset >= apdu.Length)
+        {
+            error = $"missing object identifier [{expectedTag}]";
+            return false;
+        }
+
+        var header = apdu[offset];
+        if ((header & BacnetConstants.ContextTagClassBit) == 0 || (header >> 4) != expectedTag)
+        {
+            error = $"expected object identifier [{expectedTag}], got byte 0x{header:x2}";
+            return false;
+        }
+
+        if ((header & 0x07) != 4 || offset + 5 > apdu.Length)
+        {
+            error = $"object identifier [{expectedTag}] is not a 4-byte field";
+            return false;
+        }
+
+        id = BacnetObjectId.FromWire(BinaryPrimitives.ReadUInt32BigEndian(apdu.Slice(offset + 1, 4)));
+        offset += 5;
         return true;
     }
 

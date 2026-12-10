@@ -88,6 +88,12 @@ public static class BacnetConstants
     /// </summary>
     public const byte ServiceIAm = 0x00;
 
+    /// <summary>UnconfirmedCOVNotification 的未确认服务选择码。</summary>
+    public const byte ServiceUnconfirmedCovNotification = 0x02;
+
+    /// <summary>SubscribeCOV / UnsubscribeCOV 共用的确认服务选择码。</summary>
+    public const byte ServiceSubscribeCov = 0x05;
+
     public const byte ServiceReadProperty = 0x0C;
     public const byte ServiceReadPropertyMultiple = 0x0E;
     public const byte ServiceWriteProperty = 0x0F;

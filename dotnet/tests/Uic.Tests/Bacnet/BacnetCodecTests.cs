@@ -46,6 +46,10 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/segmented_ack_rejects_gap", SegmentedAckRejectsGap));
         tests.Add(new TestCase("bacnet/segmented_ack_rejects_oversize", SegmentedAckRejectsOversize));
         tests.Add(new TestCase("bacnet/segmented_ack_rejects_wrong_invoke", SegmentedAckRejectsWrongInvoke));
+        tests.Add(new TestCase("bacnet/subscribe_cov_frame", SubscribeCovFrame));
+        tests.Add(new TestCase("bacnet/unsubscribe_cov_frame", UnsubscribeCovFrame));
+        tests.Add(new TestCase("bacnet/cov_notification_parses_values", CovNotificationParsesValues));
+        tests.Add(new TestCase("bacnet/cov_notification_rejects_bad_frames", CovNotificationRejectsBadFrames));
         tests.Add(new TestCase("bacnet/tags_round_trip", TagsRoundTrip));
         tests.Add(new TestCase("bacnet/tags_reject_invalid", TagsRejectInvalid));
         tests.Add(new TestCase("bacnet/npdu_version_must_be_one", NpduVersionMustBeOne));
@@ -738,6 +742,105 @@ internal static class BacnetCodecTests
         segment[4] = 1; // proposed window size
         payload.CopyTo(segment.AsSpan(5));
         return segment;
+    }
+
+    private static Task SubscribeCovFrame(TestContext t)
+    {
+        // 00 04 05 05           确认请求 / invoke 5 / 服务码 5
+        // 09 01                 [0] subscriber process id 1
+        // 1C 00000001           [1] analog-input:1
+        // 28                    [2] issueConfirmedNotifications = FALSE（值在 LVT，无载荷）
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var apdu = BacnetApdu.BuildSubscribeCov(invokeId: 5, subscriberProcessId: 1, id);
+
+        t.Equal("0004050509011C0000000128", Hex(apdu), "SubscribeCOV frame");
+
+        var confirmed = BacnetApdu.BuildSubscribeCov(
+            invokeId: 5, subscriberProcessId: 1, id, issueConfirmedNotifications: true);
+        t.Equal("0004050509011C0000000129", Hex(confirmed),
+            "issueConfirmedNotifications=TRUE is 0x29 with no payload");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task UnsubscribeCovFrame(TestContext t)
+    {
+        // 00 04 06 05           确认请求 / invoke 6 / 服务码 5
+        // 09 01                 [0] subscriber process id 1
+        // 1C 00000001           [1] analog-input:1
+        // 29                    [2] cancelCOV = TRUE
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var apdu = BacnetApdu.BuildUnsubscribeCov(invokeId: 6, subscriberProcessId: 1, id);
+
+        t.Equal("0004060509011C0000000129", Hex(apdu), "UnsubscribeCOV frame");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task CovNotificationParsesValues(TestContext t)
+    {
+        // 10 02                 未确认请求 / 服务码 2
+        // 09 01                 [0] subscriber process id 1
+        // 1C 020003E9           [1] initiating device 1001
+        // 1C 00000001           [2] monitored analog-input:1
+        // 39 3C                 [3] time remaining 60
+        // 4E                    [4] 值列表打开
+        // 09 55                 [0] present-value 85
+        // 2E 44 422A0000 2F     [2] real 42.5
+        // 4F                    [4] 关闭
+        var initiating = new BacnetObjectId(BacnetConstants.ObjectTypeDevice, 1001);
+        var monitored = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 42.5), DataType.Float);
+
+        var notification = new BacnetApdu.CovNotification(
+            SubscriberProcessId: 1,
+            InitiatingDevice: initiating,
+            MonitoredObject: monitored,
+            TimeRemaining: 60,
+            Values: new[] { new BacnetApdu.CovValue(85, -1, value) });
+
+        var apdu = BacnetApdu.BuildUnconfirmedCovNotification(notification);
+        t.Equal("100209011C020003E92C00000001393C4E09552E44422A00002F4F", Hex(apdu),
+            "UnconfirmedCOVNotification frame");
+
+        t.Ok(BacnetApdu.TryParseUnconfirmedCovNotification(apdu, out var parsed, out var error),
+            $"the notification parses ({error})");
+        t.Equal((int)1, (int)parsed.SubscriberProcessId, "subscriber process id");
+        t.Equal(initiating, parsed.InitiatingDevice, "initiating device");
+        t.Equal(monitored, parsed.MonitoredObject, "monitored object");
+        t.Equal(60u, parsed.TimeRemaining, "time remaining");
+        t.Equal(1, parsed.Values.Count, "one value");
+        t.Equal(85, parsed.Values[0].Property, "property present-value");
+        t.Equal(-1, parsed.Values[0].ArrayIndex, "no array index");
+
+        var (tag, body, _) = BacnetTags.DecodeTag(parsed.Values[0].ValueWithTag);
+        t.Close(42.5, BacnetTags.DecodeValue(tag, body, DataType.Float).AsNumber(), 1e-6, "the value round-trips");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task CovNotificationRejectsBadFrames(TestContext t)
+    {
+        var good = Convert.FromHexString("100209011C020003E92C00000001393C4E09552E44422A00002F4F");
+
+        t.Ok(!BacnetApdu.TryParseUnconfirmedCovNotification(good[..10], out _, out var truncated),
+            "a truncated notification is rejected");
+        t.Ok(truncated!.Length > 0, "the truncation error is reported");
+
+        var trailing = new byte[good.Length + 1];
+        good.CopyTo(trailing, 0);
+        t.Ok(!BacnetApdu.TryParseUnconfirmedCovNotification(trailing, out _, out var trailingError),
+            "trailing bytes are rejected");
+        t.Contains(trailingError!, "trailing", "the error names the trailing bytes");
+
+        // 把值的关闭标签从 [2] 改成 [3] → 解析必须拒绝。
+        var wrongClose = (byte[])good.Clone();
+        wrongClose[^2] = 0x3F;
+        t.Ok(!BacnetApdu.TryParseUnconfirmedCovNotification(wrongClose, out _, out var closeError),
+            "a value closed by [3] instead of [2] is rejected");
+        t.Contains(closeError!, "[2]", "the error names the expected closing tag");
+
+        return Task.CompletedTask;
     }
 
     private static Task TagsRoundTrip(TestContext t)
