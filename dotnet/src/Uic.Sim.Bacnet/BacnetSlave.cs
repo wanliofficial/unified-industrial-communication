@@ -27,6 +27,22 @@ public sealed class BacnetSlaveModel
     /// </summary>
     public bool RejectReadPropertyMultiple { get; set; }
 
+    /// <summary>强制把 ComplexAck 拆成分段响应，用于端到端重组测试。</summary>
+    public bool ForceSegmentation { get; set; }
+
+    /// <summary>分段服务数据每段字节数。默认 480，留出 BVLC/NPDU/分段头空间。</summary>
+    public int SegmentPayloadBytes { get; set; } = 480;
+
+    /// <summary>只发送首段后停止，用于验证主站等待后续段时有界超时。</summary>
+    public bool StopAfterFirstSegment { get; set; }
+
+    private int _segmentAckCount;
+
+    /// <summary>已收到的 SegmentACK 数。</summary>
+    public int SegmentAckCount => Volatile.Read(ref _segmentAckCount);
+
+    internal void RegisterSegmentAck() => Interlocked.Increment(ref _segmentAckCount);
+
     /// <summary>已处理的请求数。用例用它断言「确实走到从站了」。</summary>
     public int RequestCount;
 
@@ -76,29 +92,49 @@ public sealed class BacnetSlaveModel
 }
 
 /// <summary>
-/// 从站报文处理：纯函数，输入一条完整报文，输出要回写到对端的报文（或 null = 不回）。
+/// 从站报文处理：输入一条完整报文，输出零条、一条或多条响应。
 ///
-/// 纯函数是为了让「一条请求 → 一条响应」的语义能在用例里直接断言，
-/// 不必先起一个套接字。套接字相关的部分见 <see cref="BacnetUdpSlaveServer"/>。
+/// <see cref="Handle"/> 保留单响应兼容入口；分段回包与 SegmentACK 等多帧/无响应路径
+/// 由 <see cref="HandleAll"/> 表达。套接字收发见 <see cref="BacnetUdpSlaveServer"/>。
 /// </summary>
 public static class BacnetSlaveHandler
 {
     /// <summary>
-    /// 处理一条报文。
-    ///
-    /// <paramref name="reply"/> 为 null 表示「正常但不需要回」——例如收到一条
-    /// 不是给本机设备的确认请求，静默丢弃比回错误更接近真实设备的做法。
+    /// 兼容单响应调用点：处理请求并返回第一条响应；需要分段响应的服务使用
+    /// <see cref="HandleAll"/> 取得完整响应列表。
     /// </summary>
     public static byte[]? Handle(BacnetSlaveModel model, ReadOnlySpan<byte> frame, out string? trace)
+        => HandleAll(model, frame, out trace).FirstOrDefault();
+
+    /// <summary>
+    /// 处理一条报文并返回全部响应。未确认 COV/SegmentACK 等不需要同步响应的报文返回空列表。
+    /// 强制分段只作用于 ComplexAck；正常响应仍是一条完整数据报。
+    /// </summary>
+    public static IReadOnlyList<byte[]> HandleAll(
+        BacnetSlaveModel model, ReadOnlySpan<byte> frame, out string? trace)
     {
         trace = null;
 
         var apdu = BacnetFrame.Payload(frame);
-        if (apdu.IsEmpty) return null;
+        if (apdu.IsEmpty) return Array.Empty<byte[]>();
 
         Interlocked.Increment(ref model.RequestCount);
 
         var pduType = (byte)(apdu[0] & 0xF0);
+
+        if (pduType == BacnetConstants.ApduSegmentAck)
+        {
+            if (apdu.Length >= 5)
+            {
+                model.RegisterSegmentAck();
+                trace = $"segment-ack invoke={apdu[1]} sequence={apdu[2]}";
+            }
+            else
+            {
+                trace = "short segment-ack ignored";
+            }
+            return Array.Empty<byte[]>();
+        }
 
         // 未确认请求：Who-Is 是唯一需要响应的。
         if (pduType == BacnetConstants.ApduUnconfirmedRequest)
@@ -106,25 +142,25 @@ public static class BacnetSlaveHandler
             if (apdu.Length < 2)
             {
                 trace = "unconfirmed request shorter than 2 bytes";
-                return null;
+                return Array.Empty<byte[]>();
             }
 
             if (apdu[1] != BacnetConstants.ServiceWhoIs)
             {
                 trace = $"unconfirmed service 0x{apdu[1]:x2} ignored";
-                return null;
+                return Array.Empty<byte[]>();
             }
 
             trace = "who-is -> i-am";
-            return BacnetFrame.Build(BacnetApdu.BuildIAm(model.DeviceInstance), broadcast: false);
+            return new[] { BacnetFrame.Build(BacnetApdu.BuildIAm(model.DeviceInstance), broadcast: false) };
         }
 
-        if (pduType != BacnetConstants.ApduConfirmedRequest) return null;
+        if (pduType != BacnetConstants.ApduConfirmedRequest) return Array.Empty<byte[]>();
 
         if (apdu.Length < 4)
         {
             trace = "confirmed request shorter than its header";
-            return null;
+            return Array.Empty<byte[]>();
         }
 
         var invokeId = apdu[2];
@@ -141,7 +177,45 @@ public static class BacnetSlaveHandler
             _ => Reject(invokeId, service, reason: 0, ref trace),
         };
 
-        return BacnetFrame.Build(response, broadcast: false);
+        if (model.ForceSegmentation && (response[0] & 0xF0) == BacnetConstants.ApduComplexAck)
+            return BuildSegmentedResponse(model, response);
+
+        return new[] { BacnetFrame.Build(response, broadcast: false) };
+    }
+
+    private static IReadOnlyList<byte[]> BuildSegmentedResponse(BacnetSlaveModel model, byte[] response)
+    {
+        if (response.Length < 3)
+            return new[] { BacnetFrame.Build(response, broadcast: false) };
+        if (model.SegmentPayloadBytes <= 0)
+            throw DriverException.Address("bacnet-sim", "segment",
+                $"segment payload size must be positive, got {model.SegmentPayloadBytes}");
+
+        var serviceData = response.AsSpan(3);
+        var segmentCount = (serviceData.Length + model.SegmentPayloadBytes - 1) / model.SegmentPayloadBytes;
+        if (segmentCount == 0) segmentCount = 1;
+
+        var frames = new List<byte[]>(model.StopAfterFirstSegment ? 1 : segmentCount);
+        for (var sequence = 0; sequence < segmentCount; sequence++)
+        {
+            var start = sequence * model.SegmentPayloadBytes;
+            var length = Math.Min(model.SegmentPayloadBytes, serviceData.Length - start);
+            var moreFollows = sequence < segmentCount - 1;
+            var flags = (byte)(BacnetConstants.ApduComplexAck | BacnetConstants.ApduSegmented |
+                               (moreFollows ? BacnetConstants.ApduMoreFollows : 0));
+            var segment = new byte[5 + length];
+            segment[0] = flags;
+            segment[1] = response[1]; // invoke-id
+            segment[2] = response[2]; // service
+            segment[3] = checked((byte)sequence);
+            segment[4] = 1; // window size
+            serviceData.Slice(start, length).CopyTo(segment.AsSpan(5));
+            frames.Add(BacnetFrame.Build(segment, broadcast: false));
+
+            if (model.StopAfterFirstSegment) break;
+        }
+
+        return frames;
     }
 
     private static byte[] HandleReadProperty(
@@ -617,10 +691,10 @@ public sealed class BacnetUdpSlaveServer : IAsyncDisposable
 
             try
             {
-                var reply = BacnetSlaveHandler.Handle(_model, received.Buffer, out var trace);
+                var replies = BacnetSlaveHandler.HandleAll(_model, received.Buffer, out var trace);
                 LastTrace = trace;
 
-                if (reply is not null)
+                foreach (var reply in replies)
                     await _socket.SendAsync(reply, received.RemoteEndPoint, ct).ConfigureAwait(false);
             }
             catch (Exception)

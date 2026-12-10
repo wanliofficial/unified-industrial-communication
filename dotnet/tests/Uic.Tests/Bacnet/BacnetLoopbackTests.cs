@@ -36,6 +36,8 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/rpm_off_uses_read_property", RpmOffUsesReadProperty));
         tests.Add(new TestCase("bacnet/rpm_chunks_large_request", RpmChunksLargeRequest));
         tests.Add(new TestCase("bacnet/rpm_invalid_address_is_point_error", RpmInvalidAddressIsPointError));
+        tests.Add(new TestCase("bacnet/segmented_response_reassembles", SegmentedResponseReassembles));
+        tests.Add(new TestCase("bacnet/segmented_response_timeout_does_not_hang", SegmentedResponseTimeoutDoesNotHang));
         tests.Add(new TestCase("bacnet/unknown_object_is_address_error", UnknownObjectIsAddressError));
         tests.Add(new TestCase("bacnet/unknown_property_is_address_error", UnknownPropertyIsAddressError));
         tests.Add(new TestCase("bacnet/silent_device_times_out", SilentDeviceTimesOut));
@@ -613,6 +615,67 @@ internal static class BacnetLoopbackTests
         t.Equal(1, samples.Count, "the invalid point still yields a sample");
         t.Equal(QualityType.DataTypeError, samples[0].Quality, "invalid BACnet address is a point error");
         t.Ok(samples[0].Value is null, "invalid point carries no value");
+    }
+
+    private static Task SegmentedResponseReassembles(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var text = new string('S', 1200);
+            var model = new BacnetSlaveModel
+            {
+                ForceSegmentation = true,
+                SegmentPayloadBytes = 200,
+            };
+            model.Set(BacnetConstants.ObjectTypeAnalogValue, 9, BacnetConstants.PropertyObjectName,
+                DataValue.String(text), DataType.String);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var point = Point("long-name", BacnetConstants.ObjectTypeAnalogValue, 9,
+                BacnetConstants.PropertyObjectName, DataType.String);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+            t.Equal(QualityType.Normal, samples[0].Quality, $"the segmented string read ({samples[0].Error})");
+            t.Equal(text, samples[0].Value!.Text, "all characters survive segment reassembly");
+            t.Ok(model.SegmentAckCount > 0, "the slave received SegmentACK");
+        });
+    }
+
+    private static Task SegmentedResponseTimeoutDoesNotHang(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel
+            {
+                ForceSegmentation = true,
+                SegmentPayloadBytes = 200,
+                StopAfterFirstSegment = true,
+            };
+            model.Set(BacnetConstants.ObjectTypeAnalogValue, 9, BacnetConstants.PropertyObjectName,
+                DataValue.String(new string('T', 1200)), DataType.String);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var point = Point("incomplete-name", BacnetConstants.ObjectTypeAnalogValue, 9,
+                BacnetConstants.PropertyObjectName, DataType.String);
+
+            await using var conn = Open(channel, device);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+            clock.Stop();
+
+            t.Equal(QualityType.Exception, samples[0].Quality,
+                "an incomplete segmented response is a failed sample, not a truncated good value");
+            t.Ok(clock.Elapsed < TimeSpan.FromSeconds(5),
+                $"the incomplete response times out instead of hanging ({clock.ElapsedMilliseconds}ms)");
+            t.Ok(model.SegmentAckCount > 0,
+                "the first segment was accepted and acknowledged before the timeout");
+        });
     }
 
     private static Task UnknownObjectIsAddressError(TestContext t)
