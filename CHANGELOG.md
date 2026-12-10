@@ -550,6 +550,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/mqtt`（最小 MQTT 3.1.1 Broker）测试：覆盖率由 64.5% 提升到
+  **97.5%**（仅剩 8 条语句：1 处 accept 竞态窗口 + 5 处写失败防御分支），并用
+  **74 个变异体**验证测试有效性（**72 个变红**，2 个如实记 NOT_CAUGHT 并给出
+  等价/竞态理由，0 个 COMPILE）。新增 `broker_more_test.go`（20 个用例，791 行），
+  不改既有 `broker_test.go`：主路径走真实 `internal/mqtt` 客户端，错误分支用 raw
+  TCP 直接组帧（复用 `mqttc` 编解码器，避免「编码错被解码错抵消」）。
+  - **生命周期与运行期开关**：`New` 端口占用时监听错误透传、`Addr`/`URL`；
+    `SetConnackCode` 运行中改拒绝码、`SetDropOnConnect` 接受后不发明 CONNACK 直接
+    断开、`SetAckPublish(false)` 不回 PUBACK（恢复后 packet id 对上）、
+    `SetRejectSubscribe` 运行中全回 0x80。
+  - **retained**：`Broker.Publish` 增/改/删（同主题覆盖为一条、空载荷删除、删不存在
+    主题为 no-op）、主题列表按字典序；客户端 retain 发布落账、新订阅方在 SUBACK 之后
+    收到 QoS1+retain 位的补发、客户端空载荷删除清空 retained 表；raw 发一条 QoS2
+    保留消息后 QoS0 保留消息，验证补发时 QoS2 被跳过、后面的仍送达。
+  - **遗嘱**：异常断开（直接关 socket）代发遗嘱，进 `Wills`/`Messages`/`LastMessage`
+    并投递给订阅者；正常 `DISCONNECT` 不发（`Disconnects` 计数）；retain 遗嘱留在
+    `Retained` 供后续订阅方取到。
+  - **CONNECT**：`ConnectInfos` 全字段（ClientID/CleanSession/KeepAlive/Username/
+    HasPassword/Will）；坏 CONNECT（协议名非 MQTT）计入 `BadConnects` 且不污染
+    `infos`；`Connects` 累计。
+  - **raw 报文错误**：坏 SUBSCRIBE 五种（体过短/长度前缀不全/声称长度超出/缺 QoS
+    字节/空过滤器）、坏 PUBLISH 三种（空主题/通配符主题/QoS1 无 packet id）、首包
+    非 CONNECT；多过滤器订阅逐条授予、QoS2 降级授予 1；订阅表去重排序。
+  - **投递**：多订阅者投递计数、无订阅的旁观者不计入（grantedQoS==255 哨兵）、
+    QoS 钳制（QoS0 订阅者收到 QoS1 发布按 0 投递）、空主题构造不出 PUBLISH 时跳过
+    该订阅者而不崩溃。
+  - **TLS**：`tlscert.Generate` 自签证书 + `tls.NewListener`，TLS 客户端登录、
+    发布落账、Broker 经 TLS 向订阅者投递。
+  - **8 条未覆盖语句**（不删实现、不强行凑覆盖）：`acceptLoop` 在 `Accept` 返回后
+    检查 `b.closed` 的窗口（与 `Close` 竞争，无法确定性复现）；`serve` 的 CONNACK/
+    PUBACK/PINGRESP 写失败、`handleSubscribe` 的 SUBACK 与补发 PUBLISH 写失败共 5 处
+    防御分支（对端在对应时刻已断开，真实 socket 上不可确定性触发）。
+  变异体覆盖：默认 ACK 语义与 TLS 分支、Close 重入、连接登记、首包类型校验、各
+  计数器、CONNECT 解析与遗嘱登记、drop/返回码/订阅 guard、坏 PUBLISH 判死、retain
+  增删、ack 开关、OnMessage 回调、忽略 ping、graceful 判定、保留表覆盖/删除判据、
+  遗嘱记账与 retain、订阅解析/reject/QoS2 降级/连接过滤器/订阅表/补发匹配/补发
+  失败断链/SUBACK 类型、变长长度编码 0 值、订阅体各长度下限、TopicMatches 的
+  #/+/精确/分段/末层长度、grantedQoS 哨兵与最小 QoS、Publish 的 retain/空载荷/返回
+  值、deliverCount 的 255 哨兵/QoS 钳制/packet id/构造失败/写计数、订阅去重排序、
+  保留消息排序、各 setter——每个变体各自变红、还原复绿（72/74）。剩余 2 个
+  NOT_CAUGHT：`accept-closed`（`Accept` 返回到加锁之间的 `closed` 窗口，与并发
+  `Close` 竞争，无法确定性构造）；`tm-exact`（`filter == topic` 快路径对合法 MQTT
+  主题与分段比较等价——主题不允许含 `+`/`#`，故任何合法输入下两条路径结果相同）。
 - 补强 `internal/sim/enip`（EtherNet/IP CIP 显式报文内存从站）测试：覆盖率由
   56.2% 提升到 **99.5%**（仅剩 2 条结构性不可达），并用 **96 个变异体**验证测试
   有效性（**93 个变红**，3 个如实记 NOT_CAUGHT 并给出等价理由，0 个 COMPILE）。
