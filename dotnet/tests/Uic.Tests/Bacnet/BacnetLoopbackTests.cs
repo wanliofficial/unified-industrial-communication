@@ -29,6 +29,13 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/write_array_element_and_priority", WriteArrayElementAndPriority));
         tests.Add(new TestCase("bacnet/read_with_priority_is_rejected", ReadWithPriorityIsRejected));
         tests.Add(new TestCase("bacnet/array_point_with_index_is_rejected", ArrayPointWithIndexIsRejected));
+        tests.Add(new TestCase("bacnet/rpm_reads_multiple_properties_in_one_request", RpmReadsMultiplePropertiesInOneRequest));
+        tests.Add(new TestCase("bacnet/rpm_partial_failure_marks_only_that_point", RpmPartialFailureMarksOnlyThatPoint));
+        tests.Add(new TestCase("bacnet/rpm_falls_back_when_device_rejects", RpmFallsBackWhenDeviceRejects));
+        tests.Add(new TestCase("bacnet/rpm_require_does_not_fall_back", RpmRequireDoesNotFallBack));
+        tests.Add(new TestCase("bacnet/rpm_off_uses_read_property", RpmOffUsesReadProperty));
+        tests.Add(new TestCase("bacnet/rpm_chunks_large_request", RpmChunksLargeRequest));
+        tests.Add(new TestCase("bacnet/rpm_invalid_address_is_point_error", RpmInvalidAddressIsPointError));
         tests.Add(new TestCase("bacnet/unknown_object_is_address_error", UnknownObjectIsAddressError));
         tests.Add(new TestCase("bacnet/unknown_property_is_address_error", UnknownPropertyIsAddressError));
         tests.Add(new TestCase("bacnet/silent_device_times_out", SilentDeviceTimesOut));
@@ -377,6 +384,235 @@ internal static class BacnetLoopbackTests
         t.Ok(samples[0].Value is null, "a bad sample carries no value");
         t.Contains(samples[0].Error ?? string.Empty, "element index",
             "the reason explains the array/index contradiction");
+    }
+
+    /// <summary>同对象两个属性合并成一条 RPM：请求数增量应为 1。</summary>
+    private static Task RpmReadsMultiplePropertiesInOneRequest(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyEventState,
+                DataValue.Number(DataType.UInt16, 0), DataType.UInt16);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[]
+            {
+                Point("pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("event", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyEventState, DataType.UInt16),
+            };
+
+            await using var conn = Open(channel, device);
+
+            var before = model.RequestCount;
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var delta = model.RequestCount - before;
+
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(2, samples.Count, "one sample per point");
+            t.Close(21.5, byId["pv"].Value!.AsNumber(), 1e-6, "present-value in the batch");
+            t.Equal(0, byId["event"].Value!.AsNumber(), "event-state in the batch");
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality");
+
+            t.Equal(1, delta, "two properties read with a single ReadPropertyMultiple request");
+        });
+    }
+
+    /// <summary>一个属性坏、另一个好：批量读不能把整组拖下水。</summary>
+    private static Task RpmPartialFailureMarksOnlyThatPoint(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
+            // event-state 故意不种：RPM 里该属性回 [5] 错误，另一个属性仍正常。
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[]
+            {
+                Point("pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("event", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyEventState, DataType.UInt16),
+            };
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(points, t.Ct);
+
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(QualityType.Normal, byId["pv"].Quality, "the good property is unaffected");
+            t.Close(21.5, byId["pv"].Value!.AsNumber(), 1e-6, "good property value");
+
+            t.Equal(QualityType.DataTypeError, byId["event"].Quality, "the missing property is an address problem");
+            t.Ok(byId["event"].Value is null, "the failed property carries no value");
+            t.Contains(byId["event"].Error ?? string.Empty, "unknown-property",
+                "the per-property error is preserved");
+        });
+    }
+
+    /// <summary>设备 Reject、rpm=auto：回退到逐点 ReadProperty，两点仍成功；增量 = 1+2。</summary>
+    private static Task RpmFallsBackWhenDeviceRejects(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel { RejectReadPropertyMultiple = true };
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyEventState,
+                DataValue.Number(DataType.UInt16, 0), DataType.UInt16);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["rpm"] = "auto",
+            });
+            var points = new[]
+            {
+                Point("pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("event", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyEventState, DataType.UInt16),
+            };
+
+            await using var conn = Open(channel, device);
+
+            var before = model.RequestCount;
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var delta = model.RequestCount - before;
+
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} reads after falling back");
+            t.Close(21.5, byId["pv"].Value!.AsNumber(), 1e-6, "present-value after fallback");
+            t.Equal(0, byId["event"].Value!.AsNumber(), "event-state after fallback");
+
+            t.Ok(delta >= 3, $"the driver retried with ReadProperty after the reject ({delta} request(s))");
+        });
+    }
+
+    /// <summary>rpm=require 且设备 Reject：不回退，逐点失败；增量只有 1。</summary>
+    private static Task RpmRequireDoesNotFallBack(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel { RejectReadPropertyMultiple = true };
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyEventState,
+                DataValue.Number(DataType.UInt16, 0), DataType.UInt16);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["rpm"] = "require",
+            });
+            var points = new[]
+            {
+                Point("pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("event", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyEventState, DataType.UInt16),
+            };
+
+            await using var conn = Open(channel, device);
+
+            var before = model.RequestCount;
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var delta = model.RequestCount - before;
+
+            foreach (var s in samples) t.Equal(QualityType.Exception, s.Quality, $"{s.PointId} fails under rpm=require");
+            t.Equal(1, delta, "rpm=require must not fall back to ReadProperty");
+        });
+    }
+
+    /// <summary>rpm=off：同对象两个属性也逐点读，增量 = 2。</summary>
+    private static Task RpmOffUsesReadProperty(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 21.5), DataType.Float);
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyEventState,
+                DataValue.Number(DataType.UInt16, 0), DataType.UInt16);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["rpm"] = "off",
+            });
+            var points = new[]
+            {
+                Point("pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("event", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyEventState, DataType.UInt16),
+            };
+
+            await using var conn = Open(channel, device);
+
+            var before = model.RequestCount;
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var delta = model.RequestCount - before;
+
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} reads after rpm=off");
+            t.Equal(2, delta, "rpm=off uses one ReadProperty per point");
+        });
+    }
+
+    /// <summary>同对象 20 个属性仍应在 APDU 预算内合并成一条 RPM（不是 20 条）。</summary>
+    private static Task RpmChunksLargeRequest(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            var points = new List<PointRef>();
+            for (var property = 0; property < 20; property++)
+            {
+                model.Set(BacnetConstants.ObjectTypeAnalogValue, 7, property,
+                    DataValue.Number(DataType.UInt16, property), DataType.UInt16);
+                points.Add(Point($"p{property}", BacnetConstants.ObjectTypeAnalogValue, 7, property, DataType.UInt16));
+            }
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            await using var conn = Open(channel, device);
+
+            var before = model.RequestCount;
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var delta = model.RequestCount - before;
+
+            t.Equal(20, samples.Count, "one sample per property");
+            foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} read in the batch");
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(19, byId["p19"].Value!.AsNumber(), "the last property is present");
+            t.Equal(1, delta, "20 properties fit in a single ReadPropertyMultiple request");
+        });
+    }
+
+    private static async Task RpmInvalidAddressIsPointError(TestContext t)
+    {
+        var (channel, device) = Setup(0);
+        var point = new PointRef("bad-address", "not-an-object-address", DataType.Float, DataFormat.ABCD, 1);
+        await using var conn = Open(channel, device);
+
+        var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+        t.Equal(1, samples.Count, "the invalid point still yields a sample");
+        t.Equal(QualityType.DataTypeError, samples[0].Quality, "invalid BACnet address is a point error");
+        t.Ok(samples[0].Value is null, "invalid point carries no value");
     }
 
     private static Task UnknownObjectIsAddressError(TestContext t)

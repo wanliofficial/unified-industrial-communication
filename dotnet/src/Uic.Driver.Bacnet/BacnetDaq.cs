@@ -56,6 +56,12 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     /// <summary>收到的、不属于任何在途请求的响应计数。仅用于超时诊断。</summary>
     private long _strayCount;
 
+    /// <summary>
+    /// 本实例是否已被证伪「RPM 不支持」：设备 Reject 或回 services 类错误后置位，
+    /// 之后同对象的批量读直接逐点回退，不再每次都先撞一条 Reject。
+    /// </summary>
+    private volatile bool _rpmUnsupported;
+
     /// <summary>供 <c>InstanceAsync</c> 的 <c>new()</c> 约束使用；实际实例由带参构造创建。</summary>
     public BacnetDaq() : this(new BacnetBasics()) { }
 
@@ -176,33 +182,14 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         var linkFailures = 0;
         string? linkError = null;
 
-        foreach (var point in points)
+        // 按对象分组：ReadPropertyMultiple 一次读「同一个对象的多个属性」，跨对象无法合并。
+        // 组内 ≥2 个点自动批量；单点组仍走逐点 ReadProperty，与原先行为一致。
+        foreach (var group in GroupByObject(points, result))
         {
-            try
-            {
-                result[point.Id] = ToAddressValue(await ReadPointAsync(point, token).ConfigureAwait(false));
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (DriverException ex)
-            {
-                // 一个点位失败不拖垮整轮：地址/协议错误逐点标坏，保留其余好样本。
-                if (ex.Kind is ErrorKind.Timeout or ErrorKind.Connection)
-                {
-                    // UDP 无连接：一次超时不一定代表链路断了，先把这次失败当链路级记下来，
-                    // 只有所有点位都栽在链路级才返回 Status=false 交上层重试/熔断。
-                    linkFailures++;
-                    linkError ??= ex.Message;
-                }
-
-                result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
-            }
-            catch (Exception ex)
-            {
-                result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
-            }
+            var (groupLinkFailures, groupLinkError) =
+                await ReadGroupAsync(group, result, token).ConfigureAwait(false);
+            linkFailures += groupLinkFailures;
+            linkError ??= groupLinkError;
         }
 
         // 所有点位都栽在链路级（超时/连接）：这一轮读根本没发生。返回 Status=false 让上层
@@ -213,25 +200,310 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         return SnetData.OperateResult.CreateSuccessResult("ok", result);
     }
 
+    /// <summary>把点位按对象标识符分组，保持入参顺序（组间、组内都按点位声明顺序）。</summary>
+    private static List<List<PointRef>> GroupByObject(
+        IReadOnlyList<PointRef> points,
+        ConcurrentDictionary<string, SnetData.AddressValue> result)
+    {
+        var groups = new List<List<PointRef>>();
+        var index = new Dictionary<BacnetObjectId, List<PointRef>>();
+
+        foreach (var point in points)
+        {
+            try
+            {
+                var objectId = BacnetObjectId.From(point.Address);
+                if (!index.TryGetValue(objectId, out var group))
+                {
+                    group = new List<PointRef>();
+                    index[objectId] = group;
+                    groups.Add(group);
+                }
+                group.Add(point);
+            }
+            catch (DriverException ex)
+            {
+                // 组键解析发生在网络请求之前，但仍按旧的逐点语义回报配置错误，
+                // 不能让一个坏地址中断整批 ReadAsync。
+                result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
+            }
+            catch (Exception ex)
+            {
+                result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
+            }
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// 读一个对象的全部点位：≥2 个有效点且允许 RPM 时一条或多条 RPM，否则逐点 ReadProperty。
+    ///
+    /// 返回本组里「栽在链路级」的点数与首条链路错误，供调用方判断整轮是否根本没发生。
+    /// </summary>
+    private async Task<(int LinkFailures, string? LinkError)> ReadGroupAsync(
+        IReadOnlyList<PointRef> group,
+        ConcurrentDictionary<string, SnetData.AddressValue> result,
+        CancellationToken ct)
+    {
+        var linkFailures = 0;
+        string? linkError = null;
+
+        // 先逐点做纯构造的地址校验（读带优先级、数组点又带索引）：
+        // 这些点根本不该进 RPM，否则「批量」会把一个配置错误混进一次协议请求。
+        var valid = new List<PointRef>(group.Count);
+        foreach (var point in group)
+        {
+            try
+            {
+                ValidateReadPoint(point);
+                valid.Add(point);
+            }
+            catch (DriverException ex)
+            {
+                result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
+            }
+        }
+
+        if (valid.Count == 0) return (0, null);
+
+        var useRpm = valid.Count >= 2 && !_rpmUnsupported && _basics.RpmMode != "off";
+        if (!useRpm)
+        {
+            foreach (var point in valid)
+                (linkFailures, linkError) =
+                    await ReadOneAsync(point, result, linkFailures, linkError, ct).ConfigureAwait(false);
+            return (linkFailures, linkError);
+        }
+
+        var objectId = BacnetObjectId.From(valid[0].Address);
+
+        // 同一 (property, index) 被多个点位引用时只请求一次，回填时按同一键共享。
+        var refs = new List<(int Property, int Index)>(valid.Count);
+        var seen = new HashSet<(int Property, int Index)>();
+        foreach (var point in valid)
+        {
+            var key = (BacnetObjectId.PropertyOf(point.Address), point.Address.PropIndex);
+            if (seen.Add(key)) refs.Add(key);
+        }
+
+        RpmGroupOutcome outcome;
+        try
+        {
+            outcome = await ReadObjectRpmAsync(objectId, refs, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (DriverException ex)
+        {
+            // 组级链路失败（超时/连接）：本组每个有效点都按同一错误标坏。
+            ApplyGroupFailure(valid, result, ex);
+            return ex.Kind is ErrorKind.Timeout or ErrorKind.Connection
+                ? (valid.Count, ex.Message)
+                : (0, null);
+        }
+
+        if (outcome.Unsupported)
+        {
+            if (_basics.RpmMode == "require")
+            {
+                // require：不回退到 ReadProperty，逐点报「本应支持却没支持」。
+                foreach (var point in valid)
+                    result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception,
+                        $"ReadPropertyMultiple is required (labels.rpm=require) but the device " +
+                        $"rejected it: {outcome.Error?.Message ?? "rejected"}");
+                return (0, null);
+            }
+
+            // auto：记住本实例不支持，本组回退到逐点读。
+            _rpmUnsupported = true;
+            foreach (var point in valid)
+                (linkFailures, linkError) =
+                    await ReadOneAsync(point, result, linkFailures, linkError, ct).ConfigureAwait(false);
+            return (linkFailures, linkError);
+        }
+
+        if (outcome.Error is not null)
+        {
+            // 组级非「不支持」错误（如未知对象）：整组共享同一个原因，不做逐点回退。
+            ApplyGroupFailure(valid, result, outcome.Error);
+            return outcome.Error.Kind is ErrorKind.Timeout or ErrorKind.Connection
+                ? (valid.Count, outcome.Error.Message)
+                : (0, null);
+        }
+
+        // 成功：按 (property, index) 回填。缺失或未命中索引 → 该点协议错，不猜别的值。
+        foreach (var point in valid)
+        {
+            var property = BacnetObjectId.PropertyOf(point.Address);
+            var key = (property, point.Address.PropIndex);
+
+            if (!outcome.Properties.TryGetValue(key, out var prop))
+            {
+                result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception,
+                    $"ReadPropertyMultiple returned no result for " +
+                    $"{BacnetConstants.DescribeProperty(property)}");
+                continue;
+            }
+
+            if (!prop.Ok)
+            {
+                result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(prop.Kind)), prop.Describe);
+                continue;
+            }
+
+            try
+            {
+                var (tag, body, _) = BacnetTags.DecodeTag(prop.ValueWithTag!);
+                var value = BacnetTags.DecodeValue(tag, body, point.DataType);
+                result[point.Id] = ToAddressValue(new RawSample(point.Id, value, QualityType.Normal, null));
+            }
+            catch (Exception ex)
+            {
+                result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
+            }
+        }
+
+        return (0, null);
+    }
+
+    /// <summary>读单个点位并把结果写进 <paramref name="result"/>，返回累积的链路失败计数。</summary>
+    private async Task<(int LinkFailures, string? LinkError)> ReadOneAsync(
+        PointRef point,
+        ConcurrentDictionary<string, SnetData.AddressValue> result,
+        int linkFailures,
+        string? linkError,
+        CancellationToken ct)
+    {
+        try
+        {
+            result[point.Id] = ToAddressValue(await ReadPointAsync(point, ct).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (DriverException ex)
+        {
+            if (ex.Kind is ErrorKind.Timeout or ErrorKind.Connection)
+            {
+                linkFailures++;
+                linkError ??= ex.Message;
+            }
+            result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
+        }
+        catch (Exception ex)
+        {
+            result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
+        }
+
+        return (linkFailures, linkError);
+    }
+
+    private static void ApplyGroupFailure(
+        IReadOnlyList<PointRef> points,
+        ConcurrentDictionary<string, SnetData.AddressValue> result,
+        DriverException ex)
+    {
+        foreach (var point in points)
+            result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
+    }
+
+    /// <summary>
+    /// 对同一个对象发一条或多条 RPM（按 APDU 预算分片），把所有属性结果合并成一张表。
+    ///
+    /// 任意一片返回「设备不支持」（Reject 或 services 类错误）→ <see cref="RpmGroupOutcome.Unsupported"/>；
+    /// 其它组级失败（未知对象、坏包）→ <see cref="RpmGroupOutcome.Error"/>。
+    /// </summary>
+    private async Task<RpmGroupOutcome> ReadObjectRpmAsync(
+        BacnetObjectId objectId,
+        IReadOnlyList<(int Property, int Index)> refs,
+        CancellationToken ct)
+    {
+        var properties = new Dictionary<(int Property, int Index), BacnetApdu.RpmPropertyResult>();
+
+        foreach (var chunk in BuildRpmChunks(objectId, refs))
+        {
+            var request = await SendRequestAsync(
+                invokeId => BacnetApdu.BuildReadPropertyMultiple(objectId, chunk, invokeId),
+                $"{objectId.Describe()} rpm", "read", ct).ConfigureAwait(false);
+
+            var ack = BacnetApdu.ParseReadPropertyMultiple(request.Apdu, request.InvokeId, objectId);
+
+            if (!ack.Ok)
+            {
+                // Reject 或 services 类错误（class 5）＝设备不支持 RPM，需要回退；
+                // 其余组级失败（未知对象、坏包）直接把原因交给整组。
+                if (ack.Rejected || ack.ErrorClass == 5)
+                    return RpmGroupOutcome.UnsupportedByDevice(
+                        new DriverException(ack.Kind, Protocol, "read", ack.Describe));
+
+                return RpmGroupOutcome.Failed(
+                    new DriverException(ack.Kind, Protocol, "read", ack.Describe));
+            }
+
+            foreach (var r in ack.Results)
+                properties[(r.Property, r.ArrayIndex)] = r;
+        }
+
+        return RpmGroupOutcome.Success(properties);
+    }
+
+    /// <summary>
+    /// 按 APDU 预算（≤1000 字节，给 1024 的 max-APDU 留头）贪心分片。
+    /// 一次请求里属性太多会超过设备可接收的 APDU；拆成多条 RPM 后结果按 (property, index) 合并。
+    /// </summary>
+    private static List<List<(int Property, int Index)>> BuildRpmChunks(
+        BacnetObjectId objectId, IReadOnlyList<(int Property, int Index)> refs)
+    {
+        const int maxApduBytes = 1000;
+
+        var chunks = new List<List<(int Property, int Index)>>();
+        var current = new List<(int Property, int Index)>();
+
+        foreach (var r in refs)
+        {
+            current.Add(r);
+            if (current.Count > 1 &&
+                BacnetApdu.BuildReadPropertyMultiple(objectId, current, 0).Length > maxApduBytes)
+            {
+                current.RemoveAt(current.Count - 1);
+                chunks.Add(current);
+                current = new List<(int Property, int Index)> { r };
+            }
+        }
+
+        if (current.Count > 0) chunks.Add(current);
+        return chunks;
+    }
+
+    /// <summary>RPM 分组读的结果：成功属性表、设备不支持、或组级错误。</summary>
+    private readonly record struct RpmGroupOutcome(
+        bool Unsupported,
+        IReadOnlyDictionary<(int Property, int Index), BacnetApdu.RpmPropertyResult> Properties,
+        DriverException? Error)
+    {
+        public static RpmGroupOutcome Success(
+            IReadOnlyDictionary<(int Property, int Index), BacnetApdu.RpmPropertyResult> properties)
+            => new(false, properties, null);
+
+        public static RpmGroupOutcome UnsupportedByDevice(DriverException error)
+            => new(true, new Dictionary<(int, int), BacnetApdu.RpmPropertyResult>(), error);
+
+        public static RpmGroupOutcome Failed(DriverException error)
+            => new(false, new Dictionary<(int, int), BacnetApdu.RpmPropertyResult>(), error);
+    }
+
     private async Task<RawSample> ReadPointAsync(PointRef point, CancellationToken ct)
     {
         var address = point.Address;
         var objectId = BacnetObjectId.From(address);
         var property = BacnetObjectId.PropertyOf(address);
-        var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
-        if (address.PropIndex >= 0) label += $" [{address.PropIndex}]";
+        var label = ReadLabel(objectId, property, address.PropIndex);
 
-        // 写优先级只对写有意义；读带优先级说明点表把第 6 段写错了。
-        if (address.WritePriority > 0)
-            throw DriverException.Address(Protocol, "read",
-                $"{label}: a write priority is meaningless when reading; remove the 6th address segment");
-
-        // 声明为数组的点不能再带元素索引：两者对「要几个值」的说法互相矛盾，
-        // 猜一个（读整段或读第一个元素）都会把错值标成 good。
-        if (point.IsArray && address.PropIndex >= 0)
-            throw DriverException.Address(Protocol, "read",
-                $"{label}: an array point cannot also carry an element index; " +
-                "declare a scalar point for a single element");
+        ValidateReadPoint(point);
 
         var request = await SendRequestAsync(
             invokeId => BacnetApdu.BuildReadProperty(objectId, property, address.PropIndex, invokeId),
@@ -250,6 +522,37 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         var value = BacnetTags.DecodeValue(tag, body, point.DataType);
 
         return new RawSample(point.Id, value, QualityType.Normal, null);
+    }
+
+    /// <summary>
+    /// 读点位的纯构造校验（不碰网络）：
+    /// 读带写优先级、或声明为数组又带元素索引，都是点表错误，逐点拒绝为地址错误。
+    /// </summary>
+    private static void ValidateReadPoint(PointRef point)
+    {
+        var address = point.Address;
+        var objectId = BacnetObjectId.From(address);
+        var property = BacnetObjectId.PropertyOf(address);
+        var label = ReadLabel(objectId, property, address.PropIndex);
+
+        // 写优先级只对写有意义；读带优先级说明点表把第 6 段写错了。
+        if (address.WritePriority > 0)
+            throw DriverException.Address(Protocol, "read",
+                $"{label}: a write priority is meaningless when reading; remove the 6th address segment");
+
+        // 声明为数组的点不能再带元素索引：两者对「要几个值」的说法互相矛盾，
+        // 猜一个（读整段或读第一个元素）都会把错值标成 good。
+        if (point.IsArray && address.PropIndex >= 0)
+            throw DriverException.Address(Protocol, "read",
+                $"{label}: an array point cannot also carry an element index; " +
+                "declare a scalar point for a single element");
+    }
+
+    private static string ReadLabel(BacnetObjectId objectId, int property, int arrayIndex)
+    {
+        var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        if (arrayIndex >= 0) label += $" [{arrayIndex}]";
+        return label;
     }
 
     // ── 写 ──────────────────────────────────────────────────────────────

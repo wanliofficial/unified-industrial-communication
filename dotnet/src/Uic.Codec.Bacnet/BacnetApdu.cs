@@ -463,6 +463,91 @@ public static class BacnetApdu
         return apdu;
     }
 
+    /// <summary>
+    /// ReadPropertyMultiple-ACK：对象标识符 [0] + 结果列表 [1]，每项是
+    /// 属性 [2] + 可选索引 [3] + 值 [4] 或错误 [5]。
+    ///
+    /// 从站与黄金帧用例共用。正常值走 [4]（打开标签 + 应用标签值 + 关闭标签），
+    /// 逐属性错误走 [5]（打开标签 + 两个应用标签 enumerated + 关闭标签），
+    /// 与 <see cref="ParseReadPropertyMultiple"/> 逐字节对齐。
+    /// </summary>
+    public static byte[] BuildReadPropertyMultipleAck(
+        byte invokeId, BacnetObjectId id, IReadOnlyList<RpmPropertyResult> results)
+    {
+        if (results.Count == 0)
+            throw DriverException.Address("bacnet", "encode",
+                "ReadPropertyMultiple-ACK needs at least one property result");
+
+        var segments = new List<byte[]>(results.Count * 3);
+        var length = 3 + 5 + 1 + 1; // APDU 头 + [0] 对象 + [1] 打开 + [1] 关闭
+
+        foreach (var result in results)
+        {
+            var propertyField = PropertyField(result.Property, ContextRpmResultProperty);
+            var indexField = IndexField(result.ArrayIndex, ContextRpmResultIndex);
+
+            byte[] body;
+            if (result.Ok)
+            {
+                body = new byte[1 + result.ValueWithTag!.Length + 1];
+                body[0] = BacnetConstants.ContextTagOpening(ContextRpmValue);
+                result.ValueWithTag.CopyTo(body, 1);
+                body[^1] = BacnetConstants.ContextTagClosing(ContextRpmValue);
+            }
+            else
+            {
+                var classField = EnumeratedField(result.ErrorClass);
+                var codeField = EnumeratedField(result.ErrorCode);
+                body = new byte[1 + classField.Length + codeField.Length + 1];
+                body[0] = BacnetConstants.ContextTagOpening(ContextRpmError);
+                classField.CopyTo(body, 1);
+                codeField.CopyTo(body, 1 + classField.Length);
+                body[^1] = BacnetConstants.ContextTagClosing(ContextRpmError);
+            }
+
+            segments.Add(propertyField);
+            segments.Add(indexField);
+            segments.Add(body);
+            length += propertyField.Length + indexField.Length + body.Length;
+        }
+
+        var apdu = new byte[length];
+        apdu[0] = BacnetConstants.ApduComplexAck;
+        apdu[1] = invokeId;
+        apdu[2] = BacnetConstants.ServiceReadPropertyMultiple;
+
+        apdu[3] = BacnetConstants.ContextTagHeader(ContextObjectId, 4);
+        BinaryPrimitives.WriteUInt32BigEndian(apdu.AsSpan(4, 4), id.ToWire());
+
+        var offset = 8;
+        apdu[offset++] = BacnetConstants.ContextTagOpening(1);
+        foreach (var segment in segments)
+        {
+            segment.CopyTo(apdu.AsSpan(offset));
+            offset += segment.Length;
+        }
+
+        apdu[offset] = BacnetConstants.ContextTagClosing(1);
+        return apdu;
+    }
+
+    /// <summary>应用标签 enumerated（极小编码 1..2 字节），RPM 逐属性错误的 class/code 用。</summary>
+    private static byte[] EnumeratedField(int value)
+    {
+        if (value is < 0 or > 0xFFFF)
+            throw DriverException.Address("bacnet", "encode",
+                $"enumerated value {value} out of range (0..65535)");
+
+        var bytes = value <= 0xFF
+            ? new[] { (byte)value }
+            : new[] { (byte)(value >> 8), (byte)value };
+
+        var field = new byte[1 + bytes.Length];
+        field[0] = (byte)((BacnetConstants.TagEnumerated << 4) | bytes.Length);
+        bytes.CopyTo(field, 1);
+        return field;
+    }
+
     /// <summary>SimpleAck：确认请求成功的响应，只带服务选择码。</summary>
     public static byte[] BuildSimpleAck(byte invokeId, byte service)
         => new[] { BacnetConstants.ApduSimpleAck, invokeId, service };

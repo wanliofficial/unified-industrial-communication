@@ -32,6 +32,13 @@ public sealed class BacnetBasics
 
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// ReadPropertyMultiple 策略：<c>auto</c>（默认，同对象多点就批量，设备拒绝则逐点回退）、
+    /// <c>off</c>（永不批量，逐点 ReadProperty）、<c>require</c>（只用 RPM，不支持即失败）。
+    /// 参与单例比较：两套配置在是否批量上不同，不能判等复用同一个 <see cref="IDaq"/>。
+    /// </summary>
+    public string RpmMode { get; init; } = "auto";
+
     public static BacnetBasics From(Device device, Channel channel) => new()
     {
         DeviceId = device.Id,
@@ -40,7 +47,26 @@ public sealed class BacnetBasics
         DeviceInstance = ParseLabel(device, "deviceInstance", -1, -1, BacnetObjectId.MaxInstance),
         Timeout = channel.Timeout,
         ConnectTimeout = channel.ConnectTimeout,
+        RpmMode = ParseRpmMode(device),
     };
+
+    /// <summary>
+    /// 解析 <c>labels.rpm</c>。只接受 off/auto/require；拼错时明确报错，
+    /// 不能静默回退到默认值——否则「想强制 RPM」的配置会悄悄变成逐点读而无人察觉。
+    /// </summary>
+    private static string ParseRpmMode(Device device)
+    {
+        var raw = device.Label("rpm");
+        if (raw is null) return "auto";
+
+        var mode = raw.Trim().ToLowerInvariant();
+        return mode switch
+        {
+            "off" or "auto" or "require" => mode,
+            _ => throw DriverException.Unsupported("bacnet", "open",
+                $"labels.rpm must be off|auto|require, got '{raw}'"),
+        };
+    }
 
     /// <summary>
     /// 解析并校验设备级标签。越界/非数字时点名是哪个标签、给出合法范围——

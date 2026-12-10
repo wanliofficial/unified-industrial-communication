@@ -21,6 +21,12 @@ public sealed class BacnetSlaveModel
     /// <summary>设备实例号（I-Am 里声明的 device 对象实例）。</summary>
     public int DeviceInstance { get; set; } = 1001;
 
+    /// <summary>
+    /// 让从站对 ReadPropertyMultiple 回 Reject。用于验证主站 <c>labels.rpm=auto</c>
+    /// 的「设备不支持就逐点回退」路径；默认 false（支持）。
+    /// </summary>
+    public bool RejectReadPropertyMultiple { get; set; }
+
     /// <summary>已处理的请求数。用例用它断言「确实走到从站了」。</summary>
     public int RequestCount;
 
@@ -131,6 +137,7 @@ public static class BacnetSlaveHandler
         {
             BacnetConstants.ServiceReadProperty => HandleReadProperty(model, apdu, invokeId, ref trace),
             BacnetConstants.ServiceWriteProperty => HandleWriteProperty(model, apdu, invokeId, ref trace),
+            BacnetConstants.ServiceReadPropertyMultiple => HandleReadPropertyMultiple(model, apdu, invokeId, ref trace),
             _ => Reject(invokeId, service, reason: 0, ref trace),
         };
 
@@ -285,6 +292,111 @@ public static class BacnetSlaveHandler
         return BacnetApdu.BuildSimpleAck(invokeId, BacnetConstants.ServiceWriteProperty);
     }
 
+    private static byte[] HandleReadPropertyMultiple(
+        BacnetSlaveModel model, ReadOnlySpan<byte> apdu, byte invokeId, ref string? trace)
+    {
+        if (model.RejectReadPropertyMultiple)
+        {
+            trace = "read-property-multiple: rejected by model";
+            return Reject(invokeId, BacnetConstants.ServiceReadPropertyMultiple, reason: 0, ref trace);
+        }
+
+        var i = 4;
+
+        if (!TryReadObjectId(apdu, ref i, out var objectId))
+        {
+            trace = "read-property-multiple has no object identifier";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+        }
+
+        // [1] 引用列表打开标签。
+        if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(1))
+        {
+            trace = "read-property-multiple has no opening tag for the reference list";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+        }
+        i += 1;
+
+        var results = new List<BacnetApdu.RpmPropertyResult>();
+
+        while (i < apdu.Length)
+        {
+            if (apdu[i] == BacnetConstants.ContextTagClosing(1))
+            {
+                i += 1;
+                break;
+            }
+
+            // 每项引用：[0] 属性，可选 [1] 索引。
+            if ((apdu[i] & BacnetConstants.ContextTagClassBit) == 0 || (apdu[i] >> 4) != 0)
+            {
+                trace = $"read-property-multiple reference has no property identifier (byte 0x{apdu[i]:x2})";
+                return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+            }
+
+            var propertyLength = apdu[i] & 0x07;
+            if (propertyLength is 0 or > 4 || i + 1 + propertyLength > apdu.Length)
+            {
+                trace = "read-property-multiple property identifier is malformed";
+                return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+            }
+            var property = 0;
+            for (var n = 0; n < propertyLength; n++) property = (property << 8) | apdu[i + 1 + n];
+            i += 1 + propertyLength;
+
+            var arrayIndex = -1;
+            if (HasContextTag(apdu, i, 1))
+            {
+                if (!TryReadContextUnsigned(apdu, ref i, 1, out arrayIndex))
+                {
+                    trace = "read-property-multiple array index is malformed";
+                    return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+                }
+            }
+
+            results.Add(ResolveProperty(model, objectId, property, arrayIndex));
+        }
+
+        if (results.Count == 0)
+        {
+            trace = "read-property-multiple carries no property references";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadPropertyMultiple, 2, 9);
+        }
+
+        trace = $"read-property-multiple {objectId.Describe()} -> {results.Count} result(s)";
+        return BacnetApdu.BuildReadPropertyMultipleAck(invokeId, objectId, results);
+    }
+
+    /// <summary>
+    /// 单个 RPM 引用的结果：命中的值走 [4]，错误走 [5]。错误分类与 ReadProperty 一致
+    /// （unknown-object / unknown-property / property-is-not-an-array / invalid-array-index）。
+    /// 一个属性缺失不能让整条 RPM 失败——否则「批量读」会把一个好的点和坏的点一起拖下水。
+    /// </summary>
+    private static BacnetApdu.RpmPropertyResult ResolveProperty(
+        BacnetSlaveModel model, BacnetObjectId objectId, int property, int arrayIndex)
+    {
+        if (!model.ObjectExists(objectId.Type, objectId.Instance))
+            return RpmError(property, arrayIndex, 1, 31); // object/unknown-object
+
+        if (model.TryGet(objectId.Type, objectId.Instance, property, arrayIndex, out var value))
+            return new BacnetApdu.RpmPropertyResult(
+                property, arrayIndex, value, 0, 0, "ok", ErrorKind.Internal);
+
+        if (arrayIndex < 0 || !model.PropertyExists(objectId.Type, objectId.Instance, property))
+            return RpmError(property, arrayIndex, 2, 32); // property/unknown-property
+
+        if (!model.HasArrayElements(objectId.Type, objectId.Instance, property))
+            return RpmError(property, arrayIndex, 2, 42); // property/property-is-not-an-array
+
+        return RpmError(property, arrayIndex, 2, 41); // property/invalid-array-index
+    }
+
+    private static BacnetApdu.RpmPropertyResult RpmError(
+        int property, int arrayIndex, int errorClass, int errorCode)
+        => new(property, arrayIndex, null, errorClass, errorCode,
+            BacnetApdu.DescribeError(errorClass, errorCode),
+            BacnetApdu.KindForError(errorClass, errorCode));
+
     private static byte[] Reject(byte invokeId, byte service, byte reason, ref string? trace)
     {
         trace = $"service 0x{service:x2} rejected";
@@ -324,10 +436,17 @@ public static class BacnetSlaveHandler
         return true;
     }
 
-    /// <summary>下一个字段是否是上下文标签 <paramref name="tag"/>（只嗅探标签号与 class 位，不前进）。</summary>
+    /// <summary>
+    /// 下一个字段是否是上下文标签 <paramref name="tag"/>（只嗅探标签号与 class 位，不前进）。
+    ///
+    /// 必须排除 opening(0xE)/closing(0xF) 标记：它们在低半字节编码「打开/关闭」，
+    /// 高半字节仍是标签号。RPM 引用列表的关闭标记是 <c>0x1F</c>（标签号 1），
+    /// 若不排除，会被误当成「[1] 数组索引」然后因长度 7 解析失败。
+    /// </summary>
     private static bool HasContextTag(ReadOnlySpan<byte> apdu, int i, int tag)
         => i < apdu.Length
            && (apdu[i] & BacnetConstants.ContextTagClassBit) != 0
+           && (apdu[i] & 0x07) <= 4
            && (apdu[i] >> 4) == tag;
 
     /// <summary>[tag] 上下文标签的极小编码无符号整数（1..4 字节）。</summary>
