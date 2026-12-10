@@ -62,11 +62,20 @@ public static class BacnetConstants
     /// <summary>拒绝响应 PDU 类型（PDU 类型=6）。设备根本不认这条请求时回它。</summary>
     public const byte ApduReject = 0x60;
 
+    /// <summary>SegmentACK PDU 类型（PDU 类型=4）。分段响应每收一段回它。</summary>
+    public const byte ApduSegmentAck = 0x40;
+
+    // ---- APDU 分段位 ----
+    /// <summary>ComplexAck/确认请求首字节的分段位（bit3）。置上表示这是分段报文的一段。</summary>
+    public const byte ApduSegmented = 0x08;
+
+    /// <summary>分段报文首字节的 more-follows 位（bit2）。置上表示后面还有段。</summary>
+    public const byte ApduMoreFollows = 0x04;
+
     // ---- APDU 分段与最大长度位 ----
     /// <summary>
-    /// 确认请求第 2 字节：高 3 位 = max-segments-accepted（0 = 不分段），
-    /// 低 4 位 = max-APDU-size-accepted（4 = 1024 字节）。本轮所有请求都声明不分段 + 1024。
-    /// 写错这字节的后果很隐蔽：对面会按它决定分段，而本实现不重组分段，响应会被截断。
+    /// 确认请求第 2 字节：高 3 位 = max-segments-accepted（0 = 段数未指定），
+    /// 低 4 位 = max-APDU-size-accepted（4 = 1024 字节）。本轮所有请求都声明段数未指定 + 1024。
     /// </summary>
     public const byte ConfirmedRequestMaxSegMaxApdu = 0x04;
 

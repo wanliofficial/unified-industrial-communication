@@ -41,6 +41,11 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/rpm_ack_rejects_object_mismatch", RpmAckRejectsObjectMismatch));
         tests.Add(new TestCase("bacnet/rpm_ack_rejects_trailing_bytes", RpmAckRejectsTrailingBytes));
         tests.Add(new TestCase("bacnet/rpm_group_error_fields", RpmGroupErrorFields));
+        tests.Add(new TestCase("bacnet/segment_ack_frame", SegmentAckFrame));
+        tests.Add(new TestCase("bacnet/segmented_ack_reassembles", SegmentedAckReassembles));
+        tests.Add(new TestCase("bacnet/segmented_ack_rejects_gap", SegmentedAckRejectsGap));
+        tests.Add(new TestCase("bacnet/segmented_ack_rejects_oversize", SegmentedAckRejectsOversize));
+        tests.Add(new TestCase("bacnet/segmented_ack_rejects_wrong_invoke", SegmentedAckRejectsWrongInvoke));
         tests.Add(new TestCase("bacnet/tags_round_trip", TagsRoundTrip));
         tests.Add(new TestCase("bacnet/tags_reject_invalid", TagsRejectInvalid));
         tests.Add(new TestCase("bacnet/npdu_version_must_be_one", NpduVersionMustBeOne));
@@ -618,6 +623,121 @@ internal static class BacnetCodecTests
         t.Ok(parsedReject.Rejected, "the reject flag is set for fallback");
 
         return Task.CompletedTask;
+    }
+
+    private static Task SegmentAckFrame(TestContext t)
+    {
+        t.Equal("4007000100", Hex(BacnetSegments.BuildSegmentAck(invokeId: 7, sequenceNumber: 0)),
+            "SegmentACK is type 0x40 + invoke + seq + window + flags");
+        t.Equal("4007000101", Hex(BacnetSegments.BuildSegmentAck(7, 0, negative: true)),
+            "the negative flag occupies bit0");
+
+        t.Throws<DriverException>(
+            () => BacnetSegments.BuildSegmentAck(7, sequenceNumber: 256),
+            "a sequence number beyond one byte is rejected");
+        t.Throws<DriverException>(
+            () => BacnetSegments.BuildSegmentAck(7, 0, windowSize: 0),
+            "a zero window size is rejected");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task SegmentedAckReassembles(TestContext t)
+    {
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 42.5), DataType.Float);
+        var original = BacnetApdu.BuildReadPropertyAck(7, id, BacnetConstants.PropertyPresentValue, value);
+
+        // 把「服务数据」按 4 字节切段；首段/末段的类型位分别是 0x3C / 0x38。
+        var data = original.AsSpan(3);
+        var chunks = new List<byte[]>();
+        for (var offset = 0; offset < data.Length; offset += 4)
+            chunks.Add(data.Slice(offset, Math.Min(4, data.Length - offset)).ToArray());
+
+        var assembler = new BacnetSegmentAssembler(7, BacnetConstants.ServiceReadProperty);
+        byte[]? rebuilt = null;
+        var ackCount = 0;
+
+        for (var s = 0; s < chunks.Count; s++)
+        {
+            var more = s < chunks.Count - 1;
+            var segment = MakeSegment(7, BacnetConstants.ServiceReadProperty, s, more, chunks[s]);
+            var accepted = assembler.TryAccept(segment, out var step);
+            t.Ok(accepted, $"segment {s} is accepted ({step.Error})");
+
+            if (more)
+            {
+                t.Ok(!step.Complete, $"segment {s} is not complete");
+                t.Equal(Hex(BacnetSegments.BuildSegmentAck(7, s)), Hex(step.AckToSend!),
+                    $"segment {s} is acknowledged with its own sequence");
+                ackCount++;
+            }
+            else
+            {
+                t.Ok(step.Complete, "the last segment completes the response");
+                rebuilt = step.Reassembled;
+            }
+        }
+
+        t.Ok(ackCount > 0, "at least one SegmentACK was requested");
+        t.Equal(Hex(original), Hex(rebuilt!), "reassembly restores the original complex-ack byte for byte");
+
+        var parsed = BacnetApdu.ParseReadProperty(rebuilt!, expectedInvokeId: 7);
+        t.Ok(parsed.Ok, $"the reassembled ack parses ({parsed.Describe})");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task SegmentedAckRejectsGap(TestContext t)
+    {
+        var assembler = new BacnetSegmentAssembler(7, BacnetConstants.ServiceReadProperty);
+        t.Ok(assembler.TryAccept(MakeSegment(7, BacnetConstants.ServiceReadProperty, 0, true, new byte[] { 0x01 }),
+            out _), "the first segment is accepted");
+
+        var accepted = assembler.TryAccept(
+            MakeSegment(7, BacnetConstants.ServiceReadProperty, 2, false, new byte[] { 0x02 }), out var step);
+        t.Ok(!accepted, "a sequence gap is rejected");
+        t.Contains(step.Error!, "out of order", "the error names the sequence problem");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task SegmentedAckRejectsOversize(TestContext t)
+    {
+        var assembler = new BacnetSegmentAssembler(7, BacnetConstants.ServiceReadProperty, maxBytes: 4);
+        var accepted = assembler.TryAccept(
+            MakeSegment(7, BacnetConstants.ServiceReadProperty, 0, true, new byte[] { 1, 2, 3, 4, 5 }), out var step);
+
+        t.Ok(!accepted, "a segment beyond the reassembly limit is rejected");
+        t.Contains(step.Error!, "limit", "the error names the byte limit");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task SegmentedAckRejectsWrongInvoke(TestContext t)
+    {
+        var assembler = new BacnetSegmentAssembler(7, BacnetConstants.ServiceReadProperty);
+        var accepted = assembler.TryAccept(
+            MakeSegment(8, BacnetConstants.ServiceReadProperty, 0, false, new byte[] { 0x01 }), out var step);
+
+        t.Ok(!accepted, "a segment for another request is rejected");
+        t.Contains(step.Error!, "invoke-id", "the error names the invoke-id");
+
+        return Task.CompletedTask;
+    }
+
+    private static byte[] MakeSegment(
+        byte invokeId, byte service, int sequence, bool moreFollows, ReadOnlySpan<byte> payload)
+    {
+        var segment = new byte[5 + payload.Length];
+        segment[0] = (byte)(BacnetConstants.ApduComplexAck | BacnetConstants.ApduSegmented |
+                            (moreFollows ? BacnetConstants.ApduMoreFollows : 0));
+        segment[1] = invokeId;
+        segment[2] = service;
+        segment[3] = (byte)sequence;
+        segment[4] = 1; // proposed window size
+        payload.CopyTo(segment.AsSpan(5));
+        return segment;
     }
 
     private static Task TagsRoundTrip(TestContext t)
