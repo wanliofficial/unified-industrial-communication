@@ -550,6 +550,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/facon`（永宏 FACON 内存从站）测试：覆盖率由 70.6% 提升到
+  **97.4%**（仅剩 6 条结构性不可达），并用 **99 个变异体**验证测试有效性
+  （**87 个变红**，12 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增
+  `server_more_test.go`（28 个用例，975 行），不改既有 `server_test.go`。测试分三层：
+  真实 TCP 回环（自建 raw 客户端按 STX/ETX 切帧，含噪声前缀、粘包、超长帧断链）
+  覆盖线上语义；进程内直接调用覆盖驱动永远发不出的坏帧/坏地址/坏计数；stub
+  `net.Conn` 注入 `handle` 覆盖「应答写失败」「非 EOF 读错误」这两条真实 socket
+  上不可确定性触发的路径。
+  - **生命周期与站号**：非法站号（255 / 1000 / 负数）与监听地址不可用均在建站期
+    报错；广播站号 0 合法；`Close` 之后端口不再接受连接；只有本机站号的请求被
+    应答且响应回显本机站号（HEX）；一个空闲连接不会堵住 accept 循环。
+  - **位区（44/45）**：按点号读写往返；计数 `00H`=256 点（读/写各一条，首尾置位
+    中间全 0）；坏计数即便正文凑满 256 点也必须立即拒绝（不能被长度守卫兜底）。
+  - **字区（46/47）**：`D`（1 字母+5 位）与 `RT`（2 字母+4 位）定长 6 字符地址往返，
+    字高字节在前；位区加 `W` 前缀按字寻址（`WY0000`），一个字=16 个连续接点打包，
+    第 n 位=点号 `addr*16+n`，字 2 从 M32 起而非 M16 起。
+  - **状态与控制（40/41）**：概略状态回 `000000`；RUN/STOP 只收单个 `0`/`1`；
+    未知命令回 `4` 且原样回显命令码。
+  - **坏正文**：20 条坏帧/坏地址/坏计数分别回 `2`（格式）/`A`（地址）；坏 LRC
+    本站回 `4`、外站静默；过短帧与非法站号文本静默。
+  - **纯函数守卫**：`readBits`/`writeBits`/`wordAt`/`setWordAt`/`parseWordHead`/
+    `decodeWords`/`parseStationOf`/`commandOf` 的越界、负地址、非十六进制、短帧
+    入参直接构造并断言拒绝。
+  - **6 条结构性不可达**：`respond` 里 `BuildErrorResponse`/`BuildResponse` 失败
+    （站号已合法、读应答最长 257 字符 < 500 上限）；`execute` 里 `readBits`/
+    `writeBits`/`wordAt`/`setWordAt` 失败（`execute` 已校验起点非负、计数在界内，
+    这些防御分支从线上不可达）。
+  - **12 个 NOT_CAUGHT 理由**：`sw-guard`/`w-guard`（未知区 Lookup 返回零值 Area，
+    Kind=Bit，被下一个区种类守卫挡住，等价）；`handle-eof-log`（仅 debug 日志）；
+    `handle-skip`（站号不符时写空切片是 no-op）；`resp-perr-guard`（取站号失败时
+    st=0 仍不等于本机站号）；`pso-trim`（两位站号 TrimSpace 等价）；其余 6 条
+    （`resp-berr-guard`/`resp-builderr-guard`/`exec-read-bits`/`exec-write-bits`/
+    `exec-words-wordat`/`exec-writewords-set`）即上述结构性不可达。
 - 补强 `internal/sim/mewtocol`（松下 Mewtocol 计算机链接内存从站）测试：覆盖率由
   70.0% 提升到 **98.5%**（仅剩 3 条结构性不可达），并用 **99 个变异体**验证测试
   有效性（**93 个变红**，6 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增
