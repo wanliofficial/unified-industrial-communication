@@ -13,7 +13,7 @@ namespace Uic.Codec.Bacnet;
 ///
 /// 帧格式按 ASHRAE 135 来，不做「自定义但两端一致」的简化：
 /// 确认请求必须带 invoke-id（对面按它配对响应），服务参数必须带上下文标签
-/// （对象标识符是 [0]、属性标识符是 [1]、属性值是 [2] 或 [3] 的构造类型）。
+/// （对象标识符是 [0]、属性标识符是 [1]、数组索引是 [2]、属性值是 [3] 的构造类型）。
 /// 省掉这些的项目在现场表现为「能发出去，但设备不认」——是最难查的一类问题。
 ///
 /// 明确不支持：分段（segmented）、ReadPropertyMultiple、COV、写优先级。
@@ -27,8 +27,11 @@ public static class BacnetApdu
     private const int ContextObjectId = 0;
     private const int ContextPropertyId = 1;
 
-    /// <summary>ReadProperty-ACK 的属性值 [2]、WriteProperty-Request 的属性值 [3]。</summary>
-    private const int ContextReadValue = 2;
+    /// <summary>
+    /// 上下文标签：ReadProperty-ACK 的属性值 [3]（[2] 是可选 array index）、
+    /// WriteProperty-Request 的属性值 [3]。
+    /// </summary>
+    private const int ContextReadValue = 3;
     private const int ContextWriteValue = 3;
 
     // ------------------------------------------------------------------
@@ -315,7 +318,7 @@ public static class BacnetApdu
             return AckResult.Failure($"complex-ack property identifier has implausible length {propertyLength}");
         i += 1 + propertyLength;
 
-        // [2] 属性值：打开标签 + 应用标签值 + 关闭标签。
+        // [3] 属性值：打开标签 + 应用标签值 + 关闭标签。
         if (i >= apdu.Length || apdu[i] != BacnetConstants.ContextTagOpening(ContextReadValue))
             return AckResult.Failure("complex-ack has no open tag for the property value");
         i += 1;

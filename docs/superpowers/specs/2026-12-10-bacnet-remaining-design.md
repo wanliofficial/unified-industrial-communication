@@ -72,8 +72,8 @@
 - **SubscribeCOVProperty**（按单个属性订阅）；本版按对象订阅，通知里按属性匹配。
 - **ConfirmedCOVNotification**；订阅时 `issueConfirmedNotifications=false`，只处理 Unconfirmed。
 - **事件/告警通知**（UnconfirmedEventNotification）、`SubscribeCOVPropertyMultiple`。
-- **分段请求**：主站发出的请求永远不分段；`max-segments-accepted` 保持 `0x04`（规范解码为
-  「最多 64 段、最大 APDU 1024」），只做**响应侧**重组。
+- **分段请求**：主站发出的请求永远不分段；`max-segments-accepted` 保持 `0x04`（第 2 字节
+  高 3 位 = 0，表示段数未指定；低 4 位 = 4，表示最大 APDU 1024），只做**响应侧**重组。
 - **跨 BACnet 路由器**：NPDU 控制字节仍固定 0；带 DNET/SNET 的报文明确拒绝。
 - **COV 接入调度器**：`ISubscriptionSession` 可用且有回环用例，但 `DeviceActor` 仍按周期轮询。
 - **断线自动重订阅的无限重试**：链路重建时尽力重订阅一次；失败则清空订阅状态并停止投递，

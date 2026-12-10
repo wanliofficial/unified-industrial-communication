@@ -19,6 +19,7 @@ internal static class BacnetCodecTests
         tests.Add(new TestCase("bacnet/bvlc_npdu_wrapping", BvlcNpduWrapping));
         tests.Add(new TestCase("bacnet/read_property_frame", ReadPropertyFrame));
         tests.Add(new TestCase("bacnet/read_property_ack_parses_value", ReadPropertyAckParsesValue));
+        tests.Add(new TestCase("bacnet/read_property_ack_value_tag_is_three", ReadPropertyValueTagIsThree));
         tests.Add(new TestCase("bacnet/read_property_ack_rejects_wrong_invoke_id", AckRejectsWrongInvokeId));
         tests.Add(new TestCase("bacnet/error_class_maps_to_kind", ErrorClassMapsToKind));
         tests.Add(new TestCase("bacnet/segmented_ack_is_unsupported", SegmentedAckIsUnsupported));
@@ -120,6 +121,31 @@ internal static class BacnetCodecTests
 
         var decoded = BacnetTags.DecodeValue(tag, body, DataType.Float);
         t.Equal(42.5d, decoded.AsNumber(), "the value round-trips");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// ReadProperty-ACK 的属性值必须是上下文标签 [3]（真实设备与 ASHRAE 135 的样例一致）。
+    ///
+    /// 回归点：把值标签写回 [2] 时，本实现与自家从站一起错、回环全绿，只有这条黄金帧会当场红。
+    /// 黄金帧按规范字段手算：30 07 (ComplexAck/invoke 7) 0C (服务 ReadProperty)
+    /// 0C 00000001 ([0] analog-input:1) 19 55 ([1] present-value) 3E ([3] 打开标签)
+    /// 44 422A0000 (real 42.5) 3F ([3] 关闭标签)。
+    /// </summary>
+    private static Task ReadPropertyValueTagIsThree(TestContext t)
+    {
+        var id = new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 1);
+        var value = BacnetTags.EncodeValue(DataValue.Number(DataType.Float, 42.5), DataType.Float);
+        var ackApdu = BacnetApdu.BuildReadPropertyAck(7, id, BacnetConstants.PropertyPresentValue, value);
+
+        t.Equal("30070C0C0000000119553E44422A00003F", Hex(ackApdu),
+            "read-property-ack closes the value with context tag 3, not 2");
+        t.Equal(BacnetConstants.ContextTagOpening(3), ackApdu[^7], "the opening tag is [3]");
+
+        var parsed = BacnetApdu.ParseReadProperty(ackApdu, expectedInvokeId: 7);
+        t.Ok(parsed.Ok, $"the ack parses ({parsed.Describe})");
+        t.Equal("44422A0000", Hex(parsed.ValueWithTag!), "the value is intact");
 
         return Task.CompletedTask;
     }
@@ -267,10 +293,10 @@ internal static class BacnetCodecTests
 
     private static Task IAmParsesDeviceInstance(TestContext t)
     {
-        // I-Am：10 10 (未确认/服务码) + 0C 000003E9 (设备对象标识符，实例 1001)
+        // I-Am：10 00 (未确认/服务码 I-Am=0) + 0C 000003E9 (设备对象标识符，实例 1001)
         //       + 21 04 (max-apdu 枚举码 4 = 1024 字节) + 21 00 (vendor 0)。
         var iAm = BacnetApdu.BuildIAm(deviceInstance: 1001);
-        t.Equal("10100C020003E921042100", Hex(iAm), "i-am frame matches the wire format");
+        t.Equal("10000C020003E921042100", Hex(iAm), "i-am frame matches the wire format");
         t.Ok(BacnetApdu.IsIAm(iAm), "recognised as an I-Am");
         t.Equal(1001, BacnetApdu.ParseIAmDeviceInstance(iAm), "device instance comes from the object id");
 

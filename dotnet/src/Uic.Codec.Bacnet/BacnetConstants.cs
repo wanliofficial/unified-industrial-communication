@@ -72,7 +72,13 @@ public static class BacnetConstants
 
     // ---- 服务选择码（confirmed / unconfirmed service choice）----
     public const byte ServiceWhoIs = 0x08;
-    public const byte ServiceIAm = 0x10;
+
+    /// <summary>
+    /// I-Am 的未确认服务选择码。Who-Is = 8、I-Am = 0：真实设备回的 I-Am 是
+    /// <c>10 00 …</c>。写成 0x10 只与自家从站互洽，对真实设备会永远等不到探活响应。
+    /// </summary>
+    public const byte ServiceIAm = 0x00;
+
     public const byte ServiceReadProperty = 0x0C;
     public const byte ServiceWriteProperty = 0x0F;
 
