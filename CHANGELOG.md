@@ -557,6 +557,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   `Holding`/`Discrete`（高位 base、多值预置、未预置读零、置位/清位）、建站失败分支、
   以及 `Close` 真的关掉监听（关闭后向该地址拨号必失败）。size 固定 65536 以覆盖维控
   X base 57344 的高位段——把 size 缩到 1024 的变异体被高位读回用例抓住。
+- 补强 `internal/sim/xinje`（信捷高位 base 薄封装从站）测试：覆盖率由 72.7% 提升到
+  **100%**，用 **9 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
+  新增 `server_more_test.go`（3 个用例，78 行），不改既有 `server_test.go`。既有端到端
+  回环（XD/XC 两套 base）已覆盖 SetHolding/SetCoil/SetDiscrete 的**写入**；本轮补齐
+  另一半契约：读回接口 `Holding`/`Discrete`（高位 base、多值预置、未预置读零、置位/
+  清位）、建站失败分支、以及 `Close` 真的关掉监听（关闭后向该地址拨号必失败）。size
+  固定 65536 以覆盖信捷 XD X base 20480 的高位段——把 size 缩到 1024 的变异体被高位
+  读回用例抓住。
 - 补强 `internal/sim/coap`（内置 CoAP 服务端）测试：覆盖率由 72.6% 提升到
   **97.7%**（仅剩 7 条结构性不可达），并用 **108 个变异体**验证测试有效性
   （**99 个变红**，9 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增
