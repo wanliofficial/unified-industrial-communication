@@ -16,7 +16,7 @@ namespace Uic.Sim.Bacnet;
 /// </summary>
 public sealed class BacnetSlaveModel
 {
-    private readonly ConcurrentDictionary<(int Type, int Instance, int Property), byte[]> _values = new();
+    private readonly ConcurrentDictionary<(int Type, int Instance, int Property, int ArrayIndex), byte[]> _values = new();
 
     /// <summary>设备实例号（I-Am 里声明的 device 对象实例）。</summary>
     public int DeviceInstance { get; set; } = 1001;
@@ -24,22 +24,49 @@ public sealed class BacnetSlaveModel
     /// <summary>已处理的请求数。用例用它断言「确实走到从站了」。</summary>
     public int RequestCount;
 
+    /// <summary>最近一次写入的数组索引（<c>-1</c> = 整段）。用例据此断言「写到了哪个元素」。</summary>
+    public int LastWriteArrayIndex { get; set; } = -1;
+
+    /// <summary>最近一次写入的写优先级（<c>0</c> = 未指定）。</summary>
+    public int LastWritePriority { get; set; }
+
     public void Set(int objectType, int instance, int property, DataValue value, DataType dataType)
-        => _values[(objectType, instance, property)] = BacnetTags.EncodeValue(value, dataType);
+        => SetElement(objectType, instance, property, -1, value, dataType);
+
+    /// <summary>种一个数组元素。<c>-1</c> 等价于 <see cref="Set"/>（整段）。</summary>
+    public void SetElement(
+        int objectType, int instance, int property, int arrayIndex, DataValue value, DataType dataType)
+        => _values[(objectType, instance, property, arrayIndex)] = BacnetTags.EncodeValue(value, dataType);
 
     /// <summary>直接放一个已编码的值（用例里断言字节级行为时用）。</summary>
     public void SetRaw(int objectType, int instance, int property, ReadOnlySpan<byte> valueWithTag)
-        => _values[(objectType, instance, property)] = valueWithTag.ToArray();
+        => SetRawElement(objectType, instance, property, -1, valueWithTag);
+
+    public void SetRawElement(
+        int objectType, int instance, int property, int arrayIndex, ReadOnlySpan<byte> valueWithTag)
+        => _values[(objectType, instance, property, arrayIndex)] = valueWithTag.ToArray();
 
     public bool TryGet(int objectType, int instance, int property, out byte[] valueWithTag)
-        => _values.TryGetValue((objectType, instance, property), out valueWithTag!);
+        => TryGet(objectType, instance, property, -1, out valueWithTag);
+
+    public bool TryGet(int objectType, int instance, int property, int arrayIndex, out byte[] valueWithTag)
+        => _values.TryGetValue((objectType, instance, property, arrayIndex), out valueWithTag!);
 
     public void Remove(int objectType, int instance, int property)
-        => _values.TryRemove((objectType, instance, property), out _);
+        => _values.TryRemove((objectType, instance, property, -1), out _);
 
-    /// <summary>对象是否存在（任取一个属性）。用于区分「对象不存在」与「属性不存在」。</summary>
+    /// <summary>对象是否存在（任取一个属性/索引）。用于区分「对象不存在」与「属性不存在」。</summary>
     public bool ObjectExists(int objectType, int instance)
         => _values.Keys.Any(k => k.Type == objectType && k.Instance == instance);
+
+    /// <summary>属性是否存在（整段或任一元素）。</summary>
+    public bool PropertyExists(int objectType, int instance, int property)
+        => _values.Keys.Any(k => k.Type == objectType && k.Instance == instance && k.Property == property);
+
+    /// <summary>属性是否落成数组（存在索引 &gt;= 0 的元素）。用于区分「不是数组」与「索引越界」。</summary>
+    public bool HasArrayElements(int objectType, int instance, int property)
+        => _values.Keys.Any(k => k.Type == objectType && k.Instance == instance &&
+                                 k.Property == property && k.ArrayIndex >= 0);
 }
 
 /// <summary>
@@ -129,7 +156,17 @@ public static class BacnetSlaveHandler
                 errorClass: 2, errorCode: 9);
         }
 
+        // 可选 [2] 数组索引：请求某个元素时读元素，不带索引读整段。
+        var arrayIndex = -1;
+        if (HasContextTag(apdu, i, 2) &&
+            !TryReadContextUnsigned(apdu, ref i, 2, out arrayIndex))
+        {
+            trace = "read-property has a malformed array index";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadProperty, 2, 9);
+        }
+
         var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        if (arrayIndex >= 0) label += $" [{arrayIndex}]";
 
         if (!model.ObjectExists(objectId.Type, objectId.Instance))
         {
@@ -138,16 +175,31 @@ public static class BacnetSlaveHandler
                 errorClass: 1, errorCode: 31); // object/unknown-object
         }
 
-        if (!model.TryGet(objectId.Type, objectId.Instance, property, out var value))
+        if (model.TryGet(objectId.Type, objectId.Instance, property, arrayIndex, out var value))
+        {
+            trace = $"read {label} -> {value.Length} byte(s)";
+            return BacnetApdu.BuildReadPropertyAck(invokeId, objectId, property, arrayIndex, value);
+        }
+
+        // 整段没种 → unknown-property；请求索引但属性根本不是数组 → property-is-not-an-array；
+        // 属性是数组却缺这个元素 → invalid-array-index。三者对用户的意义不同，不能混成一个。
+        if (arrayIndex < 0 || !model.PropertyExists(objectId.Type, objectId.Instance, property))
         {
             trace = $"read {label}: unknown-property";
             return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadProperty,
                 errorClass: 2, errorCode: 32); // property/unknown-property
         }
 
-        trace = $"read {label} -> {value.Length} byte(s)";
+        if (!model.HasArrayElements(objectId.Type, objectId.Instance, property))
+        {
+            trace = $"read {label}: property-is-not-an-array";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadProperty,
+                errorClass: 2, errorCode: 42); // property/property-is-not-an-array
+        }
 
-        return BacnetApdu.BuildReadPropertyAck(invokeId, objectId, property, value);
+        trace = $"read {label}: invalid-array-index";
+        return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceReadProperty,
+            errorClass: 2, errorCode: 41); // property/invalid-array-index
     }
 
     private static byte[] HandleWriteProperty(
@@ -167,7 +219,17 @@ public static class BacnetSlaveHandler
             return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceWriteProperty, 2, 9);
         }
 
+        // 可选 [2] 数组索引：写某个元素 vs 写整段。
+        var arrayIndex = -1;
+        if (HasContextTag(apdu, i, 2) &&
+            !TryReadContextUnsigned(apdu, ref i, 2, out arrayIndex))
+        {
+            trace = "write-property has a malformed array index";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceWriteProperty, 2, 9);
+        }
+
         var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        if (arrayIndex >= 0) label += $" [{arrayIndex}]";
 
         if (!model.ObjectExists(objectId.Type, objectId.Instance))
         {
@@ -198,6 +260,7 @@ public static class BacnetSlaveHandler
             trace = "write-property value is not closed";
             return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceWriteProperty, 2, 9);
         }
+        i++;
 
         if (valueLen == 0)
         {
@@ -205,8 +268,19 @@ public static class BacnetSlaveHandler
             return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceWriteProperty, 2, 9);
         }
 
-        model.SetRaw(objectId.Type, objectId.Instance, property, apdu.Slice(start, valueLen));
-        trace = $"write {label} <- {valueLen} byte(s)";
+        // 可选 [4] 写优先级：只记录，不影响存储的值。
+        var priority = 0;
+        if (HasContextTag(apdu, i, 4) &&
+            !TryReadContextUnsigned(apdu, ref i, 4, out priority))
+        {
+            trace = "write-property has a malformed write priority";
+            return BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceWriteProperty, 2, 9);
+        }
+
+        model.SetRawElement(objectId.Type, objectId.Instance, property, arrayIndex, apdu.Slice(start, valueLen));
+        model.LastWriteArrayIndex = arrayIndex;
+        model.LastWritePriority = priority;
+        trace = $"write {label} <- {valueLen} byte(s), priority {priority}";
 
         return BacnetApdu.BuildSimpleAck(invokeId, BacnetConstants.ServiceWriteProperty);
     }
@@ -246,6 +320,31 @@ public static class BacnetSlaveHandler
         for (var n = 0; n < length; n++) value = (value << 8) | apdu[i + 1 + n];
 
         property = value;
+        i += 1 + length;
+        return true;
+    }
+
+    /// <summary>下一个字段是否是上下文标签 <paramref name="tag"/>（只嗅探标签号与 class 位，不前进）。</summary>
+    private static bool HasContextTag(ReadOnlySpan<byte> apdu, int i, int tag)
+        => i < apdu.Length
+           && (apdu[i] & BacnetConstants.ContextTagClassBit) != 0
+           && (apdu[i] >> 4) == tag;
+
+    /// <summary>[tag] 上下文标签的极小编码无符号整数（1..4 字节）。</summary>
+    private static bool TryReadContextUnsigned(
+        ReadOnlySpan<byte> apdu, ref int i, int tag, out int value)
+    {
+        value = 0;
+        if (!HasContextTag(apdu, i, tag)) return false;
+
+        var length = apdu[i] & 0x07;
+        if (length is 0 or > 4) return false;
+        if (i + 1 + length > apdu.Length) return false;
+
+        var raw = 0u;
+        for (var n = 0; n < length; n++) raw = (raw << 8) | apdu[i + 1 + n];
+
+        value = checked((int)raw);
         i += 1 + length;
         return true;
     }

@@ -25,6 +25,10 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/read_bool_and_string", ReadBoolAndString));
         tests.Add(new TestCase("bacnet/write_then_read_back", WriteThenReadBack));
         tests.Add(new TestCase("bacnet/write_array_point_is_rejected", WriteArrayPointIsRejected));
+        tests.Add(new TestCase("bacnet/read_array_element", ReadArrayElement));
+        tests.Add(new TestCase("bacnet/write_array_element_and_priority", WriteArrayElementAndPriority));
+        tests.Add(new TestCase("bacnet/read_with_priority_is_rejected", ReadWithPriorityIsRejected));
+        tests.Add(new TestCase("bacnet/array_point_with_index_is_rejected", ArrayPointWithIndexIsRejected));
         tests.Add(new TestCase("bacnet/unknown_object_is_address_error", UnknownObjectIsAddressError));
         tests.Add(new TestCase("bacnet/unknown_property_is_address_error", UnknownPropertyIsAddressError));
         tests.Add(new TestCase("bacnet/silent_device_times_out", SilentDeviceTimesOut));
@@ -65,6 +69,14 @@ internal static class BacnetLoopbackTests
 
     private static PointRef Point(string id, int objectType, int instance, int property, DataType type) =>
         new(id, AddressText.Format(PointAddress.Object(objectType.ToString(), instance, property.ToString())), type, DataFormat.ABCD, 1);
+
+    /// <summary>带数组索引/写优先级的标量点位（读/写单个元素时用）。</summary>
+    private static PointRef PointAt(
+        string id, int objectType, int instance, int property, DataType type,
+        int arrayIndex = -1, int writePriority = 0) =>
+        new(id, AddressText.Format(PointAddress.Object(
+                objectType.ToString(), instance, property.ToString(), arrayIndex, writePriority)),
+            type, DataFormat.ABCD, 1);
 
     private static Task ProbeGetsIAm(TestContext t)
     {
@@ -246,6 +258,125 @@ internal static class BacnetLoopbackTests
         t.Equal(QualityType.Exception, writes[0].Quality, "unsupported array write is reported as a failed write");
         t.Contains(writes[0].Error ?? string.Empty, "array",
             "the reason names the array limitation");
+    }
+
+    /// <summary>
+    /// 读数组元素：地址带索引时，请求要带 [2] 索引，回包索引必须与请求一致。
+    /// 元素值故意与「整段属性」不同，读错层就会拿到别的数。
+    /// </summary>
+    private static Task ReadArrayElement(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            // 索引 2 上放 7.5；索引 1 放 1.0，读错索引能立刻分辨。
+            model.SetElement(BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, 1, DataValue.Number(DataType.Float, 1), DataType.Float);
+            model.SetElement(BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, 2, DataValue.Number(DataType.Float, 7.5), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var point = PointAt("pv2", BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, DataType.Float, arrayIndex: 2);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+            t.Equal(1, samples.Count, "one sample");
+            t.Equal(QualityType.Normal, samples[0].Quality, $"read succeeded ({samples[0].Error})");
+            t.Close(7.5, samples[0].Value!.AsNumber(), 1e-6, "the addressed element, not the sibling or the array");
+        });
+    }
+
+    /// <summary>
+    /// 写数组元素并带写优先级：地址里的索引要进请求的 [2]，优先级要进 [4]。
+    /// 从站落盘后，「写到哪个元素」「优先级是多少」都必须被如实记录。
+    /// </summary>
+    private static Task WriteArrayElementAndPriority(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.SetElement(BacnetConstants.ObjectTypeAnalogOutput, 2,
+                BacnetConstants.PropertyPresentValue, 2, DataValue.Number(DataType.Float, 1), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+
+            var (channel, device) = Setup(server.Port);
+            var point = PointAt("out2", BacnetConstants.ObjectTypeAnalogOutput, 2,
+                BacnetConstants.PropertyPresentValue, DataType.Float, arrayIndex: 2, writePriority: 8);
+
+            await using var conn = Open(channel, device);
+
+            var writes = await conn.WriteAsync(new[]
+            {
+                new WriteCommand(point, DataValue.Number(DataType.Float, 1.5)),
+            }, t.Ct);
+
+            t.Equal(1, writes.Count, "one result");
+            t.Ok(writes[0].Ok, $"write accepted ({writes[0].Error})");
+
+            t.Equal(2, model.LastWriteArrayIndex, "the slave saw the element index");
+            t.Equal(8, model.LastWritePriority, "the slave saw the write priority");
+
+            t.Ok(model.TryGet(BacnetConstants.ObjectTypeAnalogOutput, 2,
+                BacnetConstants.PropertyPresentValue, 2, out var stored), "the element was stored");
+            t.Equal("443FC00000", Convert.ToHexString(stored), "real 1.5 at element 2");
+
+            // 回读用不带优先级的点：写点带第 6 段，读它会被当成点表错误（见 read_with_priority_is_rejected）。
+            var readPoint = PointAt("out2-read", BacnetConstants.ObjectTypeAnalogOutput, 2,
+                BacnetConstants.PropertyPresentValue, DataType.Float, arrayIndex: 2);
+            var samples = await conn.ReadAsync(new[] { readPoint }, t.Ct);
+            t.Equal(QualityType.Normal, samples[0].Quality, $"read back ({samples[0].Error})");
+            t.Close(1.5, samples[0].Value!.AsNumber(), 1e-6, "read back the written element");
+        });
+    }
+
+    /// <summary>
+    /// 读点带写优先级是点表错误：优先级只对写有意义，读时出现说明地址段落配错了。
+    /// 必须逐点拒绝为地址错误，而不是把第 6 段当索引发出去。
+    /// </summary>
+    private static async Task ReadWithPriorityIsRejected(TestContext t)
+    {
+        var (channel, device) = Setup(0);
+        var point = PointAt("pv-prio", BacnetConstants.ObjectTypeAnalogInput, 1,
+            BacnetConstants.PropertyPresentValue, DataType.Float, writePriority: 8);
+
+        // 拒绝发生在建链路/发帧之前（纯构造），不需要 UDP 服务器。
+        await using var conn = Open(channel, device);
+        var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+        t.Equal(1, samples.Count, "the failing point still yields a sample");
+        t.Equal(QualityType.DataTypeError, samples[0].Quality, "a read priority is an address problem");
+        t.Ok(samples[0].Value is null, "a bad sample carries no value");
+        t.Contains(samples[0].Error ?? string.Empty, "priority",
+            "the reason names the write-priority segment");
+    }
+
+    /// <summary>
+    /// 声明为数组（Count&gt;1）却又带元素索引：两者对「要几个值」的说法自相矛盾。
+    /// 必须逐点拒绝为地址错误，而不是猜一个（读整段或读第一个元素）把错值标成正常。
+    /// </summary>
+    private static async Task ArrayPointWithIndexIsRejected(TestContext t)
+    {
+        var (channel, device) = Setup(0);
+        var point = new PointRef(
+            "arr-with-index",
+            AddressText.Format(PointAddress.Object(
+                BacnetConstants.ObjectTypeAnalogInput.ToString(), 1,
+                BacnetConstants.PropertyPresentValue.ToString(), propIndex: 2)),
+            DataType.Float, DataFormat.ABCD, 1, Count: 2);
+
+        await using var conn = Open(channel, device);
+        var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+        t.Equal(1, samples.Count, "the failing point still yields a sample");
+        t.Equal(QualityType.DataTypeError, samples[0].Quality, "an array point with an index is an address problem");
+        t.Ok(samples[0].Value is null, "a bad sample carries no value");
+        t.Contains(samples[0].Error ?? string.Empty, "element index",
+            "the reason explains the array/index contradiction");
     }
 
     private static Task UnknownObjectIsAddressError(TestContext t)

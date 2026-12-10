@@ -215,15 +215,30 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 
     private async Task<RawSample> ReadPointAsync(PointRef point, CancellationToken ct)
     {
-        var objectId = BacnetObjectId.From(point.Address);
-        var property = BacnetObjectId.PropertyOf(point.Address);
+        var address = point.Address;
+        var objectId = BacnetObjectId.From(address);
+        var property = BacnetObjectId.PropertyOf(address);
         var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        if (address.PropIndex >= 0) label += $" [{address.PropIndex}]";
+
+        // 写优先级只对写有意义；读带优先级说明点表把第 6 段写错了。
+        if (address.WritePriority > 0)
+            throw DriverException.Address(Protocol, "read",
+                $"{label}: a write priority is meaningless when reading; remove the 6th address segment");
+
+        // 声明为数组的点不能再带元素索引：两者对「要几个值」的说法互相矛盾，
+        // 猜一个（读整段或读第一个元素）都会把错值标成 good。
+        if (point.IsArray && address.PropIndex >= 0)
+            throw DriverException.Address(Protocol, "read",
+                $"{label}: an array point cannot also carry an element index; " +
+                "declare a scalar point for a single element");
 
         var request = await SendRequestAsync(
-            invokeId => BacnetApdu.BuildReadProperty(objectId, property, invokeId), label, "read", ct)
-            .ConfigureAwait(false);
+            invokeId => BacnetApdu.BuildReadProperty(objectId, property, address.PropIndex, invokeId),
+            label, "read", ct).ConfigureAwait(false);
 
-        var ack = BacnetApdu.ParseReadProperty(request.Apdu, request.InvokeId);
+        // 回包的数组索引必须与请求一致：设备忽略索引回整段时，不能拿第一个元素冒充第 2 个。
+        var ack = BacnetApdu.ParseReadProperty(request.Apdu, request.InvokeId, address.PropIndex);
 
         if (!ack.Ok && ack.Kind != ErrorKind.Protocol)
             throw new DriverException(ack.Kind, Protocol, "read", $"{label}: {ack.Describe}");
@@ -294,21 +309,25 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     private async Task WritePointAsync(WriteCommand cmd, CancellationToken ct)
     {
         var point = cmd.Point;
-        var objectId = BacnetObjectId.From(point.Address);
-        var property = BacnetObjectId.PropertyOf(point.Address);
+        var address = point.Address;
+        var objectId = BacnetObjectId.From(address);
+        var property = BacnetObjectId.PropertyOf(address);
         var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        if (address.PropIndex >= 0) label += $" [{address.PropIndex}]";
 
-        // 数组点位需要「属性标识符 + 数组索引」，本实现不带索引，写下去会写到整个数组上，
-        // 设备要么报错要么只改第一个元素——两种结果都不是调用方想要的。
+        // 数组点位需要「属性标识符 + 数组索引」。声明成数组（Count>1）却没有索引时，
+        // 写下去会落在整个数组属性上：设备要么报错要么只改第一个元素，两种都不是调用方想要的。
         // 这条守卫放在建链路之前：纯构造即可拒绝，不依赖对端在线。
-        if (point.IsArray)
+        if (point.IsArray && address.PropIndex < 0)
             throw DriverException.Unsupported(Protocol, "encode",
-                $"{label}: writing arrays is not supported by this build; write a scalar point instead");
+                $"{label}: writing a whole array is not supported by this build; " +
+                "write a scalar point or address a single element");
 
         var valueWithTag = BacnetTags.EncodeValue(cmd.Value, point.DataType);
 
         var request = await SendRequestAsync(
-            invokeId => BacnetApdu.BuildWriteProperty(objectId, property, valueWithTag, invokeId),
+            invokeId => BacnetApdu.BuildWriteProperty(
+                objectId, property, address.PropIndex, address.WritePriority, valueWithTag, invokeId),
             label, "write", ct).ConfigureAwait(false);
 
         var ack = BacnetApdu.ParseSimpleAck(
