@@ -550,6 +550,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/enip`（EtherNet/IP CIP 显式报文内存从站）测试：覆盖率由
+  56.2% 提升到 **99.5%**（仅剩 2 条结构性不可达），并用 **96 个变异体**验证测试
+  有效性（**93 个变红**，3 个如实记 NOT_CAUGHT 并给出等价理由，0 个 COMPILE）。
+  新增 `server_more_test.go`（13 个用例，667 行），不改既有 `server_test.go`：
+  - **配置与生命周期**：默认地址 `NewServer("")`、端口冲突时监听错误透传、
+    `SetFragmentSize` 非法值钳到 1、`Tag` 未知标签、`SetString` 容量/越界报错、
+    `Close` 幂等（通道关闭不 panic，底层监听第二次关闭返回 use-of-closed）、
+    `SetTag` 拷贝入参与 `Tag` 返回副本（外部改写不穿透内部状态）。
+  - **后台 tick**：counter 每秒自增；删点后 tick 不空指针。
+  - **Write Tag（0x0C）错误分支**：非符号路径、头不足、零元素、未知标签、
+    STRING 数据不足（0x13）。
+  - **分片读（0x52）**：整段、恰好等于帧长不误判、调小帧后首片 0x06/末片 0x00、
+    短数据、零元素、未知、超元素、STRING count≠1、偏移越界、非符号路径、零宽类型。
+  - **分片写（0x53）**：一次写满、两片写（0x06→0x00）、STRING 写、短数据、
+    零元素、空负载、未知、类型不符、STRING count≠1、超元素、偏移越界、非符号路径。
+  - **Class 3 连接**：Forward Open（OT/TO=0 由从站分配、OT 非 0 保留、TO=0xFFFFFFFF
+    分配、Large Forward Open）、已连接通道读标签、未知/已关闭连接回 CIP 0x07
+    （含服务码不可解析时）、Forward Close 按序列号释放、短 Open/Close 回 0x03。
+  - **封装层错误**：注册体不足 4 字节（0x69）、未注册会话发 UnitData（0x64）、
+    坏 CPF 体（0x03，RRData/UnitData 各一）、CIP 请求截断（dispatch 0x03）、
+    单条应答超过封装上限时 RRData/UnitData 都回 0x03、Multiple 的条目表校验
+    （短/零条/超 32/表截断/偏移越 table/非单调）、`mustPacket`/`mustReply` 在
+    超长/奇对齐时返回 nil。
+  - **结构性不可达 2 条**：`handle` 的 `ParseHeader` 错误分支（`io.ReadFull`
+    恰好读满 24 字节，`ParseHeader` 只在 <24 时报错，永不触发）；`multiple` 的
+    `end < start || end > len`（偏移已校验落在 [tableEnd, len] 且非递减，
+    `end` 只可能是下一个偏移或 len，恒满足 start ≤ end ≤ len）。
+  变异体覆盖：默认地址/开关/帧长/默认标签、tick 条件与自增、SetTag 校验与名字
+  归一化、Tag/SetString 拷贝与错误、handle 的 continue 与写、respond 的会话校验/
+  版本/注册/注销/未知连接/错误码、dispatch 的服务映射与多服务开关、readTag/
+  readFrag/writeFrag/writeTag 的路径/长度/元素数/类型/偏移/分片状态、ForwardOpen
+  的 ID 分配与 links 落表、ForwardClose 的序列号与删除、Multiple 的条数/表/偏移/
+  汇总偏移——每个变体各自变红、还原复绿（93/96）。剩余 3 个 NOT_CAUGHT 是等价
+  变异：`st-size`/`rt-size`/`rf-size` 把 `size <= 0` 改成 `size < 0`，而
+  `TypeSize` 对不支持类型返回 -1（从不为 0），两种条件在任何输入下结果相同。
 - 补强 `internal/sim/dnp3`（IEEE 1815 内存从站）测试：覆盖率由 34.7% 提升到
   **96.0%**（453 语句仅剩 18 条结构性不可达），并用 **159 个变异体**验证测试
   有效性（**159 个全部变红**，0 个 NOT_CAUGHT、0 个 COMPILE）。新增
