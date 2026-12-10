@@ -550,6 +550,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/driver/dnp3`（IEEE 1815 主站）测试：覆盖率由 75.9% 提升到
+  **98.6%**（590 语句仅剩 8 条不可达/防御性语句），并用 **320 个变异体**验证测试
+  有效性（**302 个变红** =「测试真的抓住」，18 个如实记 NOT_CAUGHT 并逐条给出
+  等价/不可达理由，0 个 COMPILE）。新增 `driver_more_test.go`（70 个用例，2841 行）：
+  - **脚本链路与脚本从站**：`scriptConn` 实现 `net.Conn`（读/写错误、关闭计次、字节
+    按块推进，`Read` 逐块返回以便构造「同一段里先坏后好」），`station` 用真实
+    `codec/dnp3` 收/组帧，可按脚本回 NACK / 不支持 / 静默 / 错应用序号 / 只回链路
+    ACK / 不回用户数据 ACK / 复位 ACK 延迟，并记录「主站到底发了什么」：链路功能码
+    序列、transport 序号、应用序号、确认序号、最近一次 DirectOperate 对象区。
+  - **元数据与配置**：`Meta` 全字段（能力矩阵、枚举、必填、默认值、Scope），
+    `AreaNames`/`normalizeArea`（大小写/空白/别名）、`checkLinkAddr` 边界、
+    `durationLabel`（默认值、前后空白、不可解析与「非正值」分开报错、0s 拒绝）、
+    `buildPlans`（非寄存器寻址、未知区域且点名允许取值、24 位上限，以及
+    `0xFFFF/0x10000/0xFFFFFF` 全部接受、同一对象多类型共享 `byKey`）、`checkDataType`。
+  - **Open**：地址缺端口补 20000、非 tcp、空地址、非法 unitId/masterAddress、
+    主站与从站地址相同、默认 `masterAddress` 与 `" 7 "` 去空白、点表错误在拨号前
+    以 `ErrAddress` 失败、`TimeoutOrDefault` 透传、`eventPoll/integrityPoll` 下限与
+    相对大小、拨号失败（文案由本层写出目的地址，用 `*driver.OpError.Msg` 钉住）、
+    握手矩阵（ACK / NACK / 不支持 / 静默 / 陈旧 ACK 必须被排空）、
+    **复位 ACK 延迟 300ms 仍能建链**（握手预算是单步超时的数倍）、
+    Enable Unsolicited 被拒/失败只告警、建链失败必须关掉本次拨出的套接字。
+  - **Read / 点位表**：未配置点（`ErrAddress` + `not configured`）、从未收到
+    （点名 `area[index]` + class 0 提示）、坏质量点、已关闭与链路错误两种降级
+    （值保留、质量改 stale、错误可重试并说明「链路已断」）、取消的 context、
+    `degradeSamples` 只覆盖无错误样本。
+  - **值转换与品质**：`convertObject` 全矩阵（bool/uint64/int64/float64/CROB ×
+    bool/数值/字符串，双点量「分/合/中间态」，双点**事件组** 4 与静态组 2 同规则，
+    未知线上值类型判 bad）、`qualityOf`（无品质位为 good 的协议依据、ONLINE/
+    COMM_LOST/RESTART/强置/Chatter/RefErr、二进制与双点量状态位不当品质）、
+    `worse` 全序、`boolOf`/`numericOf`、`analogFitsWire` 四变体边界、`iinError`、
+    `commandEchoError`（CROB 状态内嵌、组 41 的 CommandStatus、缺回显/畸形回显/
+    拒绝且点名索引与状态码）。
+  - **报文层不变量**：主站每条用户数据都是「确认用户数据」帧（不是无确认数据），
+    transport 序号逐条递增并 6 位回绕，应用序号 1..12 逐条递增（16 进制回绕），
+    CON 响应的确认必须回同一序号；一段字节里坏 CRC 帧之后的好帧必须被继续消费
+    （且坏帧计数正好 1）；跨 transport 分片的正常响应不得留下坏帧计数；
+    `Observed()` 保留线上真实组号/变体并排序，`Dropped()`/`IIN()` 初值与更新。
+  - **Write**：只读区（点名可写区）、非寄存器寻址、未知区域、binary/analog 值类型
+    错误、模拟量四个变体与线格式（用 `ParseObjects` 断言发出去的 variation 与点位
+    类型一致）、成功落表（下一次 Read 不能读到旧值）与 `QualityGood`、越界值拒绝、
+    CROB/模拟量被拒（点名索引与状态码）、request 失败（超时/断连/写失败/无链路）
+    的分类与 `WriteResult{OK:false, Err}` 保留真实原因、`writeFailed` 的 quality 映射。
+  - **链路层**：`waitAck` 的 ACK/LINK_STATUS/NACK/不支持/意外功能码/3s 预算/
+    context/关闭，复位与探活必须点名操作（`reset-link`/`test-link`）并在等待前
+    排空陈旧 ACK，`checkLink` 三态与可重试性，`setLink` 关闭旧链路并清 `linkErr`，
+    `failOn` 只对当前链路生效，`readLoop` 的二级帧/主动帧/坏帧/panic 收敛，
+    `request` 的序号配对与错误分类、`deliver` 的满通道丢弃、断链退避
+    （首次 ~200ms、失败后翻倍）与恢复后重新建链、`Close` 幂等且关闭底层 socket、
+    `Probe` 复用握手路径。
+  变异体覆盖：配置解析与文案、24 位索引阈值与 `byKey` 追加、转换分支的 +/-1 与
+  布尔取反、品质位掩码与态势位、模拟量变体映射与范围、CROB 控制码、序号掩码与
+  transport/应用序号递增、坏帧计数与 `continue`、request 的 seq 过滤与错误类别、
+  waitAck 的功能码分流与文案、复位/探活操作名与排空、退避基数与倍增、Read 的
+  closed/linkErr 文案与可重试性、Write 的落表与结果字段、`Close` 的 socket 释放、
+  握手预算 `3*timeout`——每个变体各自变红、还原复绿。
+  剩余 18 个 NOT_CAUGHT 逐条理由：
+  - **等价（常量同值）**：`open-eventpoll`（`defaultEventPoll` 就是 `time.Second`）、
+    `open-integrity`（`defaultIntegrityPol` 就是 `5*time.Minute`）。
+  - **等价（冗余守卫/双重过滤）**：`open-connect-close`（`connect` 的每条可达失败
+    路径都已自行关 socket，Open 的 Close 幂等冗余）、`deliver-seq`（`request` 接收侧
+    再按序号过滤，投递侧判据只决定「错误序号是否进通道」）、`failon-guard`
+    （`Close` 已把 `link` 置 nil，`c.link == nc` 恒假）、`isClosed`（两个调用点后面
+    的 `failOn` 另有 `link==nc && !closed` 双重守卫）、`drainacks`（通道容量为 1，
+    「只排一次」与「排空」等价）、`poll-ctx`/`intpoll-ctx`（外层 ctx 只包一次
+    `request`，其内部 `c.timeout` 定时器先到）、`quality-binary-mask`
+    （`FlagState` 不在品质判据里，置位/清位对结果恒等）、`boolof-fail`
+    （`ok=false` 时第一位被调用方丢弃）、`fits-v3-inf`/`fits-v3-nan`（±Inf/NaN 与
+    `MaxFloat32` 比较恒 false，去掉显式判据结果不变）。
+  - **不可达**：`apply-skip-area`（`areaOfGroup` 覆盖 `ParseObjects` 会产出的全部
+    组；组 50/51/52 不产生对象，未知组在解析阶段已报错）、`intpoll-classes`
+    （`ClassObjects(0)` 常量合法）、`writefailed-default-q`（`request` 只返回
+    Timeout/Disconnected，default 分支是将来新增错误类别的兜底）。
+  - **时序不可稳定构造**：`open-linkack-cap`（容量 1→0 的差别只在「二级帧恰好落在
+    `writeCtrl` 返回与 `waitAck` select 之间」的微秒窗口；发送端是 `select/default`
+    不会阻塞，需注入钩子才能稳定命中）。
+  - **冗余存储**：`apply-cache-group`（`cachedValue.group/variation` 目前只写不读，
+    没有访问器或诊断输出消费该字段；若将来诊断页读取它，应补一条真正的用例）。
+  不可达语句 8 条：`connect` 两处 `ClassObjects` 错误返回（字面量 0/1/2/3 合法）、
+  `request` 的错序号 `continue`（`deliver` 已按 `pendingSeq` 过滤）、
+  `integrityPollNow` 的 `ClassObjects(0)` 错误、`writeOne` 的 `CROBObjects`/
+  `AnalogOutputObjects` 错误（索引限定词与 count=1 恒合法）、`commandEchoError` 的
+  CROB 类型断言 `!ok` 与组 41 `!HasCmdStatus`（`ParseObjects` 对这两组恒置对应字段，
+  构造不出来）。如实记录、不强行凑覆盖。
 - 补强 `internal/driver/iec101`（FT1.2 串行主站）测试：覆盖率由 73.0% 提升到
   **99.8%**（457 语句仅剩 1 条不可达语句），并用 **242 个变异体**验证测试有效性
   （**241 个变红** =「测试真的抓住」，1 个如实记 NOT_CAUGHT = 等价变异体，
@@ -2503,6 +2586,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
   1 个变异体（0o600→0o644）先编译通过再变红。
 
 ### Fixed
+- **DNP3 主站把链路层 ACK 组成了主帧（PRM=1），等于每次确认都重发一次「复位链路」**：
+  `internal/driver/dnp3/driver.go` 的 `writeLink` 恒把 `ControlDir|ControlPrm` 拼进控制
+  字节，而二级帧（ACK / LINK_STATUS）必须清 PRM。PRM=1、FC=0 在 IEEE 1815 里是「复位
+  链路」：从站收到主站的确认时会当成又一次复位请求并回一条 ACK，主站这边既不认也
+  不等，从站收不到对它那条确认用户数据帧的二级确认，于是反复重发同一批事件——现场
+  表现为事件层周期性重复同一组数据，或事件队列被重传占满。单元测试用的内置从站
+  （`internal/sim/dnp3`）忽略 PRM 位，所以自环回一直是绿的。新增
+  `writeSecondary`（`ControlDir|fn`，无 PRM），`handleFrame` 的 ACK 与 LINK_STATUS
+  两处改用它；测试用脚本从站按 PRM 分流主/二级帧，自环回之外的路径才验得出这一点。
 - **IEC 101 链路状态探活把「从站说忙」当成链路正常**：`internal/driver/iec101/driver.go`
   的 `requestLinkStatus` 只把单字节 `A2` 当否定确认；FT1.2 的固定帧否定确认
   （`FC=1`，即 `FCNack`）落到末尾的 `return true, nil`，被当成「链路状态正常」。

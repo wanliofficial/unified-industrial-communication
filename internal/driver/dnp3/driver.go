@@ -549,14 +549,14 @@ func (c *conn) handleFrame(nc net.Conn, f dnp3codec.Frame, re *dnp3codec.Reassem
 	switch f.Function() {
 	case dnp3codec.FuncConfirmedUserData:
 		// 从站用确认方式上送时必须回 ACK，否则它会停在那里等。
-		if err := c.writeLink(dnp3codec.FuncAck, nil); err != nil {
+		if err := c.writeSecondary(dnp3codec.FuncAck); err != nil {
 			return err
 		}
 		return c.handleApp(nc, f.Data, re)
 	case dnp3codec.FuncUnconfirmedData:
 		return c.handleApp(nc, f.Data, re)
 	case dnp3codec.FuncRequestLinkStatus:
-		return c.writeLink(dnp3codec.FuncLinkStatus, nil)
+		return c.writeSecondary(dnp3codec.FuncLinkStatus)
 	}
 	return nil
 }
@@ -736,13 +736,26 @@ func (c *conn) sendApp(payload []byte) error {
 }
 
 func (c *conn) writeLink(fn byte, data []byte) error {
+	return c.writeCtrl(dnp3codec.ControlDir|dnp3codec.ControlPrm|fn, data)
+}
+
+// writeSecondary 回一条**二级帧**（链路层 ACK / LINK_STATUS）。
+//
+// 二级帧必须清 PRM 位：PRM=1、FC=0 是「复位链路」而不是「ACK」。把 ACK
+// 组成了主帧，从站会当成又一次复位——它的链路层收不到确认，会一直重发
+// 同一条确认用户数据帧，主站这边表现为事件层反复收到同一条数据。测试用
+// 的内置从站忽略 PRM，所以自环回一直是绿的。
+func (c *conn) writeSecondary(fn byte) error {
+	return c.writeCtrl(dnp3codec.ControlDir|fn, nil)
+}
+
+func (c *conn) writeCtrl(ctrl byte, data []byte) error {
 	c.mu.Lock()
 	nc := c.link
 	c.mu.Unlock()
 	if nc == nil {
 		return driver.E(driver.ErrDisconnected, "write", c.devID, "link is closed", true, nil)
 	}
-	ctrl := byte(dnp3codec.ControlDir | dnp3codec.ControlPrm | fn)
 	raw, err := dnp3codec.EncodeFrame(ctrl, c.dest, c.src, data)
 	if err != nil {
 		return driver.E(driver.ErrInternal, "write", c.devID, err.Error(), false, err)
