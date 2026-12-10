@@ -550,6 +550,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/dnp3`（IEEE 1815 内存从站）测试：覆盖率由 34.7% 提升到
+  **96.0%**（453 语句仅剩 18 条结构性不可达），并用 **159 个变异体**验证测试
+  有效性（**159 个全部变红**，0 个 NOT_CAUGHT、0 个 COMPILE）。新增
+  `server_more_test.go`（24 个用例，1520 行），不改既有 `server_test.go`：
+  - **内存从站纯函数**：生命周期与访问器（`Addr`/`Stats`/`BadFrames`/`SetIIN`/
+    `SetAutoChange`）、`Close` 幂等并拆掉在连、`SetValue` 全区域值类型矩阵（未知区
+    区分「未配置」与「不在 switch」两段错误）、`SetFlags`、`SetPoint` 建区、`Value`/
+    `Points` 排序与拷贝、事件队列 8192 上限、`takeEvents` 的 inflight 重发与按类
+    消费、`AppConfirm` 清空、数值转换（uint32/uint16/int/int64/float32/float64 的
+    负数拒绝与越界）。
+  - **静态编码** `encodeArea`：空区、中间空洞按 0 且不把后面值前挤、索引 300 切
+    16 位限定词（stop 与 0..300 逐点）、索引 0x10000 超限整段丢弃、七类区域的组与
+    变体逐一对齐（错一个变体后面的对象全读歪）、存储 flags 残留状态位必须按当前值
+    重算（二进制状态位、双点位 6-7）。
+  - **事件编码** `encodeEvents`：全区域分组、按 index 排序、255 截断、AO 组跳过、
+    二进制与双点事件带 48 位时标而计数器与模拟量不带。
+  - **链路层真实回环**（自建 `wireClient`：真实 `net.Dial` + 真实 codec 组帧、
+    `Decoder`/`Reassembler` 收包、回 ACK）：复位/探活回二级 ACK 且地址反置、链路
+    状态、未知帧、二级帧忽略、坏帧计数与恢复（坏帧与紧跟的好帧同一次写入，坏帧后
+    仍继续消费同段好帧）、复位清传输层重组器（半条多帧报文不得跨复位拼合）。
+  - **应用层真实回环**：类 0/1/2/3 读与 CON/IIN 注入/响应序号回带、Enable/Disable/
+    Select/Operate/未知功能码、坏请求头 ParamError、空应用负载、传输乱序丢弃、
+    多 transport 分片的大响应、DirectOperate（CROB 全控制码/NUL/缺索引/非法码，
+    模拟量 4 变体/缺索引/非命令组/回显状态覆盖）、后台 tick 自动变化与停摆/删点、
+    裸 `NewServer` 默认开着自动变化。
+  - **结构性不可达 18 条**（不删实现、不强行凑覆盖，逐类记理由）：`encodeArea`
+    位图变体 1 分支 770-788（12 条）——三个位量区恒用变体 2 并提前 return，v==1
+    位图分支永不执行；`encodeEvents` 头编码错误 849-850（1 条）——列表截断到
+    ≤255，`QualIndex8` 恒合法；`handleDirectOperate` 的 5 条防御分支
+    （881-882/886-887/898-899/902-904/907-908）——`ParseObjects` 只会产出 CROB/
+    float64/int64 且变体恒在 1..4。
+  变异体覆盖：构造默认值、关闭与连接清理、统计字段串位、`SetValue` 变化判定与
+  未知区文案、`pushEventLocked` 的类压制与状态位重算/双点位位移、事件上限差一、
+  tick 条件取反与不翻转、链路握手功能码分流与 PRM/DIR、坏帧 `continue` 改 `break`、
+  重组器复位清空、应用功能码分流与统计、`respond` 的 IIN/序号回带、`buildRead`
+  类号偏移与直接组、`takeEvents` inflight 与队列消费、`encodeArea` 每区组/变体/
+  限定词与值语义、`encodeEvents` 排序/截断/时标、DirectOperate 回显与状态、
+  applyCROB/applyAnalog 控制码与事件、数值/浮点转换分支、`Value`/`Points`/缺省守卫
+  ——每个变体各自变红、还原复绿（159/159）。
 - 补强 `internal/driver/dnp3`（IEEE 1815 主站）测试：覆盖率由 75.9% 提升到
   **98.6%**（590 语句仅剩 8 条不可达/防御性语句），并用 **320 个变异体**验证测试
   有效性（**302 个变红** =「测试真的抓住」，18 个如实记 NOT_CAUGHT 并逐条给出
