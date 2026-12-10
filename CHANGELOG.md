@@ -550,6 +550,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/coap`（内置 CoAP 服务端）测试：覆盖率由 72.6% 提升到
+  **97.7%**（仅剩 7 条结构性不可达），并用 **108 个变异体**验证测试有效性
+  （**99 个变红**，9 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增
+  `server_more_test.go`（21 个用例，513 行），不改既有 `server_test.go`。既有测试
+  已覆盖 GET/PUT/POST、CON/NON、去重、Block2、发现、分离响应、RST 主路径；本轮
+  补齐的是此前 **0% 的 Observe（RFC 7641）整块**与一批驱动不会主动触发的边界。
+  测试走真实 UDP（复用既有 startServer/dial/send/readMsg），服务端单线程顺序收包，
+  「先读掉上一条响应、再触发下一步」保证时序，不 sleep 赌时序。
+  - **Observe 注册/通知**：GET+Observe:0 注册，首条响应带当前序号；`SetValue`
+    推送 NON 通知（递增序号、Content-Format、Max-Age、原 token）；同 peer+token
+    重注册不新增观察者；错误响应（非 2.05）不得注册。
+  - **Observe 注销**：Observe:1 注销后不再收通知；两个不同 token（含等长不同字节、
+    不同长度）观察者，注销其一保留另一个、再注销清空——覆盖 `bytesEqual` 的长度
+    不等与逐字节不等两分支。
+  - **CON 通知**：`SetNotifyConfirmable` 后通知用 CON，客户端空 ACK 被计入
+    `NotifyAcks`；`pushNotify`/`takeMID` 的 MID 回绕（0xFFFF→1）。
+  - **建站与夹具**：resolve/listen 失败均报错；`Close` 真的关 socket（二次 Close
+    报已关闭）；`Value` 的 onGet 分支；PUT 更新 Content-Format 反映到后续 GET。
+  - **Block2 边界**：noBlock2 老服务端降级（带 Block2 回 4.02、不带整包返回）；
+    坏 Block2（SZX>6、长度>3）回 4.02；客户端点名小块被钳制；小载荷未点名分块
+    不带 Block2 选项；「刚好越过末尾」的越界块回 4.02。
+  - **handle/缓存**：非请求报文被忽略不计 requests；分离响应去重重发空 ACK+CON
+    两条；去重缓存超过 1024 逐出最旧键。
+  - **7 条结构性不可达**：`pushNotify`/`handle` 里 4 处 `Encode` 失败（token 经
+    Decode 校验 ≤8、选项值合法，空 ACK 无载荷）；`build` 的 default 分支（methods
+    只含 GET/PUT/POST）；`buildContent` 的 `size<=0` 与 `EncodeBlock` 失败（size
+    恒为 16..1024 的 2 的幂）。
+  - **9 个 NOT_CAUGHT 理由**：上述 7 条不可达，另加 `serve-copy`（单线程顺序处理，
+    不拷贝收包缓冲等价）与 `serve-err`（收包循环仅在 Close 后出错，测试期内无
+    可观察差异）。
 - 补强 `internal/sim/facon`（永宏 FACON 内存从站）测试：覆盖率由 70.6% 提升到
   **97.4%**（仅剩 6 条结构性不可达），并用 **99 个变异体**验证测试有效性
   （**87 个变红**，12 个如实记 NOT_CAUGHT 并给出理由，0 个 COMPILE）。新增
