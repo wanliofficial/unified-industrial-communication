@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 using Snet.Core;
 using SnetData = Snet.Model.data;
 using SnetEnum = Snet.Model.@enum;
@@ -18,14 +19,13 @@ namespace Uic.Driver.Bacnet;
 /// <c>AddressExtendParam</c> 里装着完整 <see cref="PointRef"/>（对象类型/实例/属性都在这）。
 ///
 /// 与 TCP 驱动的关键差别在会话层：BACnet/IP 跑在 UDP 上，没有「连接」，也没有字节流
-/// 可以按长度切帧。因此不缓存会话状态（流被关就重开），每次读都发一个独立请求；
-/// 一条数据报就是一条完整报文，读完整个数据报再解析。
+/// 可以按长度切帧；一条数据报就是一条完整报文。为了让「随时到达、不与某个请求成对」的报文
+/// （I-Am、COV 通知、分段响应的后续段）也能被处理，收发不再「请求内自收」：链路一打开就起
+/// 一个常驻接收泵，按 invoke-id 把响应交给对应的在途请求，其余按类型分发。
 ///
 /// 配对错了，点位质量仍是 good、读到的却是别的点位的值——这是本驱动最重要的正确性保证。
-/// BAcnet 每个点位一个请求，没有「一个请求读多个点位」的能力（MultiRead=Unsupported）。
-///
-/// 明确不支持（与旧驱动一致，配置校验或运行期明确报错）：分段 ComplexAck、
-/// ReadPropertyMultiple / COV 订阅 / 写优先级与数组索引、跨路由器（NPDU 控制字节固定 0）。
+/// 泵只把响应交给在 <c>_pending</c> 里登记过的 invoke-id；迟到的响应（对应请求已超时移除）
+/// 一律当杂包丢弃，绝不当成下一次请求的值。
 /// </summary>
 public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 {
@@ -33,9 +33,28 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 
     private readonly BacnetBasics _basics;
 
+    /// <summary>在途请求表：invoke-id → 等待中的响应。泵按这个表路由。</summary>
+    private readonly ConcurrentDictionary<byte, PendingRequest> _pending = new();
+
+    /// <summary>I-Am 收件箱：探活从 pump 里异步取，不与某个确认请求成对。</summary>
+    private readonly System.Threading.Channels.Channel<byte[]> _iAm =
+        System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+
+    /// <summary>串行化「登记 pending + 写数据报」：响应不能在登记之前到达。</summary>
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+
+    /// <summary>串行化「开流 + 起泵」：两个线程同时发现流没开时不能各起一个泵。</summary>
+    private readonly SemaphoreSlim _linkLock = new(1, 1);
+
     private IByteStream? _stream;
     private byte _invokeId;
-    private bool _connected;
+    private volatile bool _connected;
+
+    private CancellationTokenSource? _pumpCts;
+    private Task? _pumpTask;
+
+    /// <summary>收到的、不属于任何在途请求的响应计数。仅用于超时诊断。</summary>
+    private long _strayCount;
 
     /// <summary>供 <c>InstanceAsync</c> 的 <c>new()</c> 约束使用；实际实例由带参构造创建。</summary>
     public BacnetDaq() : this(new BacnetBasics()) { }
@@ -43,6 +62,19 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     public BacnetDaq(BacnetBasics basics) => _basics = basics ?? new BacnetBasics();
 
     private TimeSpan Timeout => _basics.Timeout;
+
+    /// <summary>一条在途请求：响应完成它，分段响应则挂一个重组器逐段喂入。</summary>
+    private sealed class PendingRequest
+    {
+        public TaskCompletionSource<byte[]> Result { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>分段响应重组器；首段到达时按段头里的服务码懒创建，普通响应为 null。</summary>
+        public BacnetSegmentAssembler? Segments { get; set; }
+
+        /// <summary>最近一次活动时刻（<see cref="Environment.TickCount64"/>）。每收一段就刷新，超时按它续期。</summary>
+        public long LastActivityTicks;
+    }
 
     // ── 连接 ────────────────────────────────────────────────────────────
 
@@ -78,27 +110,33 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     {
         var stream = await EnsureStreamAsync(ct).ConfigureAwait(false);
 
-        await stream.WriteAsync(
-            BacnetFrame.Build(BacnetApdu.BuildWhoIs(), broadcast: true), ct).ConfigureAwait(false);
+        // 丢掉上一次探活残留的 I-Am：否则「还没发 Who-Is 就又等到旧的那条」，
+        // 设备其实已经下线也会被判定为在线。
+        while (_iAm.Reader.TryRead(out _)) { }
 
-        var deadline = DateTimeOffset.UtcNow + Timeout;
+        await SendRawAsync(stream, BacnetFrame.Build(BacnetApdu.BuildWhoIs(), broadcast: true), ct)
+            .ConfigureAwait(false);
 
-        while (DateTimeOffset.UtcNow < deadline)
+        var deadline = Environment.TickCount64 + (long)Timeout.TotalMilliseconds;
+
+        while (Environment.TickCount64 < deadline)
         {
-            var remaining = deadline - DateTimeOffset.UtcNow;
-            var apdu = await ReceiveApduAsync(stream, remaining, ct).ConfigureAwait(false);
-            if (apdu is null) continue;
-
-            if (BacnetApdu.IsIAm(apdu))
+            if (_iAm.Reader.TryRead(out var apdu))
             {
-                var instance = BacnetApdu.ParseIAmDeviceInstance(apdu);
+                int instance;
+                try { instance = BacnetApdu.ParseIAmDeviceInstance(apdu); }
+                catch (DriverException) { continue; }
+
                 if (_basics.DeviceInstance >= 0 && instance != _basics.DeviceInstance)
                     continue; // 同网段的另一台设备：不是我要的那台。
 
                 return;
             }
 
-            // 广播域上还可能有别的报文（其它主站的请求）。按协议类型跳过，不当成失败。
+            var remaining = deadline - Environment.TickCount64;
+            var delay = (int)Math.Min(remaining, 20);
+            if (delay <= 0) break;
+            await Task.Delay(delay, ct).ConfigureAwait(false);
         }
 
         throw DriverException.Timeout(Protocol, "probe",
@@ -113,6 +151,8 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     {
         _connected = false;
         // Off 必须幂等：上层关链路、超时清理、重连前都可能各调一次。
+        await StopPumpAsync().ConfigureAwait(false);
+        ClearPending();
         await CloseStreamAsync().ConfigureAwait(false);
         return SnetData.OperateResult.CreateSuccessResult("off");
     }
@@ -175,20 +215,15 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 
     private async Task<RawSample> ReadPointAsync(PointRef point, CancellationToken ct)
     {
-        var id = BacnetObjectId.From(point.Address);
+        var objectId = BacnetObjectId.From(point.Address);
         var property = BacnetObjectId.PropertyOf(point.Address);
-        var label = $"{id.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
 
-        var stream = await EnsureStreamAsync(ct).ConfigureAwait(false);
+        var request = await SendRequestAsync(
+            invokeId => BacnetApdu.BuildReadProperty(objectId, property, invokeId), label, "read", ct)
+            .ConfigureAwait(false);
 
-        var invokeId = NextInvokeId();
-        var request = BacnetFrame.Build(
-            BacnetApdu.BuildReadProperty(id, property, invokeId), broadcast: false);
-
-        await stream.WriteAsync(request, ct).ConfigureAwait(false);
-
-        var response = await AwaitResponseAsync(stream, invokeId, label, "read", ct).ConfigureAwait(false);
-        var ack = BacnetApdu.ParseReadProperty(response, invokeId);
+        var ack = BacnetApdu.ParseReadProperty(request.Apdu, request.InvokeId);
 
         if (!ack.Ok && ack.Kind != ErrorKind.Protocol)
             throw new DriverException(ack.Kind, Protocol, "read", $"{label}: {ack.Describe}");
@@ -259,28 +294,25 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     private async Task WritePointAsync(WriteCommand cmd, CancellationToken ct)
     {
         var point = cmd.Point;
-        var id = BacnetObjectId.From(point.Address);
+        var objectId = BacnetObjectId.From(point.Address);
         var property = BacnetObjectId.PropertyOf(point.Address);
-        var label = $"{id.Describe()} {BacnetConstants.DescribeProperty(property)}";
+        var label = $"{objectId.Describe()} {BacnetConstants.DescribeProperty(property)}";
 
         // 数组点位需要「属性标识符 + 数组索引」，本实现不带索引，写下去会写到整个数组上，
         // 设备要么报错要么只改第一个元素——两种结果都不是调用方想要的。
+        // 这条守卫放在建链路之前：纯构造即可拒绝，不依赖对端在线。
         if (point.IsArray)
             throw DriverException.Unsupported(Protocol, "encode",
                 $"{label}: writing arrays is not supported by this build; write a scalar point instead");
 
         var valueWithTag = BacnetTags.EncodeValue(cmd.Value, point.DataType);
 
-        var stream = await EnsureStreamAsync(ct).ConfigureAwait(false);
+        var request = await SendRequestAsync(
+            invokeId => BacnetApdu.BuildWriteProperty(objectId, property, valueWithTag, invokeId),
+            label, "write", ct).ConfigureAwait(false);
 
-        var invokeId = NextInvokeId();
-        var request = BacnetFrame.Build(
-            BacnetApdu.BuildWriteProperty(id, property, valueWithTag, invokeId), broadcast: false);
-
-        await stream.WriteAsync(request, ct).ConfigureAwait(false);
-
-        var response = await AwaitResponseAsync(stream, invokeId, label, "write", ct).ConfigureAwait(false);
-        var ack = BacnetApdu.ParseSimpleAck(response, invokeId, BacnetConstants.ServiceWriteProperty);
+        var ack = BacnetApdu.ParseSimpleAck(
+            request.Apdu, request.InvokeId, BacnetConstants.ServiceWriteProperty);
 
         if (!ack.Ok && ack.Kind != ErrorKind.Protocol)
             throw new DriverException(ack.Kind, Protocol, "write", $"{label}: {ack.Describe}");
@@ -300,77 +332,228 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     public override Task<SnetData.OperateResult> GetBaseObjectAsync(CancellationToken token = default)
         => Task.FromResult(SnetData.OperateResult.CreateSuccessResult("bacnet 无底层对象", null));
 
-    // ── 报文收发 ────────────────────────────────────────────────────────
+    // ── 收发：常驻接收泵 + 按 invoke-id 路由 ─────────────────────────────
+
+    /// <summary>一次请求的配对结果：实际用的 invoke-id 与设备回的那条 APDU。</summary>
+    private readonly record struct RequestOutcome(byte InvokeId, byte[] Apdu);
 
     /// <summary>
-    /// 等到一条属于 <paramref name="invokeId"/> 的响应。迟到的响应必须丢弃重读，不能直接返回：
-    /// UDP 上「上一条请求超时、它的响应晚到」是常态，把它当成这次的响应就会把 A 点的值写到
-    /// B 点上，而质量仍是 good。超时用一条请求的时延预算，不是「等到某条匹配为止」——
-    /// 否则一台不回包的设备会让整轮采集挂在这里。
+    /// 发一条确认请求并等到它的响应。
+    ///
+    /// 三件事必须原子地做：挑一个不在途的 invoke-id、登记 pending、发出去。反过来的话
+    /// 响应可能先到、在登记之前被当成杂包扔掉。等待期间每 50 ms 看一次进展：分段响应
+    /// 每收一段都会刷新 <see cref="PendingRequest.LastActivityTicks"/>，据此把 deadline
+    /// 往后推；没有进展就按一条请求的时延预算超时，不会「等到某条匹配为止」。
     /// </summary>
-    private async Task<byte[]> AwaitResponseAsync(
-        IByteStream stream, byte invokeId, string label, string op, CancellationToken ct)
+    private async Task<RequestOutcome> SendRequestAsync(
+        Func<byte, byte[]> buildApdu, string label, string op, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + Timeout;
-        var seenStray = 0;
+        var stream = await EnsureStreamAsync(ct).ConfigureAwait(false);
 
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            var remaining = deadline - DateTimeOffset.UtcNow;
-            var apdu = await ReceiveApduAsync(stream, remaining, ct).ConfigureAwait(false);
-            if (apdu is null) continue;
+        PendingRequest pending;
+        byte invokeId;
 
-            if (MatchesInvokeId(apdu, invokeId)) return apdu;
-
-            seenStray++;
-        }
-
-        throw DriverException.Timeout(Protocol, op,
-            seenStray == 0
-                ? $"{label}: no response within {Timeout.TotalMilliseconds:0}ms"
-                : $"{label}: only {seenStray} response(s) with a different invoke-id arrived within " +
-                  $"{Timeout.TotalMilliseconds:0}ms");
-    }
-
-    /// <summary>
-    /// 判断一条响应是否属于本次请求。I-Am 与 Reject 没有 invoke-id 配对语义
-    /// （Reject 有，但拒绝本身就说明请求没被接受，交给上层解析报错更清楚）。
-    /// </summary>
-    private static bool MatchesInvokeId(ReadOnlySpan<byte> apdu, byte invokeId)
-    {
-        if (apdu.Length < 2) return false;
-
-        var pduType = (byte)(apdu[0] & 0xF0);
-        return pduType is BacnetConstants.ApduComplexAck
-            or BacnetConstants.ApduSimpleAck
-            or BacnetConstants.ApduError
-            ? apdu[1] == invokeId
-            : pduType == BacnetConstants.ApduReject;
-    }
-
-    /// <summary>
-    /// 收一条数据报并取出 APDU。UDP 一次读就是一条完整报文，缓冲区必须给到数据报上限；
-    /// 给小了内核会静默丢弃多余字节，解析出来的是一条被截断的帧——长度校验会通过，
-    /// 但属性值已经少了一截。读超时由调用方的时延预算决定，不由流层。
-    /// </summary>
-    private static async Task<byte[]?> ReceiveApduAsync(
-        IByteStream stream, TimeSpan budget, CancellationToken ct)
-    {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(budget);
-
-        var buffer = new byte[UdpByteStream.MaxDatagram];
-        int received;
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            received = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false);
+            invokeId = NextInvokeIdLocked();
+            pending = new PendingRequest();
+            Volatile.Write(ref pending.LastActivityTicks, Environment.TickCount64);
+            _pending[invokeId] = pending;
+
+            var frame = BacnetFrame.Build(buildApdu(invokeId), broadcast: false);
+            await stream.WriteAsync(frame, ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        finally
         {
-            // 预算内没等到数据报：交给上层的 deadline 循环按错误类/诊断消息收尾。
-            return null;
+            _sendLock.Release();
         }
 
+        var strayBefore = Interlocked.Read(ref _strayCount);
+        var timeoutMs = (long)Timeout.TotalMilliseconds;
+        var deadline = Environment.TickCount64 + timeoutMs;
+
+        try
+        {
+            while (true)
+            {
+                if (pending.Result.Task.IsCompleted)
+                    return new RequestOutcome(invokeId, await pending.Result.Task.ConfigureAwait(false));
+
+                var remaining = deadline - Environment.TickCount64;
+                if (remaining <= 0)
+                {
+                    var strays = Interlocked.Read(ref _strayCount) - strayBefore;
+                    throw DriverException.Timeout(Protocol, op,
+                        strays == 0
+                            ? $"{label}: no response within {Timeout.TotalMilliseconds:0}ms"
+                            : $"{label}: only {strays} response(s) with a different invoke-id arrived within " +
+                              $"{Timeout.TotalMilliseconds:0}ms");
+                }
+
+                var wait = (int)Math.Min(remaining, 50);
+                var completed = await Task.WhenAny(
+                    pending.Result.Task, Task.Delay(wait, ct)).ConfigureAwait(false);
+
+                if (completed == pending.Result.Task)
+                    return new RequestOutcome(invokeId, await pending.Result.Task.ConfigureAwait(false));
+
+                // 有进展（分段每收一段都会刷新）就把 deadline 推到 now + Timeout；
+                // 没有进展时 LastActivityTicks 停在登记时刻，deadline 不动，正常超时。
+                var activityDeadline = Volatile.Read(ref pending.LastActivityTicks) + timeoutMs;
+                if (activityDeadline > deadline) deadline = activityDeadline;
+            }
+        }
+        finally
+        {
+            _pending.TryRemove(invokeId, out _);
+        }
+    }
+
+    private void StartPump(IByteStream stream)
+    {
+        var cts = new CancellationTokenSource();
+        _pumpCts = cts;
+        _pumpTask = Task.Run(() => PumpLoopAsync(stream, cts.Token));
+    }
+
+    private async Task PumpLoopAsync(IByteStream stream, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                byte[]? apdu;
+                try
+                {
+                    apdu = await ReceiveApduAsync(stream, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // 读数据报失败＝链路级故障：本轮所有在途请求都不能再等。
+                    FailAllPending(new DriverException(ErrorKind.Connection, Protocol, "read",
+                        $"BACnet link read failed: {ex.Message}", inner: ex));
+                    return;
+                }
+
+                if (apdu is null) continue;
+                Dispatch(stream, apdu, ct);
+            }
+        }
+        finally
+        {
+            _connected = false;
+            // 泵退出（关流/取消/读失败）后，任何还在等响应的请求都不会再来包了。
+            FailAllPending(new DriverException(ErrorKind.Connection, Protocol, "read",
+                "BACnet link closed before a response arrived"));
+        }
+    }
+
+    /// <summary>把一条 APDU 按类型分发：I-Am、COV、分段、确认响应，其余丢弃。</summary>
+    private void Dispatch(IByteStream stream, byte[] apdu, CancellationToken ct)
+    {
+        if (BacnetApdu.IsIAm(apdu))
+        {
+            _iAm.Writer.TryWrite(apdu);
+            return;
+        }
+
+        if (apdu.Length < 2) return;
+        var pduType = (byte)(apdu[0] & 0xF0);
+
+        if (pduType == BacnetConstants.ApduUnconfirmedRequest)
+        {
+            // 未确认 COV 通知（任务 6 只占位，任务 10 填实现）。
+            DispatchCov(apdu);
+            return;
+        }
+
+        if (pduType == BacnetConstants.ApduComplexAck && (apdu[0] & BacnetConstants.ApduSegmented) != 0)
+        {
+            HandleSegment(stream, apdu, ct);
+            return;
+        }
+
+        if (pduType is BacnetConstants.ApduComplexAck
+            or BacnetConstants.ApduSimpleAck
+            or BacnetConstants.ApduError
+            or BacnetConstants.ApduReject)
+        {
+            var invokeId = apdu[1];
+            if (_pending.TryGetValue(invokeId, out var pending))
+            {
+                Volatile.Write(ref pending.LastActivityTicks, Environment.TickCount64);
+                pending.Result.TrySetResult(apdu);
+            }
+            else
+            {
+                // 迟到的响应（对应请求已超时移除）：绝不当成别的请求的值。
+                Interlocked.Increment(ref _strayCount);
+            }
+        }
+    }
+
+    /// <summary>分段 ComplexAck：喂给对应 pending 的重组器，回 SegmentACK，末段完成请求。</summary>
+    private void HandleSegment(IByteStream stream, byte[] apdu, CancellationToken ct)
+    {
+        if (apdu.Length < 5) return;
+
+        var invokeId = apdu[1];
+        if (!_pending.TryGetValue(invokeId, out var pending))
+        {
+            Interlocked.Increment(ref _strayCount);
+            return;
+        }
+
+        var service = apdu[2];
+        pending.Segments ??= new BacnetSegmentAssembler(invokeId, service);
+
+        if (!pending.Segments.TryAccept(apdu, out var step))
+        {
+            pending.Result.TrySetException(
+                new DriverException(ErrorKind.Protocol, Protocol, "read", step.Error!));
+            return;
+        }
+
+        Volatile.Write(ref pending.LastActivityTicks, Environment.TickCount64);
+
+        if (step.Complete)
+        {
+            pending.Result.TrySetResult(step.Reassembled!);
+        }
+        else if (step.AckToSend is not null)
+        {
+            _ = SendSegmentAckAsync(stream, step.AckToSend, ct);
+        }
+    }
+
+    private async Task SendSegmentAckAsync(IByteStream stream, byte[] apdu, CancellationToken ct)
+    {
+        try
+        {
+            await SendRawAsync(stream, BacnetFrame.Build(apdu, broadcast: false), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 段确认发不出去，对端会在它的窗口超时后停发，最终由本端请求超时暴露。
+        }
+    }
+
+    /// <summary>收到一条未确认 COV 通知。任务 6 只占位；任务 10 接入订阅分发。</summary>
+    private void DispatchCov(byte[] apdu)
+    {
+        _ = apdu; // 任务 6 行为不变：COV 尚未接入，丢弃。
+    }
+
+    /// <summary>收一条数据报并取出 APDU。读失败向上抛；非 BACnet/BVLL 帧返回 null 让泵继续。</summary>
+    private static async Task<byte[]?> ReceiveApduAsync(IByteStream stream, CancellationToken ct)
+    {
+        var buffer = new byte[UdpByteStream.MaxDatagram];
+        var received = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
         if (received <= 0) return null;
 
         var frame = buffer.AsSpan(0, received);
@@ -383,27 +566,98 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         return payload.IsEmpty ? null : payload.ToArray();
     }
 
+    private async Task SendRawAsync(IByteStream stream, byte[] frame, CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await stream.WriteAsync(frame, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    private async Task StopPumpAsync()
+    {
+        var cts = Interlocked.Exchange(ref _pumpCts, null);
+        cts?.Cancel();
+
+        var task = Interlocked.Exchange(ref _pumpTask, null);
+        if (task is not null)
+        {
+            try { await task.ConfigureAwait(false); }
+            catch { /* 关闭期异常忽略：链路已经要拆掉，报错也没有可恢复的动作 */ }
+        }
+
+        cts?.Dispose();
+    }
+
+    private void FailAllPending(Exception ex)
+    {
+        foreach (var key in _pending.Keys)
+        {
+            if (_pending.TryRemove(key, out var pending))
+                pending.Result.TrySetException(ex);
+        }
+    }
+
+    private void ClearPending()
+    {
+        foreach (var key in _pending.Keys)
+        {
+            if (_pending.TryRemove(key, out var pending))
+                pending.Result.TrySetException(new DriverException(
+                    ErrorKind.Connection, Protocol, "read", "BACnet link closed"));
+        }
+    }
+
     // ── 链路 ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// 取一条可用链路。UDP 没有会话状态，这里只处理「流被关了要重开」，不做握手——
+    /// 取一条可用链路。UDP 没有会话状态，这里只处理「流被关了要重开」并保证接收泵只起一次；
     /// 探活就是发 Who-Is，读写直接发请求。
     /// </summary>
     private async Task<IByteStream> EnsureStreamAsync(CancellationToken ct)
     {
         if (_stream is { IsOpen: true }) return _stream;
 
-        await CloseStreamAsync().ConfigureAwait(false);
+        await _linkLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_stream is { IsOpen: true }) return _stream;
 
-        _stream = await ByteStreams.OpenAsync(_basics.ToChannel(), ct).ConfigureAwait(false);
-        return _stream;
+            await StopPumpAsync().ConfigureAwait(false);
+            await CloseStreamAsync().ConfigureAwait(false);
+
+            var stream = await ByteStreams.OpenAsync(_basics.ToChannel(), ct).ConfigureAwait(false);
+            _stream = stream;
+            StartPump(stream);
+            return stream;
+        }
+        finally
+        {
+            _linkLock.Release();
+        }
     }
 
     /// <summary>
     /// 取下一个 invoke-id。BACnet 的 invoke-id 是 0..255 的序号，只要求「在途请求内唯一」。
-    /// 每请求递增；<c>0</c> 也合法，不跳过——跳过会让抓包时更难对齐。
+    /// 每请求递增；必须跳过仍在 <c>_pending</c> 里的 id，否则新请求会覆盖前一个的等待者。
+    /// 调用方须持有 <see cref="_sendLock"/>。
     /// </summary>
-    private byte NextInvokeId() => _invokeId++;
+    private byte NextInvokeIdLocked()
+    {
+        for (var attempt = 0; attempt < 256; attempt++)
+        {
+            var id = _invokeId++;
+            if (!_pending.ContainsKey(id)) return id;
+        }
+
+        throw DriverException.ProtocolError(Protocol, "encode",
+            "all 256 BACnet invoke-ids are in flight; the link is not returning responses");
+    }
 
     private async Task CloseStreamAsync()
     {
