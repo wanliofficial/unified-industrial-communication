@@ -550,6 +550,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/mbus`（M-Bus EN 13757 内存表计从站）测试：覆盖率由 77.8%
+  提升到 **98.8%**（仅剩 `acceptLoop` 里「Accept 与 Close 竞态」一条防御分支不可
+  确定性触发），并用 **80 个变异体**验证测试有效性（**79 个变红**，1 个如实记
+  NOT_CAUGHT，0 COMPILE）。新增 `server_more_test.go`（24 个用例，450 行），不改
+  既有 `server_test.go`。既有真实 TCP 回环已覆盖 SND_NKE/REQ_UD2/FCB 回放/访问号/
+  坏校验和/坏 CI/静默/状态错误/更多记录主路径；本轮补齐：
+  - **0% 的 Option 与访问器**：`WithHeader`（整数/文本身份、只改 Version/Medium 时
+    保留默认身份）、`WithRecords`、`WithMoreRecordsThenAck`（第一段数据+后续标志、
+    第二段只回 E5）、`WithAckOnly`（E5 及其 FCB 回放）、`AccessNo`/`Records`（副本
+    语义）/`SetErrorResponse`（CI=70h+错误码、可恢复）/`Clock`。
+  - **边界**：建站失败、无监听时 `Addr` 为空、`Value` 未命中、长帧 SND_UD 与从站
+    帧（PRM=0）及单字符 E5 一律静默、REQ_UD1 走 handleREQ、记录表配置错误（组帧
+    失败）时沉默而非回坏帧。
+  - **ServeStream/tcpStream/isClosed**：用 stub `transport.Stream` 注入关闭/写失败/
+    读错误/EOF 收尾；stub `net.Conn` 覆盖 tcpStream 写错误透传、短读报错、Close
+    透传；`isClosed` 的 nil/ErrClosed/ErrClosedPipe/包装错误/超时各分支直接单测。
+  - **1 个 NOT_CAUGHT 理由**：`nke-fcb`（SND_NKE 不清 FCB）——NKE 同时清空
+    `lastReply`，回放条件 `len(lastReply)>0` 已单独把重传挡住，改 `fcbSeen` 被其
+    掩盖，属冗余等价防御。
 - 补强 `internal/sim/wecon`（维控高位 base 薄封装从站）测试：覆盖率由 72.7% 提升到
   **100%**，用 **9 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
   新增 `server_more_test.go`（3 个用例，74 行），不改既有 `server_test.go`。既有端到端
