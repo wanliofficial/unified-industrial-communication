@@ -17,6 +17,7 @@ namespace Uic.Sim.Bacnet;
 public sealed class BacnetSlaveModel
 {
     private readonly ConcurrentDictionary<(int Type, int Instance, int Property, int ArrayIndex), byte[]> _values = new();
+    private readonly ConcurrentDictionary<(BacnetObjectId Object, ushort SubscriberProcessId), byte> _covSubscriptions = new();
 
     /// <summary>设备实例号（I-Am 里声明的 device 对象实例）。</summary>
     public int DeviceInstance { get; set; } = 1001;
@@ -36,12 +37,42 @@ public sealed class BacnetSlaveModel
     /// <summary>只发送首段后停止，用于验证主站等待后续段时有界超时。</summary>
     public bool StopAfterFirstSegment { get; set; }
 
+    /// <summary>若指定此对象，SubscribeCOV 对它回 Reject；用于测量部分订阅失败的回滚。</summary>
+    public BacnetObjectId? RejectSubscribeCovFor { get; set; }
+
     private int _segmentAckCount;
 
     /// <summary>已收到的 SegmentACK 数。</summary>
     public int SegmentAckCount => Volatile.Read(ref _segmentAckCount);
 
+    /// <summary>当前模型中登记的对象订阅数。</summary>
+    public int CovSubscriptionCount => _covSubscriptions.Count;
+
     internal void RegisterSegmentAck() => Interlocked.Increment(ref _segmentAckCount);
+
+    public void AddCov(BacnetObjectId objectId, ushort subscriberProcessId)
+        => _covSubscriptions.TryAdd((objectId, subscriberProcessId), 0);
+
+    public void RemoveCov(BacnetObjectId objectId, ushort subscriberProcessId)
+        => _covSubscriptions.TryRemove((objectId, subscriberProcessId), out _);
+
+    public bool HasCov(BacnetObjectId objectId, ushort subscriberProcessId)
+        => _covSubscriptions.ContainsKey((objectId, subscriberProcessId));
+
+    public IReadOnlyList<ushort> CovSubscribers(BacnetObjectId objectId)
+        => _covSubscriptions.Keys
+            .Where(k => k.Object == objectId)
+            .Select(k => k.SubscriberProcessId)
+            .ToArray();
+
+    /// <summary>当前对象已种的全部属性值快照，用于初始通知和主动 PublishCov。</summary>
+    public IReadOnlyList<BacnetApdu.CovValue> CovValues(BacnetObjectId objectId)
+        => _values
+            .Where(k => k.Key.Type == objectId.Type && k.Key.Instance == objectId.Instance)
+            .OrderBy(k => k.Key.Property)
+            .ThenBy(k => k.Key.ArrayIndex)
+            .Select(k => new BacnetApdu.CovValue(k.Key.Property, k.Key.ArrayIndex, k.Value.ToArray()))
+            .ToArray();
 
     /// <summary>已处理的请求数。用例用它断言「确实走到从站了」。</summary>
     public int RequestCount;
@@ -166,6 +197,9 @@ public static class BacnetSlaveHandler
         var invokeId = apdu[2];
         var service = apdu[3];
 
+        if (service == BacnetConstants.ServiceSubscribeCov)
+            return HandleSubscribeCov(model, apdu, invokeId, ref trace);
+
         // 确认请求的响应（成功/错误/拒绝）一律是裸 APDU，在这里统一封帧。
         // 分开放在各自分支会出现「成功封了帧、错误忘了封帧」的不一致——
         // 驱动会把裸 APDU 当成非 BACnet 流量丢掉，现象是「对象写错却超时」而不是 address_error。
@@ -216,6 +250,105 @@ public static class BacnetSlaveHandler
         }
 
         return frames;
+    }
+
+    internal static bool TryParseCovControlApdu(
+        ReadOnlySpan<byte> apdu,
+        out ushort subscriberProcessId,
+        out BacnetObjectId objectId,
+        out bool unsubscribe)
+    {
+        subscriberProcessId = 0;
+        objectId = default;
+        unsubscribe = false;
+
+        if (apdu.Length < 4 ||
+            (apdu[0] & 0xF0) != BacnetConstants.ApduConfirmedRequest ||
+            apdu[3] != BacnetConstants.ServiceSubscribeCov)
+            return false;
+
+        var i = 4;
+        if (!HasContextTag(apdu, i, 0) || (apdu[i] & 0x07) is 0 or > 2 ||
+            !TryReadContextUnsigned(apdu, ref i, 0, out var processId) ||
+            processId is < 0 or > ushort.MaxValue)
+            return false;
+
+        if (!TryReadObjectId(apdu, ref i, out objectId, contextTag: 1) || i >= apdu.Length)
+            return false;
+
+        var command = apdu[i++];
+        if (command == BacnetConstants.ContextTagHeader(2, 0))
+            unsubscribe = false;
+        else if (command == BacnetConstants.ContextTagHeader(2, 1))
+            unsubscribe = true;
+        else
+            return false;
+
+        if (i != apdu.Length) return false;
+        subscriberProcessId = (ushort)processId;
+        return true;
+    }
+
+    private static IReadOnlyList<byte[]> HandleSubscribeCov(
+        BacnetSlaveModel model, ReadOnlySpan<byte> apdu, byte invokeId, ref string? trace)
+    {
+        if (!TryParseCovControlApdu(apdu, out var subscriberProcessId, out var objectId, out var unsubscribe))
+        {
+            trace = "subscribe-cov request is malformed";
+            return new[]
+            {
+                BacnetFrame.Build(
+                    BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceSubscribeCov, 2, 9),
+                    broadcast: false),
+            };
+        }
+
+        if (model.RejectSubscribeCovFor == objectId && !unsubscribe)
+        {
+            var rejected = Reject(invokeId, BacnetConstants.ServiceSubscribeCov, reason: 0, ref trace);
+            return new[] { BacnetFrame.Build(rejected, broadcast: false) };
+        }
+
+        if (!model.ObjectExists(objectId.Type, objectId.Instance))
+        {
+            trace = $"subscribe-cov {objectId.Describe()}: unknown-object";
+            return new[]
+            {
+                BacnetFrame.Build(
+                    BacnetApdu.BuildError(invokeId, BacnetConstants.ServiceSubscribeCov, 1, 31),
+                    broadcast: false),
+            };
+        }
+
+        if (unsubscribe)
+        {
+            model.RemoveCov(objectId, subscriberProcessId);
+            trace = $"unsubscribe-cov {objectId.Describe()} pid={subscriberProcessId}";
+            return new[]
+            {
+                BacnetFrame.Build(
+                    BacnetApdu.BuildSimpleAck(invokeId, BacnetConstants.ServiceSubscribeCov),
+                    broadcast: false),
+            };
+        }
+
+        model.AddCov(objectId, subscriberProcessId);
+        trace = $"subscribe-cov {objectId.Describe()} pid={subscriberProcessId}";
+
+        var initial = new BacnetApdu.CovNotification(
+            subscriberProcessId,
+            new BacnetObjectId(BacnetConstants.ObjectTypeDevice, model.DeviceInstance),
+            objectId,
+            uint.MaxValue,
+            model.CovValues(objectId));
+
+        return new[]
+        {
+            BacnetFrame.Build(
+                BacnetApdu.BuildSimpleAck(invokeId, BacnetConstants.ServiceSubscribeCov),
+                broadcast: false),
+            BacnetFrame.Build(BacnetApdu.BuildUnconfirmedCovNotification(initial), broadcast: false),
+        };
     }
 
     private static byte[] HandleReadProperty(
@@ -478,11 +611,12 @@ public static class BacnetSlaveHandler
     }
 
     /// <summary>[0] 对象标识符：上下文标签 0、定长 4 字节。</summary>
-    private static bool TryReadObjectId(ReadOnlySpan<byte> apdu, ref int i, out BacnetObjectId id)
+    private static bool TryReadObjectId(
+        ReadOnlySpan<byte> apdu, ref int i, out BacnetObjectId id, int contextTag = 0)
     {
         id = default;
         if (i + 5 > apdu.Length) return false;
-        if (apdu[i] != BacnetConstants.ContextTagHeader(0, 4)) return false;
+        if (apdu[i] != BacnetConstants.ContextTagHeader(contextTag, 4)) return false;
 
         id = BacnetObjectId.FromWire(
             System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(apdu.Slice(i + 1, 4)));
@@ -635,6 +769,8 @@ public sealed class BacnetUdpSlaveServer : IAsyncDisposable
 {
     private readonly UdpClient _socket;
     private readonly BacnetSlaveModel _model;
+    private readonly ConcurrentDictionary<(BacnetObjectId Object, ushort SubscriberProcessId), IPEndPoint> _covEndpoints = new();
+    private readonly ConcurrentDictionary<(BacnetObjectId Object, ushort SubscriberProcessId), IPEndPoint> _lastCovEndpoints = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _loop;
     private int _closed;
@@ -653,6 +789,60 @@ public sealed class BacnetUdpSlaveServer : IAsyncDisposable
 
     /// <summary>最近一次处理的请求摘要。联调时比抓包快。</summary>
     public string? LastTrace { get; private set; }
+
+    /// <summary>
+    /// 主动发布指定对象的当前属性快照。可选覆写通知 pid，用于注入「发给别的订阅者」的报文。
+    /// </summary>
+    public async Task PublishCov(
+        int objectType,
+        int instance,
+        ushort? subscriberProcessIdOverride = null,
+        CancellationToken ct = default)
+    {
+        var objectId = new BacnetObjectId(objectType, instance);
+        var values = _model.CovValues(objectId);
+
+        foreach (var subscriberProcessId in _model.CovSubscribers(objectId))
+        {
+            if (!_covEndpoints.TryGetValue((objectId, subscriberProcessId), out var endpoint))
+                continue;
+
+            var notification = new BacnetApdu.CovNotification(
+                subscriberProcessIdOverride ?? subscriberProcessId,
+                new BacnetObjectId(BacnetConstants.ObjectTypeDevice, _model.DeviceInstance),
+                objectId,
+                uint.MaxValue,
+                values);
+            var frame = BacnetFrame.Build(
+                BacnetApdu.BuildUnconfirmedCovNotification(notification), broadcast: false);
+            await _socket.SendAsync(frame, endpoint, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 注入一个可能在退订前已排队的通知到最近的订阅端点。只供测试退订后客户端忽略迟到报文。
+    /// </summary>
+    public async Task PublishCovToLastEndpoint(
+        int objectType, int instance, CancellationToken ct = default)
+    {
+        var objectId = new BacnetObjectId(objectType, instance);
+        var values = _model.CovValues(objectId);
+
+        foreach (var (key, endpoint) in _lastCovEndpoints)
+        {
+            if (key.Object != objectId) continue;
+
+            var notification = new BacnetApdu.CovNotification(
+                key.SubscriberProcessId,
+                new BacnetObjectId(BacnetConstants.ObjectTypeDevice, _model.DeviceInstance),
+                objectId,
+                uint.MaxValue,
+                values);
+            var frame = BacnetFrame.Build(
+                BacnetApdu.BuildUnconfirmedCovNotification(notification), broadcast: false);
+            await _socket.SendAsync(frame, endpoint, ct).ConfigureAwait(false);
+        }
+    }
 
     public static BacnetUdpSlaveServer Start(BacnetSlaveModel model, int port = 0)
     {
@@ -691,8 +881,26 @@ public sealed class BacnetUdpSlaveServer : IAsyncDisposable
 
             try
             {
+                var requestApdu = BacnetFrame.Payload(received.Buffer);
+                var isCovControl = BacnetSlaveHandler.TryParseCovControlApdu(
+                    requestApdu, out var subscriberProcessId, out var objectId, out var unsubscribe);
+
                 var replies = BacnetSlaveHandler.HandleAll(_model, received.Buffer, out var trace);
                 LastTrace = trace;
+
+                if (isCovControl)
+                {
+                    var key = (objectId, subscriberProcessId);
+                    if (unsubscribe)
+                    {
+                        _covEndpoints.TryRemove(key, out _);
+                    }
+                    else if (_model.HasCov(objectId, subscriberProcessId))
+                    {
+                        _covEndpoints[key] = received.RemoteEndPoint;
+                        _lastCovEndpoints[key] = received.RemoteEndPoint;
+                    }
+                }
 
                 foreach (var reply in replies)
                     await _socket.SendAsync(reply, received.RemoteEndPoint, ct).ConfigureAwait(false);

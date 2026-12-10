@@ -45,6 +45,7 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 
     /// <summary>串行化「开流 + 起泵」：两个线程同时发现流没开时不能各起一个泵。</summary>
     private readonly SemaphoreSlim _linkLock = new(1, 1);
+    private readonly object _covLock = new();
 
     private IByteStream? _stream;
     private byte _invokeId;
@@ -61,6 +62,12 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
     /// 之后同对象的批量读直接逐点回退，不再每次都先撞一条 Reject。
     /// </summary>
     private volatile bool _rpmUnsupported;
+
+    /// <summary>本连接唯一的活动 COV 订阅；通知泵只读这份已预先登记的索引。</summary>
+    private CovState? _cov;
+
+    /// <summary>subscriberProcessIdentifier 每连接从 1 分配，0 留作未初始化哨兵。</summary>
+    private ushort _nextSubscriberProcessId = 1;
 
     /// <summary>供 <c>InstanceAsync</c> 的 <c>new()</c> 约束使用；实际实例由带参构造创建。</summary>
     public BacnetDaq() : this(new BacnetBasics()) { }
@@ -80,6 +87,25 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
 
         /// <summary>最近一次活动时刻（<see cref="Environment.TickCount64"/>）。每收一段就刷新，超时按它续期。</summary>
         public long LastActivityTicks;
+    }
+
+    /// <summary>单个活动 COV 订阅：按对象去重发送请求，按属性/数组索引把通知映射回点位。</summary>
+    private sealed class CovState
+    {
+        public CovState(
+            ushort subscriberProcessId,
+            List<BacnetObjectId> objects,
+            Dictionary<(int Type, int Instance, int Property, int Index), List<PointRef>> byValue)
+        {
+            SubscriberProcessId = subscriberProcessId;
+            Objects = objects;
+            ByValue = byValue;
+        }
+
+        public ushort SubscriberProcessId { get; }
+        public IReadOnlyList<BacnetObjectId> Objects { get; }
+        public IReadOnlyDictionary<(int Type, int Instance, int Property, int Index), List<PointRef>> ByValue { get; }
+        public volatile bool Established;
     }
 
     // ── 连接 ────────────────────────────────────────────────────────────
@@ -156,6 +182,14 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         bool hardClose = false, CancellationToken token = default)
     {
         _connected = false;
+        var cov = Volatile.Read(ref _cov);
+        if (cov is not null)
+        {
+            cov.Established = false;
+            await UnsubscribeCovObjectsAsync(cov, CancellationToken.None).ConfigureAwait(false);
+            ClearCovState(cov);
+        }
+
         // Off 必须幂等：上层关链路、超时清理、重连前都可能各调一次。
         await StopPumpAsync().ConfigureAwait(false);
         ClearPending();
@@ -643,13 +677,161 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
             throw DriverException.ProtocolError(Protocol, "write", $"{label}: {ack.Describe}");
     }
 
-    public override Task<SnetData.OperateResult> SubscribeAsync(
+    public override async Task<SnetData.OperateResult> SubscribeAsync(
         SnetData.Address address, CancellationToken token = default)
-        => Task.FromResult(SnetData.OperateResult.CreateFailureResult("bacnet 不支持订阅（COV 未实现）"));
+    {
+        var points = CollectPoints(address);
+        if (points.Count == 0)
+            return SnetData.OperateResult.CreateFailureResult("bacnet subscribe has no point metadata");
 
-    public override Task<SnetData.OperateResult> UnSubscribeAsync(
+        CovState state;
+        lock (_covLock)
+        {
+            if (_cov is not null)
+                return SnetData.OperateResult.CreateFailureResult(
+                    "bacnet already has an active COV subscription; unsubscribe it first");
+
+            try
+            {
+                var subscriberProcessId = NextSubscriberProcessIdLocked();
+                state = BuildCovState(points, subscriberProcessId);
+                // 先发布索引，再发 SubscribeCOV：初始通知可能紧跟 SimpleAck 到达。
+                Volatile.Write(ref _cov, state);
+            }
+            catch (DriverException ex)
+            {
+                return SnetData.OperateResult.CreateFailureResult(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return SnetData.OperateResult.CreateFailureResult(ex.Message);
+            }
+        }
+
+        var attempted = new List<BacnetObjectId>();
+        try
+        {
+            foreach (var objectId in state.Objects)
+            {
+                attempted.Add(objectId);
+                await SendCovControlAsync(
+                    state.SubscriberProcessId, objectId, unsubscribe: false, token).ConfigureAwait(false);
+            }
+
+            state.Established = true;
+            return SnetData.OperateResult.CreateSuccessResult("subscribed");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            await UnsubscribeCovObjectsAsync(state, CancellationToken.None, attempted).ConfigureAwait(false);
+            ClearCovState(state);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // 一部分对象可能已成功订阅；尽力退订这些对象（也含 ACK 丢失的最后一次尝试），
+            // 再清空索引，避免留下半活订阅。
+            await UnsubscribeCovObjectsAsync(state, CancellationToken.None, attempted).ConfigureAwait(false);
+            ClearCovState(state);
+            return SnetData.OperateResult.CreateFailureResult(ex.Message);
+        }
+    }
+
+    public override async Task<SnetData.OperateResult> UnSubscribeAsync(
         SnetData.Address address, CancellationToken token = default)
-        => Task.FromResult(SnetData.OperateResult.CreateFailureResult("bacnet 不支持订阅（COV 未实现）"));
+    {
+        _ = address; // 一条活动订阅对应完整的输入点集，退订按原 state 的对象集合执行。
+        var state = Volatile.Read(ref _cov);
+        if (state is null)
+            return SnetData.OperateResult.CreateSuccessResult("unsubscribed");
+
+        state.Established = false;
+        await UnsubscribeCovObjectsAsync(state, token).ConfigureAwait(false);
+        ClearCovState(state);
+        return SnetData.OperateResult.CreateSuccessResult("unsubscribed");
+    }
+
+    private ushort NextSubscriberProcessIdLocked()
+    {
+        var id = _nextSubscriberProcessId;
+        _nextSubscriberProcessId = id == ushort.MaxValue ? (ushort)1 : (ushort)(id + 1);
+        return id;
+    }
+
+    private static CovState BuildCovState(IReadOnlyList<PointRef> points, ushort subscriberProcessId)
+    {
+        var objects = new List<BacnetObjectId>();
+        var seenObjects = new HashSet<BacnetObjectId>();
+        var byValue = new Dictionary<(int Type, int Instance, int Property, int Index), List<PointRef>>();
+
+        foreach (var point in points)
+        {
+            var address = point.Address;
+            if (address.WritePriority > 0)
+                throw DriverException.Address(Protocol, "subscribe",
+                    $"{point.AddressName}: write priority is only valid for writes");
+            if (address.PropIndex < -1)
+                throw DriverException.Address(Protocol, "subscribe",
+                    $"{point.AddressName}: array index must be -1 or greater");
+
+            var objectId = BacnetObjectId.From(address);
+            var property = BacnetObjectId.PropertyOf(address);
+            if (seenObjects.Add(objectId)) objects.Add(objectId);
+
+            var key = (objectId.Type, objectId.Instance, property, address.PropIndex);
+            if (!byValue.TryGetValue(key, out var matches))
+            {
+                matches = new List<PointRef>();
+                byValue[key] = matches;
+            }
+            matches.Add(point);
+        }
+
+        return new CovState(subscriberProcessId, objects, byValue);
+    }
+
+    private async Task SendCovControlAsync(
+        ushort subscriberProcessId, BacnetObjectId objectId, bool unsubscribe, CancellationToken ct)
+    {
+        var label = $"{objectId.Describe()} COV";
+        var request = await SendRequestAsync(
+            invokeId => unsubscribe
+                ? BacnetApdu.BuildUnsubscribeCov(invokeId, subscriberProcessId, objectId)
+                : BacnetApdu.BuildSubscribeCov(invokeId, subscriberProcessId, objectId),
+            label, unsubscribe ? "unsubscribe" : "subscribe", ct).ConfigureAwait(false);
+
+        var ack = BacnetApdu.ParseSimpleAck(
+            request.Apdu, request.InvokeId, BacnetConstants.ServiceSubscribeCov);
+        if (!ack.Ok)
+            throw new DriverException(ack.Kind, Protocol,
+                unsubscribe ? "unsubscribe" : "subscribe", $"{label}: {ack.Describe}");
+    }
+
+    private async Task UnsubscribeCovObjectsAsync(
+        CovState state, CancellationToken ct, IReadOnlyList<BacnetObjectId>? objects = null)
+    {
+        foreach (var objectId in objects ?? state.Objects)
+        {
+            try
+            {
+                await SendCovControlAsync(state.SubscriberProcessId, objectId, unsubscribe: true, ct)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                // 退订是 best-effort：链路可能已经断开，对端也可能已过期清理。
+            }
+        }
+    }
+
+    private void ClearCovState(CovState state)
+    {
+        lock (_covLock)
+        {
+            if (ReferenceEquals(_cov, state))
+                Volatile.Write(ref _cov, null);
+        }
+    }
 
     public override Task<SnetData.OperateResult> GetBaseObjectAsync(CancellationToken token = default)
         => Task.FromResult(SnetData.OperateResult.CreateSuccessResult("bacnet 无底层对象", null));
@@ -772,6 +954,8 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
             // 泵退出（关流/取消/读失败）后，任何还在等响应的请求都不会再来包了。
             FailAllPending(new DriverException(ErrorKind.Connection, Protocol, "read",
                 "BACnet link closed before a response arrived"));
+            if (ReferenceEquals(Volatile.Read(ref _stream), stream))
+                await CloseStreamAsync().ConfigureAwait(false);
         }
     }
 
@@ -865,10 +1049,69 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
         }
     }
 
-    /// <summary>收到一条未确认 COV 通知。任务 6 只占位；任务 10 接入订阅分发。</summary>
+    /// <summary>
+    /// 收到一条未确认 COV 通知：只接受当前 subscriber id、已订阅对象，以及可选匹配的设备实例；
+    /// 值再按 (object, property, arrayIndex) 找回点位并异步抛给 DaqSession。
+    /// </summary>
     private void DispatchCov(byte[] apdu)
     {
-        _ = apdu; // 任务 6 行为不变：COV 尚未接入，丢弃。
+        if (!BacnetApdu.TryParseUnconfirmedCovNotification(apdu, out var notification, out _))
+            return;
+
+        var state = Volatile.Read(ref _cov);
+        if (state is null || state.SubscriberProcessId != notification.SubscriberProcessId)
+            return;
+        if (!state.Objects.Contains(notification.MonitoredObject))
+            return;
+
+        if (_basics.DeviceInstance >= 0 &&
+            notification.InitiatingDevice != new BacnetObjectId(
+                BacnetConstants.ObjectTypeDevice, _basics.DeviceInstance))
+            return;
+
+        var data = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
+        foreach (var value in notification.Values)
+        {
+            var key = (
+                notification.MonitoredObject.Type,
+                notification.MonitoredObject.Instance,
+                value.Property,
+                value.ArrayIndex);
+            if (!state.ByValue.TryGetValue(key, out var points))
+                continue;
+
+            foreach (var point in points)
+            {
+                try
+                {
+                    var (tag, body, _) = BacnetTags.DecodeTag(value.ValueWithTag);
+                    var decoded = BacnetTags.DecodeValue(tag, body, point.DataType);
+                    data[point.AddressName] = ToAddressValue(
+                        new RawSample(point.AddressName, decoded, QualityType.Normal, null));
+                }
+                catch (Exception ex)
+                {
+                    data[point.AddressName] = Bad(
+                        point.AddressName, SnetEnum.QualityType.Exception, ex.Message);
+                }
+            }
+        }
+
+        if (data.Count > 0) _ = PublishCovSamplesAsync(data);
+    }
+
+    private async Task PublishCovSamplesAsync(
+        ConcurrentDictionary<string, SnetData.AddressValue> data)
+    {
+        try
+        {
+            await RaiseDataAsync(SnetData.EventDataResult.CreateSuccessResult("data", data))
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            // 消费方异常不得回到 UDP 接收泵。
+        }
     }
 
     /// <summary>收一条数据报并取出 APDU。读失败向上抛；非 BACnet/BVLL 帧返回 null 让泵继续。</summary>
@@ -956,11 +1199,37 @@ public sealed class BacnetDaq : DaqAbstract<BacnetDaq, BacnetBasics>
             var stream = await ByteStreams.OpenAsync(_basics.ToChannel(), ct).ConfigureAwait(false);
             _stream = stream;
             StartPump(stream);
+            var cov = Volatile.Read(ref _cov);
+            if (cov is { Established: true })
+                _ = RestoreCovAsync(cov);
             return stream;
         }
         finally
         {
             _linkLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// 链路重建时恢复已建立的对象订阅。该任务后台运行，不阻塞触发重连的读/写；
+    /// 恢复失败则清掉状态，避免驱动假装仍在接收通知。
+    /// </summary>
+    private async Task RestoreCovAsync(CovState state)
+    {
+        try
+        {
+            foreach (var objectId in state.Objects)
+            {
+                if (!ReferenceEquals(Volatile.Read(ref _cov), state) || !state.Established)
+                    return;
+                await SendCovControlAsync(
+                    state.SubscriberProcessId, objectId, unsubscribe: false, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            ClearCovState(state);
         }
     }
 

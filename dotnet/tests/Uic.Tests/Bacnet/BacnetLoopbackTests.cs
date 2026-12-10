@@ -38,6 +38,11 @@ internal static class BacnetLoopbackTests
         tests.Add(new TestCase("bacnet/rpm_invalid_address_is_point_error", RpmInvalidAddressIsPointError));
         tests.Add(new TestCase("bacnet/segmented_response_reassembles", SegmentedResponseReassembles));
         tests.Add(new TestCase("bacnet/segmented_response_timeout_does_not_hang", SegmentedResponseTimeoutDoesNotHang));
+        tests.Add(new TestCase("bacnet/cov_subscription_delivers_initial_and_update", CovSubscriptionDeliversInitialAndUpdate));
+        tests.Add(new TestCase("bacnet/cov_unsubscribe_stops_notifications", CovUnsubscribeStopsNotifications));
+        tests.Add(new TestCase("bacnet/cov_notification_ignores_other_subscriber", CovNotificationIgnoresOtherSubscriber));
+        tests.Add(new TestCase("bacnet/cov_subscribe_twice_is_rejected", CovSubscribeTwiceIsRejected));
+        tests.Add(new TestCase("bacnet/cov_subscribe_failure_rolls_back_partial", CovSubscribeFailureRollsBackPartial));
         tests.Add(new TestCase("bacnet/unknown_object_is_address_error", UnknownObjectIsAddressError));
         tests.Add(new TestCase("bacnet/unknown_property_is_address_error", UnknownPropertyIsAddressError));
         tests.Add(new TestCase("bacnet/silent_device_times_out", SilentDeviceTimesOut));
@@ -677,6 +682,173 @@ internal static class BacnetLoopbackTests
                 "the first segment was accepted and acknowledged before the timeout");
         });
     }
+
+    private static Task CovSubscriptionDeliversInitialAndUpdate(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 1), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+            var (channel, device) = Setup(server.Port);
+            var point = Point("cov-pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, DataType.Float);
+            var samples = System.Threading.Channels.Channel.CreateUnbounded<RawSample>();
+
+            await using var conn = Open(channel, device);
+            await using var subscription = await conn.SubscribeAsync(new[] { point }, sample =>
+            {
+                samples.Writer.TryWrite(sample);
+                return ValueTask.CompletedTask;
+            }, t.Ct);
+
+            var initial = await ReadCovSampleAsync(samples.Reader, t.Ct);
+            t.Equal("cov-pv", initial.PointId, "the initial notification maps to the point id");
+            t.Equal(QualityType.Normal, initial.Quality, "initial COV quality");
+            t.Close(1, initial.Value!.AsNumber(), 1e-6, "initial COV value");
+
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 2), DataType.Float);
+            await server.PublishCov(BacnetConstants.ObjectTypeAnalogInput, 1);
+
+            var update = await ReadCovSampleAsync(samples.Reader, t.Ct);
+            t.Equal(QualityType.Normal, update.Quality, "updated COV quality");
+            t.Close(2, update.Value!.AsNumber(), 1e-6, "updated COV value");
+        });
+    }
+
+    private static Task CovUnsubscribeStopsNotifications(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 1), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+            var (channel, device) = Setup(server.Port);
+            var point = Point("cov-pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, DataType.Float);
+            var samples = System.Threading.Channels.Channel.CreateUnbounded<RawSample>();
+
+            await using var conn = Open(channel, device);
+            var subscription = await conn.SubscribeAsync(new[] { point }, sample =>
+            {
+                samples.Writer.TryWrite(sample);
+                return ValueTask.CompletedTask;
+            }, t.Ct);
+            _ = await ReadCovSampleAsync(samples.Reader, t.Ct); // consume initial notification
+
+            await subscription.DisposeAsync();
+            await server.PublishCovToLastEndpoint(BacnetConstants.ObjectTypeAnalogInput, 1);
+            await Task.Delay(300, t.Ct);
+
+            t.Ok(!samples.Reader.TryRead(out _),
+                "a late notification is ignored after unsubscribe has cleared the driver state");
+
+            await using var replacement = await conn.SubscribeAsync(new[] { point }, sample =>
+            {
+                samples.Writer.TryWrite(sample);
+                return ValueTask.CompletedTask;
+            }, t.Ct);
+            _ = await ReadCovSampleAsync(samples.Reader, t.Ct);
+        });
+    }
+
+    private static Task CovNotificationIgnoresOtherSubscriber(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 1), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+            var (channel, device) = Setup(server.Port);
+            var point = Point("cov-pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, DataType.Float);
+            var samples = System.Threading.Channels.Channel.CreateUnbounded<RawSample>();
+
+            await using var conn = Open(channel, device);
+            await using var subscription = await conn.SubscribeAsync(new[] { point }, sample =>
+            {
+                samples.Writer.TryWrite(sample);
+                return ValueTask.CompletedTask;
+            }, t.Ct);
+            _ = await ReadCovSampleAsync(samples.Reader, t.Ct); // consume correctly addressed initial notification
+
+            await server.PublishCov(BacnetConstants.ObjectTypeAnalogInput, 1, subscriberProcessIdOverride: 99);
+            await Task.Delay(300, t.Ct);
+
+            t.Ok(!samples.Reader.TryRead(out _), "a notification for another subscriber is ignored");
+        });
+    }
+
+    private static Task CovSubscribeTwiceIsRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 1), DataType.Float);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+            var (channel, device) = Setup(server.Port);
+            var point = Point("cov-pv", BacnetConstants.ObjectTypeAnalogInput, 1,
+                BacnetConstants.PropertyPresentValue, DataType.Float);
+            var samples = System.Threading.Channels.Channel.CreateUnbounded<RawSample>();
+
+            await using var conn = Open(channel, device);
+            await using var subscription = await conn.SubscribeAsync(new[] { point }, sample =>
+            {
+                samples.Writer.TryWrite(sample);
+                return ValueTask.CompletedTask;
+            }, t.Ct);
+            _ = await ReadCovSampleAsync(samples.Reader, t.Ct);
+
+            await t.ThrowsAsync<DriverException>(
+                () => conn.SubscribeAsync(new[] { point }, _ => ValueTask.CompletedTask, t.Ct),
+                "a second active COV subscription is rejected");
+        });
+    }
+
+    private static Task CovSubscribeFailureRollsBackPartial(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new BacnetSlaveModel();
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 1, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 1), DataType.Float);
+            model.Set(BacnetConstants.ObjectTypeAnalogInput, 2, BacnetConstants.PropertyPresentValue,
+                DataValue.Number(DataType.Float, 2), DataType.Float);
+            model.RejectSubscribeCovFor =
+                new BacnetObjectId(BacnetConstants.ObjectTypeAnalogInput, 2);
+
+            await using var server = BacnetUdpSlaveServer.Start(model);
+            var (channel, device) = Setup(server.Port);
+            var points = new[]
+            {
+                Point("cov-1", BacnetConstants.ObjectTypeAnalogInput, 1,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+                Point("cov-2", BacnetConstants.ObjectTypeAnalogInput, 2,
+                    BacnetConstants.PropertyPresentValue, DataType.Float),
+            };
+
+            await using var conn = Open(channel, device);
+            await t.ThrowsAsync<DriverException>(
+                () => conn.SubscribeAsync(points, _ => ValueTask.CompletedTask, t.Ct),
+                "a failed object subscription fails the whole operation");
+
+            t.Equal(0, model.CovSubscriptionCount,
+                "the successful first object was unsubscribed during rollback");
+        });
+    }
+
+    private static async Task<RawSample> ReadCovSampleAsync(
+        System.Threading.Channels.ChannelReader<RawSample> reader, CancellationToken ct)
+        => await reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct);
 
     private static Task UnknownObjectIsAddressError(TestContext t)
     {
