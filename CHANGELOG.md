@@ -550,6 +550,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/sl651`（SL 651—2014 水文内存遥测站）测试：覆盖率由 79.8%
+  提升到 **98.5%**（仅剩 3 条结构性不可达），并用 **76 个变异体**验证测试有效性
+  （**全部变红**，0 NOT_CAUGHT，0 COMPILE）。新增 `server_more_test.go`（17 个用例，
+  420 行），不改既有 `server_test.go`。既有测试已覆盖 37H/3AH 查询、站号/密码/上行
+  过滤、坏 CRC/坏功能码/截断/延迟/静默、SetValue/SetRaw、Trigger 链路维持报与驱动
+  联调；本轮补齐：
+  - **0% 的 Option 与访问器**：`WithStation`/`WithCenter`/`WithClass`/`WithFields`/
+    `WithClock`、`SetMultiPacket`/`SetDropOnQuery`、`Clock`/`Now`、`isClosed`。
+  - **M3 多包**：`SetMultiPacket` 应答以 SYN 起始、ETB 结束、正文前 3 字节包信息
+    （直接字节断言）；`toMultiPacket` 坏帧报错。
+  - **掉线/坏正文**：`SetDropOnQuery` 收查询即断链；3AH 正文去要素组静默（直接调
+    `handle` 绕过收帧层）；未知功能码静默。
+  - **建站/内存**：建站失败、无监听 `Addr` 为空、`SetValue` 非法/追加分支、`SetRaw`
+    追加、`Value` 未命中。
+  - **ServeStream/组帧**：stub `transport.Stream` 注入关闭/写失败/读错误/EOF；
+    `retruncate` 坏帧；要素宽度与数据不符时 `reply`/`Trigger` 组帧报错；Trigger
+    小时报/定时报；stub `net.Conn` 覆盖 tcpStream 写错误/Close 透传。
+  - **3 条结构性不可达**：`acceptLoop` 的 Accept/Close 竞态防御；`reply` 里
+    `retruncate`/`toMultiPacket` 的 `Parse` 失败（对刚组好的合法帧必然成功）。
 - 补强 `internal/sim/s7`（西门子 S7comm 内存从站）测试：覆盖率由 80.0% 提升到
   **99.3%**（仅剩 `acceptLoop` 里「Accept 与 Close 竞态」一条防御分支不可确定性
   触发），并用 **96 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
