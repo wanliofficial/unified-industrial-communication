@@ -9,14 +9,15 @@ import (
 )
 
 // ASCII 与 RTU 是两条独立的总线语义：配置里选错协议时，唯一能兜底的
-// 就是装配期校验。因此 Meta 必须诚实地只声明 serial。
-func TestASCIIMetaDeclaresSerialOnly(t *testing.T) {
+// 就是装配期校验。因此 Meta 必须诚实声明自己支持的传输：serial 与 udp
+// （RTU/ASCII-over-UDP 是现场 DTU/串口服务器转发的非标准形态）。
+func TestASCIIMetaDeclaresSerialAndUDP(t *testing.T) {
 	m := NewASCII().Meta()
 	if m.ID != "modbus-ascii" {
 		t.Fatalf("id = %q", m.ID)
 	}
-	if len(m.Transports) != 1 || m.Transports[0] != "serial" {
-		t.Fatalf("transports = %v, want [serial]", m.Transports)
+	if len(m.Transports) != 2 || m.Transports[0] != "serial" || m.Transports[1] != "udp" {
+		t.Fatalf("transports = %v, want [serial udp]", m.Transports)
 	}
 	if len(m.Roles) != 1 || m.Roles[0] != driver.RoleMaster {
 		t.Fatalf("roles = %v", m.Roles)

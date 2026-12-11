@@ -160,13 +160,13 @@ func openRTU(t *testing.T, f *fakeSerial, unit int) driver.Conn {
 	return c
 }
 
-func TestRTUMetaDeclaresSerialOnly(t *testing.T) {
+func TestRTUMetaDeclaresSerialAndUDP(t *testing.T) {
 	m := NewRTU().Meta()
 	if m.ID != "modbus-rtu" {
 		t.Fatalf("id = %q", m.ID)
 	}
-	if len(m.Transports) != 1 || m.Transports[0] != "serial" {
-		t.Fatalf("transports = %v", m.Transports)
+	if len(m.Transports) != 2 || m.Transports[0] != "serial" || m.Transports[1] != "udp" {
+		t.Fatalf("transports = %v, want [serial udp]", m.Transports)
 	}
 	if err := driver.Register(NewRTU()); err != nil {
 		t.Fatalf("register: %v", err)

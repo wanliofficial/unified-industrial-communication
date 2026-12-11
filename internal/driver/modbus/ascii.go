@@ -35,7 +35,7 @@ func (d *ASCII) Meta() driver.Meta {
 	m.ID = "modbus-ascii"
 	m.Name = "Modbus ASCII"
 	m.Version = "0.3.0"
-	m.Transports = []string{"serial"}
+	m.Transports = []string{"serial", "udp"}
 	m.ConfigFields = []driver.ConfigField{
 		{Name: "transport.port", Label: "串口", Type: "string", Required: true,
 			Placeholder: "/dev/ttyUSB0", Scope: "channel"},
@@ -50,7 +50,7 @@ func (d *ASCII) Meta() driver.Meta {
 		{Name: "concurrency", Label: "并发上限", Type: "int", Default: 1, Scope: "channel",
 			Help: "半双工总线必须串行；共享同一串口的设备由驱动统一串行化"},
 	}
-	m.Description = "Modbus ASCII 主站（串口 / 半双工），支持 FC1/2/3/4/5/6/15/16"
+	m.Description = "Modbus ASCII 主站（串口 / 半双工 / UDP），支持 FC1/2/3/4/5/6/15/16；ASCII-over-UDP 为非标准现场形态"
 	return m
 }
 
@@ -61,9 +61,17 @@ func (d *ASCII) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, e
 		return nil, err
 	}
 	t := cfg.Channel.Transport
-	if t.Kind != "serial" {
+	switch t.Kind {
+	case "udp":
+		fr, err := d.openUDP(ctx, cfg, udpASCII)
+		if err != nil {
+			return nil, err
+		}
+		return newConn(cfg, mode, fr), nil
+	case "serial":
+	default:
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
-			fmt.Sprintf("modbus-ascii requires serial transport, got %q", t.Kind), false, nil)
+			fmt.Sprintf("modbus-ascii requires serial or udp transport, got %q", t.Kind), false, nil)
 	}
 	sc := transport.SerialConfig{
 		Port:     t.Port,
@@ -94,12 +102,7 @@ func (d *ASCII) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, e
 		_ = ref.Close()
 		return nil, err
 	}
-	return &conn{
-		cfg:      cfg,
-		codec:    mbcodec.NewCodec(cfg.Device.ID),
-		tr:       fr,
-		maskMode: mode,
-	}, nil
+	return newConn(cfg, mode, fr), nil
 }
 
 // asciiFraming 在一条字节流上做 ASCII 分帧。

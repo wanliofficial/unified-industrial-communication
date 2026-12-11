@@ -151,6 +151,62 @@ func TestValidateMBAPPacketWrongUnitIsDiscardable(t *testing.T) {
 	}
 }
 
+func TestModbusUDPRTUReadWrite(t *testing.T) {
+	srv, err := mbsim.NewUDPServer("127.0.0.1:0", 64, "rtu")
+	if err != nil {
+		t.Fatalf("sim: %v", err)
+	}
+	defer srv.Close()
+	srv.SetHolding(2, 77)
+
+	conn := openUDPConn(t, "modbus-rtu", srv.Addr(), 1)
+	defer conn.Close()
+
+	samples, err := conn.Read(context.Background(), []driver.ReadSpan{{
+		ID: "r2",
+		Points: []driver.PointRef{{
+			ID:       "v",
+			Address:  model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 2, Length: 1, Bit: -1},
+			DataType: model.TypeUint16,
+			Length:   1,
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if samples[0].Value.Num != 77 {
+		t.Fatalf("value = %v", samples[0].Value.Num)
+	}
+}
+
+func TestModbusUDPASCIIReadWrite(t *testing.T) {
+	srv, err := mbsim.NewUDPServer("127.0.0.1:0", 64, "ascii")
+	if err != nil {
+		t.Fatalf("sim: %v", err)
+	}
+	defer srv.Close()
+	srv.SetHolding(0, 9)
+
+	conn := openUDPConn(t, "modbus-ascii", srv.Addr(), 1)
+	defer conn.Close()
+
+	samples, err := conn.Read(context.Background(), []driver.ReadSpan{{
+		ID: "r0",
+		Points: []driver.PointRef{{
+			ID:       "v",
+			Address:  model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 0, Length: 1, Bit: -1},
+			DataType: model.TypeUint16,
+			Length:   1,
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if samples[0].Value.Num != 9 {
+		t.Fatalf("value = %v", samples[0].Value.Num)
+	}
+}
+
 // scriptedDatagram 是 datagramFraming 的测试替身：Write 收到请求后按脚本
 // 排好随后的报文，Read 依次吐出。用替身而不是再起一个真实 UDP 端点，是为了
 // 精确控制「第 N 条报文是什么」——真实套接字的到达顺序在并行测试里不可控，

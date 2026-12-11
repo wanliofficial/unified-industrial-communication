@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	mbcodec "uic/internal/codec/modbus"
 	"uic/internal/driver"
 	"uic/internal/transport"
 	"uic/internal/transport/serialport"
@@ -34,7 +33,7 @@ func (d *RTU) Meta() driver.Meta {
 	m.ID = "modbus-rtu"
 	m.Name = "Modbus RTU"
 	m.Version = "0.2.0"
-	m.Transports = []string{"serial"}
+	m.Transports = []string{"serial", "udp"}
 	m.ConfigFields = []driver.ConfigField{
 		{Name: "transport.port", Label: "串口", Type: "string", Required: true,
 			Placeholder: "/dev/ttyUSB0", Scope: "channel"},
@@ -47,7 +46,7 @@ func (d *RTU) Meta() driver.Meta {
 		{Name: "concurrency", Label: "并发上限", Type: "int", Default: 1, Scope: "channel",
 			Help: "RS-485 是半双工总线，必须串行；共享同一串口的设备由驱动统一串行化"},
 	}
-	m.Description = "Modbus RTU 主站（串口 / 半双工），支持 FC1/2/3/4/5/6/15/16"
+	m.Description = "Modbus RTU 主站（串口 / 半双工 / UDP），支持 FC1/2/3/4/5/6/15/16；RTU-over-UDP 为非标准现场形态"
 	return m
 }
 
@@ -61,9 +60,17 @@ func (d *RTU) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, err
 		return nil, err
 	}
 	t := cfg.Channel.Transport
-	if t.Kind != "serial" {
+	switch t.Kind {
+	case "udp":
+		fr, err := d.openUDP(ctx, cfg, udpRTU)
+		if err != nil {
+			return nil, err
+		}
+		return newConn(cfg, mode, fr), nil
+	case "serial":
+	default:
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
-			fmt.Sprintf("modbus-rtu requires serial transport, got %q", t.Kind), false, nil)
+			fmt.Sprintf("modbus-rtu requires serial or udp transport, got %q", t.Kind), false, nil)
 	}
 	sc := transport.SerialConfig{
 		Port:     t.Port,
@@ -93,12 +100,7 @@ func (d *RTU) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, err
 		_ = ref.Close()
 		return nil, err
 	}
-	return &conn{
-		cfg:      cfg,
-		codec:    mbcodec.NewCodec(cfg.Device.ID),
-		tr:       fr,
-		maskMode: mode,
-	}, nil
+	return newConn(cfg, mode, fr), nil
 }
 
 // rtuPortFraming 在共享串口上做 RTU 分帧：整个写-读过程持有总线锁。
