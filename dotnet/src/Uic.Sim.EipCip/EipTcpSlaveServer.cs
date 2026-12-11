@@ -42,6 +42,18 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
     /// <summary>当前有效的会话句柄。注销即移除，之后带它的 SendRRData 一律拒绝。</summary>
     private readonly ConcurrentDictionary<uint, byte> _sessions = new();
 
+    /// <summary>最近一次 ForwardOpen 协商出的连接状态（SendUnitData 与序号错位注入用）。</summary>
+    public EipConnectionState Connection { get; } = new();
+
+    /// <summary>
+    /// 故障注入：非 0 时，下一条 SendUnitData 回包前先塞一条 stale 帧（旧序号），
+    /// 驱动必须按 TryGetUnitDataSequence 跳过它并继续等正确序号。0 = 关闭。
+    /// </summary>
+    public int MisdirectReplies { get; set; }
+
+    /// <summary>最近一次收到的 SendUnitData 序号（用例断言驱动序号递增）。</summary>
+    public ushort LastUnitDataSequence => Connection.LastUnitDataSequence;
+
     public void Start()
     {
         _listener.Start();
@@ -135,8 +147,44 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
                         EipConstants.CmdSendRRData, header.SessionHandle, header.SenderContext,
                         ReadOnlySpan<byte>.Empty, status: 0x0001);
 
-                var reply = EipSlaveHandler.Handle(_model, cip);
+                var reply = EipSlaveHandler.HandleWithConnection(_model, cip.ToArray(), Connection);
                 return EipEncap.BuildSendRRData(reply, header.SessionHandle, header.SenderContext);
+            }
+
+            case EipConstants.CmdSendUnitData:
+            {
+                if (!_sessions.ContainsKey(header.SessionHandle))
+                    return EipEncap.BuildFrame(
+                        EipConstants.CmdSendUnitData, header.SessionHandle, header.SenderContext,
+                        ReadOnlySpan<byte>.Empty, status: InvalidSessionHandle);
+
+                if (!TryExtractUnitData(data, out var cid, out var sequence, out var cip))
+                    return EipEncap.BuildFrame(
+                        EipConstants.CmdSendUnitData, header.SessionHandle, header.SenderContext,
+                        ReadOnlySpan<byte>.Empty, status: 0x0001);
+
+                Connection.LastUnitDataSequence = sequence;
+
+                // 故障注入：先回一条序号被改坏的 stale 帧，再回正确帧。驱动若不做序号校验，
+                // 会把 stale 帧当成这次请求的响应（值错位）。
+                if (MisdirectReplies != 0)
+                {
+                    MisdirectReplies--;
+                    var stale = EipEncap.BuildSendUnitData(
+                        header.SessionHandle, header.SenderContext, cid, (ushort)(sequence + 7),
+                        EipSlaveHandler.Handle(_model, cip.ToArray()));
+                    var good = EipEncap.BuildSendUnitData(
+                        header.SessionHandle, header.SenderContext, cid, sequence,
+                        EipSlaveHandler.Handle(_model, cip.ToArray()));
+                    var both = new byte[stale.Length + good.Length];
+                    stale.CopyTo(both, 0);
+                    good.CopyTo(both, stale.Length);
+                    return both;
+                }
+
+                var unitReply = EipSlaveHandler.Handle(_model, cip.ToArray());
+                return EipEncap.BuildSendUnitData(
+                    header.SessionHandle, header.SenderContext, cid, sequence, unitReply);
             }
 
             case EipConstants.CmdListIdentity:
@@ -178,6 +226,54 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 从 SendUnitData 命令数据里取出连接 ID、序号与 CIP 载荷：
+    /// 接口句柄(4)+超时(2)+项数(2) 后是地址项（0x00A1/len 4/CID）与数据项（0x00B1/len/序号/CIP）。
+    /// </summary>
+    private static bool TryExtractUnitData(
+        ReadOnlySpan<byte> data, out uint connectionId, out ushort sequence, out ReadOnlySpan<byte> cip)
+    {
+        connectionId = 0;
+        sequence = 0;
+        cip = default;
+        if (data.Length < 8) return false;
+
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(data[6..8]);
+        var o = 8;
+        var haveCid = false;
+        var haveData = false;
+        var seq = (ushort)0;
+        ReadOnlySpan<byte> payload = default;
+
+        for (var i = 0; i < count; i++)
+        {
+            if (o + 4 > data.Length) return false;
+            var type = BinaryPrimitives.ReadUInt16LittleEndian(data[o..]);
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(data[(o + 2)..]);
+            o += 4;
+            if (o + length > data.Length) return false;
+
+            if (type == EipConstants.ConnectedAddressItem && length >= 4)
+            {
+                connectionId = BinaryPrimitives.ReadUInt32LittleEndian(data[o..]);
+                haveCid = true;
+            }
+            else if (type == EipConstants.ConnectedDataItem && length >= 2)
+            {
+                seq = BinaryPrimitives.ReadUInt16LittleEndian(data[o..]);
+                payload = data.Slice(o + 2, length - 2);
+                haveData = true;
+            }
+
+            o += length;
+        }
+
+        if (!haveCid || !haveData) return false;
+        sequence = seq;
+        cip = payload;
+        return true;
     }
 
     /// <summary>先读 24 字节头，再按头里的 Length 读命令数据；对端关闭返回 null。</summary>

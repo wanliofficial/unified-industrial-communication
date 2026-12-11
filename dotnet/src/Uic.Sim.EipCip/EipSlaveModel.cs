@@ -17,6 +17,21 @@ namespace Uic.Sim.EipCip;
 public sealed record EipTagValue(DataType Type, int Elements, byte[] Bytes);
 
 /// <summary>
+/// UDT 结构体模板定义：成员名 + 类型 + 绝对字节偏移。与驱动侧 <c>CipStructTemplate</c> 同口径，
+/// 但只承载编解码必需的最小信息——模板的线上字节由从站现场拼，不复用 0x6C 解析。
+/// </summary>
+public sealed record EipStructMemberDef(string Name, DataType Type, int Offset);
+
+/// <summary>一个结构体标签：结构句柄 + 成员模板 + 当前字节（含对齐补零）。</summary>
+public sealed record EipStructTagValue(ushort Handle, EipStructMemberDef[] Members, byte[] Bytes);
+
+/// <summary>结构体模板定义（结构句柄 → 成员 + 结构大小）。</summary>
+public sealed record EipStructTemplateDef(ushort Handle, EipStructMemberDef[] Members, int StructureSize);
+
+/// <summary>符号表条目：实例号 + 类型码 + 外部访问。驱动按类型码低 12 位反查句柄。</summary>
+public sealed record EipSymbolDef(string Name, int InstanceId, ushort TypeCode, SymbolExternalAccess Access);
+
+/// <summary>
 /// EtherNet/IP 从站的内存模型：一张「标签 → 值」字典 + 固定 Identity 对象。
 ///
 /// 与 MC 从站的软元件数组不同，CIP 的标签是「名字 → 值」，没有地址空间；数组只是
@@ -43,6 +58,9 @@ public sealed class EipSlaveModel
     private const int NameFieldSize = 32;
 
     private readonly ConcurrentDictionary<string, EipTagValue> _tags = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, EipStructTagValue> _structs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ushort, EipStructTemplateDef> _templates = new();
+    private readonly ConcurrentDictionary<string, EipSymbolDef> _symbols = new(StringComparer.Ordinal);
 
     /// <summary>已处理的 CIP 请求数。用例用它断言「确实发过帧」。</summary>
     public int RequestCount;
@@ -139,6 +157,68 @@ public sealed class EipSlaveModel
         bytes = all.AsSpan(offset, length).ToArray();
         return true;
     }
+
+    // ── 结构体模板 / 符号表（Task 6 补齐）────────────────────────────────
+
+    /// <summary>结构体标签表快照。</summary>
+    public IReadOnlyDictionary<string, EipStructTagValue> Structs => _structs;
+
+    /// <summary>结构体模板表（结构句柄 → 成员定义 + 结构大小）。</summary>
+    public IReadOnlyDictionary<ushort, EipStructTemplateDef> Templates => _templates;
+
+    /// <summary>符号表（名字 → 实例号/类型码/访问）。</summary>
+    public IReadOnlyDictionary<string, EipSymbolDef> Symbols => _symbols;
+
+    /// <summary>声明一个结构体标签（含句柄与对齐补零的初始字节）。</summary>
+    public void SeedStruct(string tag, ushort handle, EipStructMemberDef[] members, int size)
+        => _structs[tag] = new EipStructTagValue(handle, members, new byte[size]);
+
+    /// <summary>登记一个结构体模板（按结构句柄索引）。结构大小与成员偏移独立，允许尾部填充。</summary>
+    public void SeedTemplate(ushort handle, EipStructMemberDef[] members, int structureSize)
+        => _templates[handle] = new EipStructTemplateDef(handle, members, structureSize);
+
+    /// <summary>登记一个符号表条目。</summary>
+    public void SeedSymbol(string tag, int instanceId, ushort typeCode, SymbolExternalAccess access)
+        => _symbols[tag] = new EipSymbolDef(tag, instanceId, typeCode, access);
+
+    public bool TryGetStruct(string tag, out EipStructTagValue value) => _structs.TryGetValue(tag, out value!);
+
+    /// <summary>整体替换一个结构体标签的字节（驱动写入）。</summary>
+    public bool TryUpdateStruct(string tag, byte[] bytes)
+    {
+        if (!_structs.TryGetValue(tag, out var current)) return false;
+        if (bytes.Length != current.Bytes.Length) return false;
+        _structs[tag] = current with { Bytes = bytes };
+        return true;
+    }
+
+    public bool TryGetTemplate(ushort handle, out EipStructTemplateDef template)
+        => _templates.TryGetValue(handle, out template!);
+
+    /// <summary>按名字取符号实例号（0x55 属性列表用）。</summary>
+    public bool TryGetSymbolInstance(string tag, out int instanceId)
+    {
+        if (_symbols.TryGetValue(tag, out var symbol))
+        {
+            instanceId = symbol.InstanceId;
+            return true;
+        }
+        instanceId = 0;
+        return false;
+    }
+
+    /// <summary>符号表名字序列（驱动按名字分页枚举）。</summary>
+    public IReadOnlyList<string> SymbolsFrom(int start)
+    {
+        var names = _symbols.Keys.ToArray();
+        var page = new List<string>();
+        for (var i = start; i < names.Length; i++) page.Add(names[i]);
+        return page;
+    }
+
+    /// <summary>标量/数组宽度（字节）。走 <c>CipTypes.SizeOf</c>，STRING 按 88B 内建结构算。</summary>
+    public static int TypeWidth(DataType type)
+        => type == DataType.String ? 88 : CipTypes.SizeOf(type);
 
     private static byte[] Encode(DataType type, double[] values)
     {
