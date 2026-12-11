@@ -30,7 +30,7 @@ public sealed class FinsSlaveModel
     public byte? ReplySidOverride { get; set; }
 
     /// <summary>接下来 N 条请求不回响应（模拟丢包）。</summary>
-    public int DropNextResponses { get; set; }
+    public int DropNextResponses;
 
     /// <summary>回完下一条响应后主动断开 TCP 连接。</summary>
     public bool CloseTcpAfterNextResponse { get; set; }
