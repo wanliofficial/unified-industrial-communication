@@ -40,6 +40,13 @@ HTTP、SECS/GEM、IEC 61850 MMS 这类「规范里没有 UDP」的协议硬加�
 - EtherNet/IP 隐式 I/O 独立成 `enip-io` 驱动，与现有显式 `enip`（标签寻址）
   职责分离；读写双向，但明确「隐式 I/O 没有应用层写确认」。
 
+交付分两批（用户已确认）：
+
+1. **第一批**：Modbus（MBAP/RTU/ASCII over UDP）、DNP3 over UDP、
+   `enip-io`（Class 1 隐式 I/O）。
+2. **第二批**：MC UDP。MC 相关文件当前有他人未提交 WIP（3E/4E/ASCII 帧
+   类型等），等 WIP 落地后基于其基线实现，避免把半成品混进本轮提交。
+
 非目标（本轮明确不做）：
 
 - 给没有 UDP 形态的协议硬加 UDP；
@@ -89,13 +96,14 @@ stream framing 或 datagram framing。
 | `modbus-ascii` | `serial` | `serial`, `udp` | 502 | ASCII（非标准） |
 | `mc` | `tcp` | `tcp`, `udp` | 5000 | 3E/4E 二进制、3E ASCII |
 | `dnp3` | `tcp` | `tcp`, `udp` | 20000 | DNP3 链路帧 |
-| `enip-io` | 新驱动 | `tcp`（控制面） | 2222（数据面） | Class 1 隐式 I/O |
+| `enip-io` | 新驱动 | `tcp`, `udp` | 2222（数据面）/ 44818（控制面） | Class 1 隐式 I/O |
 
-> **偏差说明（需评审确认）**：早期讨论的表格把 `enip-io` 写成 `udp`。本设计
-> 最终让 `enip-io` 的 `Transports` 只声明 `tcp`，原因见 §8.1：配置里只有
-> 一个 `transport` 块，而 ForwardOpen/ForwardClose 必须走 TCP 44818；若声明
-> `udp`，`uic -check` 会接受一个「实际仍要 TCP」的配置，属于误导。数据面
-> UDP 2222 由驱动内部按同一主机 + `labels.ioPort` 打开。
+> **已确认的取舍**：`enip-io` 的 `Transports` 声明 `tcp`, `udp`，两种
+> `transport.kind` 都接受。配置里只有一个 `transport` 块，所以用「主入口 +
+> 另一面用默认端口」表达：`kind=tcp` 时地址是控制面 `host:44818`，UDP 走
+> `labels.ioPort`；`kind=udp` 时地址是数据面 `host:2222`，TCP 走
+> `labels.controlPort`。两种配置驱动内部都会同时建立 TCP 控制面与 UDP
+> 数据面，不存在「声明 udp 就不用 TCP」的误解。
 
 ### 3.3 代码落点
 
@@ -105,13 +113,13 @@ internal/driver/modbus/framing.go             新增 MBAP/RTU/ASCII datagram fra
 internal/driver/modbus/driver.go              Open 接受 udp
 internal/driver/modbus/rtu.go                 Open 接受 udp
 internal/driver/modbus/ascii.go               Open 接受 udp
-internal/driver/mc/driver.go                  Open 接受 udp；新增 datagram framing
+internal/driver/mc/driver.go                  Open 接受 udp；新增 datagram framing（第二批）
 internal/driver/dnp3/driver.go                dial 支持 udp；readLoop 按报文边界解析
 internal/codec/enip/implicit.go               新增 Class 1 ForwardOpen/隐式 CPF/sockaddr
 internal/codec/enip/connected.go              扩展 ForwardOpen/ForwardClose 参数
 internal/driver/enipio/                       新驱动：session / io / driver
 internal/sim/modbus/                          UDP 从站
-internal/sim/mc/                              UDP 从站
+internal/sim/mc/                              UDP 从站（第二批）
 internal/sim/dnp3/                            UDP 从站（含 unsolicited）
 internal/sim/enip/                            UDP 2222 隐式 I/O 从站
 cmd/uic/main.go                               sim 的 -transport / -io-listen
@@ -344,10 +352,16 @@ func readMatching(ctx context.Context, d transport.Datagram,
 - 数据面：UDP 2222（目标端口，可配），周期交换 T→O 输入与 O→T 输出；
 - 一条通道 = 一台设备 = 一条 Class 1 连接；不做多连接聚合、不做多播。
 
-**`Transports` 只声明 `tcp`**：用户配置的 `transport.address` 是控制面
-`host:44818`；UDP 目标端口由 `labels.ioPort`（默认 2222）给出，UDP 本地
-端口由驱动绑定（默认临时端口，见 §7.4）。这样 `uic -check` 不会接受一个
-「声明 udp、实际仍要 TCP」的误导配置。
+**`Transports` 声明 `tcp`, `udp`**：两种 `transport.kind` 都接受，但驱动内部
+始终同时建立 TCP 控制面与 UDP 数据面，用户只需要选一个作为「主入口」：
+
+- `transport.kind=tcp`：`transport.address` 是控制面 `host:44818`；UDP 目标
+  端口用 `labels.ioPort`（默认 2222），同一主机；
+- `transport.kind=udp`：`transport.address` 是数据面 `host:2222`；TCP 控制面
+  用 `labels.controlPort`（默认 44818），同一主机。
+
+`uic -check` 因此接受两种配置；UDP 本地端口由驱动绑定（默认临时端口，见
+§7.4）。
 
 ### 7.2 配置模型
 
@@ -362,7 +376,8 @@ func readMatching(ctx context.Context, d transport.Datagram,
 | `outputAssembly` | 条件 | — | O→T 程序集实例号；未给 `connectionPath` 时必填 |
 | `configAssembly` | 否 | 省略 | 配置程序集实例号；部分设备要求 |
 | `connectionPath` | 否 | — | 原始 EPATH 十六进制；给出时忽略上面三个实例号 |
-| `ioPort` | 否 | `2222` | 目标 UDP 端口 |
+| `ioPort` | 否 | `2222` | 目标 UDP 端口（`kind=tcp` 时生效） |
+| `controlPort` | 否 | `44818` | 控制面 TCP 端口（`kind=udp` 时生效） |
 | `localPort` | 否 | `0` | 本地 UDP 绑定端口；0=内核分配，部分设备要求 2222 |
 | `timeoutTicks` | 否 | 按 RPI 推导 | 连接看门狗 ticks（1..255 ms），与 multiplier 相乘得超时毫秒数 |
 | `timeoutMultiplier` | 否 | `3` | 看门狗乘数（2..7） |
@@ -475,8 +490,10 @@ Item 2: type 0x00B1 (Connected Data)
 
 `Open` 成功后启动两个 goroutine：
 
-1. **reader**：循环 `udp.Read`，解析 CPF，校验 connection ID / 长度 /
-   序号；把 T→O 应用数据复制到 `input` 快照，记录 `inputAt` 与序号。
+1. **reader**：循环 `udp.Read`，解析 CPF，校验源 IP / connection ID /
+   长度 / 序号；把 T→O 应用数据复制到 `input` 快照，记录 `inputAt` 与序号。
+   - 源 IP 必须等于目标设备 IP；源端口默认不强制（部分设备从非 2222 端口
+     回包），connection ID 才是主过滤键。
    - 旧帧（u32 序号不新于已见）丢弃并计数；
    - 重复帧丢弃；
    - 长度错/条目缺失/connection ID 不匹配丢弃并计数；
@@ -722,6 +739,11 @@ Item 2: type 0x00B1 (Connected Data)
 > 程序集实例号因设备而异，必须从 EDS/设备手册取得；示例中的 100/101/102
 > 只是常见排布，不是通用默认值。设备要求特殊 EPATH 时用
 > `labels.connectionPath` 显式给出。
+>
+> 若更愿意把 UDP 作为主入口，可写
+> `"transport": {"kind": "udp", "address": "192.168.1.50:2222"}`，并用
+> `labels.controlPort`（默认 `44818`）指定控制面端口；驱动内部仍会建立
+> TCP 控制面 + UDP 数据面。
 
 ---
 
@@ -729,8 +751,8 @@ Item 2: type 0x00B1 (Connected Data)
 
 ### 10.1 通用
 
-- `uic -check`：接受新 UDP 配置；拒绝 `enip-io` 的 `transport.kind=udp`；
-  拒绝未声明 udp 的驱动配 udp。
+- `uic -check`：接受新 UDP 配置；接受 `enip-io` 的 `tcp` 与 `udp` 两种
+  配置；拒绝未声明 udp 的驱动配 udp。
 - 驱动一致性套件：`Meta.Transports` 合法、`Meta` 必填项齐全。
 - 竞态：`go test -race ./internal/driver/... ./internal/sim/...`。
 
@@ -838,10 +860,12 @@ Item 2: type 0x00B1 (Connected Data)
 1. `make check` 通过（build + vet + gofmt + race）。
 2. `go test ./...` 通过；新增回环测试覆盖 §10 的矩阵。
 3. 零 CGO、零新增第三方依赖。
-4. `uic -check` 对 5 个示例配置返回 0；对 `enip-io` 配 `udp` 返回非 0。
-5. `uic sim -protocol modbus -transport udp` + `uic mbread -transport udp`
-   能完成读写；MC/DNP3 同理；`uic sim -protocol enip -io-listen ...` +
-   `uic enipioread` 能完成双向 I/O。
+4. `uic -check` 对 5 个示例配置返回 0；对 `enip-io` 的 `tcp` 与 `udp`
+   两种配置都返回 0。
+5. 第一批（Modbus/DNP3/ENIP）：`uic sim -protocol modbus -transport udp` +
+   `uic mbread -transport udp` 能完成读写；DNP3 同理；
+   `uic sim -protocol enip -io-listen ...` + `uic enipioread` 能完成双向
+   I/O。MC 的自检在第二批验收，不阻塞第一批。
 6. 所有「不匹配报文」路径都有测试证明「丢弃并继续等」，没有一条路径把
    迟到/错配报文当成本轮应答。
 7. 文档清单（§11）全部更新；RTU/ASCII over UDP 与隐式 I/O 写语义的诚实
@@ -869,15 +893,15 @@ Item 2: type 0x00B1 (Connected Data)
    Modbus 规范；不保证所有 DTU 都接受。
 7. **ICMP port unreachable 的平台差异**：Linux 已连接 UDP 套接字会收到
    `ECONNREFUSED`；其它平台可能只表现为超时。错误分类要同时覆盖两种情况。
-8. **`enip-io` 的 `Transports` 只声明 tcp**：如果评审认为应让用户显式选
-   `udp`，需要再决定「一个 transport 块如何同时表达控制面 TCP 与数据面
-   UDP」的配置形态；本文选择不引入第二个 transport 块。
+8. **`enip-io` 的 `Transports` 同时声明 tcp/udp**：两种 kind 都接受，配置
+   里只有一个 `transport` 块。`kind=tcp` 时 UDP 目标端口取 `labels.ioPort`；
+   `kind=udp` 时 TCP 控制端口取 `labels.controlPort`。两面端口不一致的现场
+   要显式配置，不能靠猜。
 9. **MC 代码与在途 WIP 重叠**：`internal/driver/mc/driver.go`、
    `internal/codec/mc/frame.go`、`internal/sim/mc/server.go` 当前有他人
-   未提交的 WIP（3E/4E/ASCII 帧类型等）。MC UDP 必须在该 WIP 落地后基于
-   其基线实现，或与作者协调；本轮 commit 只包含 UDP hunk，禁止把 WIP
-   一起提交。若 WIP 在本轮开始前仍未落地，先交付 Modbus/DNP3/ENIP，MC
-   留到下一批，不能为了凑范围把别人的半成品提交上去。
+   未提交的 WIP（3E/4E/ASCII 帧类型等）。已确认本轮先交付
+   Modbus/DNP3/ENIP，MC 单独一批：等 WIP 落地后基于其基线实现，commit
+   只包含 UDP hunk，禁止把 WIP 一起提交。
 
 ---
 
@@ -885,13 +909,14 @@ Item 2: type 0x00B1 (Connected Data)
 
 1. 公共基础：datagram 读循环纪律、UDP 错误分类、`Meta.Transports` 扩展。
 2. Modbus UDP（MBAP/RTU/ASCII）+ sim + 测试。
-3. MC UDP（3E/4E/ASCII）+ sim + 测试。
-4. DNP3 UDP + sim（含 unsolicited）+ 测试。
-5. ENIP codec 扩展（Class 1 ForwardOpen、隐式 CPF、sockaddr、ForwardClose
+3. DNP3 UDP + sim（含 unsolicited）+ 测试。
+4. ENIP codec 扩展（Class 1 ForwardOpen、隐式 CPF、sockaddr、ForwardClose
    path）+ 单测。
-6. `enip-io` 驱动（session / reader / writer / snapshot）+ sim 隐式从站 +
+5. `enip-io` 驱动（session / reader / writer / snapshot）+ sim 隐式从站 +
    回环测试。
-7. CLI（sim / mbread / mcread / dnp3read / enipioread）+ 示例。
-8. 文档、ADR、CHANGELOG；`make check` 全量验收。
+6. CLI（sim / mbread / mcread / dnp3read / enipioread）+ 示例。
+7. 文档、ADR、CHANGELOG；`make check` 全量验收第一批（Modbus/DNP3/ENIP）。
+8. MC UDP（3E/4E/ASCII）+ sim + 测试：**阻塞项**，等 MC WIP 落地后单独一批，
+   不放进第一批 commit。
 
 每阶段结束都要能独立通过 `go test ./internal/...`，不允许「最后一起修」。
