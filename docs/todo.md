@@ -27,7 +27,47 @@
 
 ---
 
-## 二、相对路线图尚未实现的功能
+## 二、EtherNet/IP 驱动能力差距（对照 Rockwell 专用驱动）
+
+> **来源**：公众号文章《为罗克韦尔（Rockwell）PLC 开发 EtherNet/IP 通讯协议驱动：连接、并发、结构体模板与 .acd 归档的完整实现》 + Gitee 仓库 `lircy/Rockwell-AllenBradleyEipDriver`
+> **分析日期**：2026-12-11
+> **协议**：EtherNet/IP / CIP 显式报文（TCP 44818），面向 ControlLogix / CompactLogix / SoftLogix
+
+### 2.1 总体结论
+
+**协议层面已支持，能力层级低于专用驱动。** 本仓库有完整采集链路：`internal/codec/enip/`（1201 行编解码）、`internal/driver/enip/`（1634 行主站驱动）、`internal/sim/enip/`（705 行内置仿真从站）、自检 CLI `cmd/uic/enipread.go` 与示例 `examples/enip.json`；README 品牌表标注「罗克韦尔 / Allen-Bradley ✅ EtherNet/IP + CIP」。差距集中在「采集以外」的调试/工程能力。
+
+### 2.2 已覆盖能力
+
+| 文章 / Gitee 功能 | 本仓库 | 代码位置 |
+|---|---|---|
+| TCP 44818、RegisterSession | ✅ | `driver.go:76,197` |
+| ForwardOpen / LargeForwardOpen 大包（0x5B） | ✅ | `connected.go:97`（Extended 时选 0x5B） |
+| SendUnitData + 连接序号校验 | ✅ | `connected.go:185`、`driver.go:412` |
+| 符号标签读/写、STRING | ✅ | `driver.go:6-11` |
+| 批量读（多服务包 0x0A） | ✅ | `Meta.MultiRead: CapSupported` |
+| 位写 RMW（不清零邻位） | ✅ | `driver.go:1242` |
+| Partial Transfer 降级分片读 | ✅ | `driver.go:632,641` |
+| Identity Object 设备探测 | ✅ | `driver.go:161` Probe |
+
+### 2.3 差距清单
+
+| # | 差距 | 本仓库状态 | 依据 |
+|---|---|---|---|
+| 1 | **结构体/UDT 整体读写**（Template Object 0x6C 三级句柄解析、CRC vs 实例号、对齐填充、官方大小取自属性 [4-5]） | ❌ 刻意不做 | `driver.go:73` `StructTypes: CapUnsupported`；`driver.go:13-16` 明确边界 |
+| 2 | **在线标签树浏览**（Symbol Object 0x6B、0x55 属性列举、惰性展开） | ❌ | `driver.go:69` `Browse: CapUnsupported` |
+| 3 | **离线 `.acd` 工程解析**（TagInfo.XML、UDT 递归展开、Comps.Dat 权限/时间/序列号） | ❌ | 无相关代码 |
+| 4 | **External Access 权限**（0x55 属性 10、None 隐藏语义、在线/离线树逐符号 diff） | ❌ | 无相关代码 |
+| 5 | **连接健壮性**：KeepAlive、断线指数退避自动重连、发送前清空滞留响应（文章用队列清空 + 序号校验解决幽灵响应） | ⚠️ 序号校验已有；其余驱动层缺失 | 驱动层无 backoff/keepalive 实现；平台层有 Outbox/熔断，但非驱动级自愈 |
+| 6 | **设备信息友好化**（CIP vendor/device/product code tables、RSLinx 风格 `ShortDescription`） | ❌ | 无 code tables |
+| 7 | **LargeForwardOpen 失败自动回退**到标准 ForwardOpen（老固件兼容） | ⚠️ 大包能力有，fallback 未见 | `connected.go:97` 选包逻辑存在，未见被拒后降级 |
+| 8 | 隐式 I/O（UDP 2222）、UDP 广播设备发现 | ❌ 明确不做 | `driver.go:13`；`Discovery: CapUnsupported` |
+
+**定位差异**：本仓库把 EtherNet/IP 当作**采集底座的一个南向驱动**（符号标签读写已够用）；文章/Gitee 仓库是**完整的专用调试驱动**（面向 HMI 开发、离线工程分析、权限感知）。若要移植，优先级为 1 → 2 → 3 → 4 → 5。
+
+---
+
+## 三、相对路线图尚未实现的功能
 
 Wave 0–2 的协议与核心治理域基本标记为"已落地"。未落地功能集中在 Wave 2 尾部与 Wave 3（行号对应 `docs/03-product/07-roadmap.md`）。
 
