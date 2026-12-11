@@ -58,6 +58,8 @@ EipAddressTests.Register(tests);
 EipCodecTests.Register(tests);
 EipConnectionCodecTests.Register(tests);
 CipBatchCodecTests.Register(tests);
+ValueStructTests.Register(tests);
+CipStructCodecTests.Register(tests);
 CipMessageTests.Register(tests);
 EipDriverTests.Register(tests);
         EipSlaveTests.Register(tests);
