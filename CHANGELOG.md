@@ -550,6 +550,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/s7`（西门子 S7comm 内存从站）测试：覆盖率由 80.0% 提升到
+  **99.3%**（仅剩 `acceptLoop` 里「Accept 与 Close 竞态」一条防御分支不可确定性
+  触发），并用 **96 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
+  新增 `server_more_test.go`（22 个用例，649 行），不改既有 `server_test.go`。既有测试
+  已覆盖块目录/块上传分片/协商/越界读/只读区写/位写保邻/未知 PDU 断链；本轮补齐：
+  - **访问器与内存守卫**：`PDULen`（含 ≤0 回落 480）、`RequestCount`（握手不计、读写计）、
+    `SetBytes`/`Bytes`/`SetBit`/`Bit` 的负偏移/越界/非法位号、`Ensure` 扩容保留内容、
+    `Close` 幂等、建站失败。
+  - **纯函数**：`parseItem`（字节/位/坏规格）、`payloadBytes`（按位/按字节）、
+    `userDataPayload`（数据头/长度）、`blockInfoPayload`（DB 标志、mc7 钳制）。
+  - **readItem/writeItem 全错误码**：缺失区、负地址、越界、位号非法、零字节、长度不符、
+    输入区只读，及位/字节的置位清位往返。
+  - **handler 错误分支**：`handlePDU` 头/长度/参数/ROSCTR 校验（含「合法功能码但参数
+    截断、留足 cap 暴露切片不 panic」）、`handleRead`/`handleWrite` 截断/坏 item/载荷
+    越界、`handleUserData` 坏数据头与非数字块号、Setup 向下协商、极小 PDU 上传分片
+    钳到 1 字节、Start/Upload/End 的参数与会话守卫。
+  - **serve/readTPKT**：真实 TCP 注入坏 TPKT 版本/长度/未知 COTP 类型/短 DT/坏 S7 PDU
+    断链；stub `net.Conn` 注入 CC/DT 应答写失败、readTPKT 身体读失败。
 - 补强 `internal/sim/delta`（台达 Delta 薄封装从站）测试：覆盖率由 80.0% 提升到
   **100%**，用 **9 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
   新增 `server_more_test.go`（3 个用例），不改既有 `server_test.go`。既有端到端回环
