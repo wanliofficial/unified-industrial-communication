@@ -550,6 +550,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/inovancelink`（汇川 Computer Link / FX-Links 内存从站）测试：
+  覆盖率由 80.2% 提升到 **96.3%**（仅剩 3 条结构性不可达），并用 **28 个变异体**验证
+  测试有效性（**23 个变红**，5 个如实记 NOT_CAUGHT，0 COMPILE）。新增
+  `server_more_test.go`（10 个用例，360 行），不改既有 `server_test.go`。既有端到端
+  回环只覆盖 D 区字读写与位设备拒绝；本轮补齐：
+  - **建站/内存**：非法站号（-1/16/255，FX-Links 站号仅 00H..0FH）、监听失败、
+    `Close` 真的关监听、`SetWord`/`Word` 与未预置读零。
+  - **坏帧注入**：手工改帧 + 重算 SUM（`resum`）构造 Build* 发不出的请求——坏帧、
+    非本站、位设备 M、未知命令 XX、读字计数 0/超 64、写字数与数据不符；后两者必须
+    回**空数据**应答（断言 `Data==""`，而非仅「有应答」）。
+  - **各区与多字**：D/R/T/C 字读、多字读/写地址逐字递增、字节序高在前。
+  - **handle/readRequest**：stub `net.Conn` 注入非 EOF 读错误、应答写失败、非本站
+    跳过后继续、双帧各自应答、超 512 字节不成帧；真实 TCP 空闲连接不堵 accept。
+  - **3 条结构性不可达**：读字/写字 `BuildResponse` 失败（站号合法、数据偶数字节必
+    成功）；`respond` 未知命令兜底（`ParseRequest` 已拒绝非 WR/WW）。
+  - **5 个 NOT_CAUGHT 理由**：`handle-eof-log`（仅 debug 日志）、`handle-skip`（非本站
+    写空切片 no-op）等价；`resp-parse`（ParseRequest 出错返回零值 req，Device=0 仍被
+    设备守卫挡，冗余）；`resp-rw-builderr`/`resp-ww-builderr` 即上述不可达。
 - 补强 `internal/sim/sl651`（SL 651—2014 水文内存遥测站）测试：覆盖率由 79.8%
   提升到 **98.5%**（仅剩 3 条结构性不可达），并用 **76 个变异体**验证测试有效性
   （**全部变红**，0 NOT_CAUGHT，0 COMPILE）。新增 `server_more_test.go`（17 个用例，
