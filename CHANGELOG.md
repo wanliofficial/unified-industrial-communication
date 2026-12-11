@@ -550,6 +550,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/delta`（台达 Delta 薄封装从站）测试：覆盖率由 80.0% 提升到
+  **100%**，用 **9 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
+  新增 `server_more_test.go`（3 个用例），不改既有 `server_test.go`。既有端到端回环
+  已覆盖 SetHolding/SetCoil/SetDiscrete 的写入；本轮补齐读回接口 `Holding`（多值
+  预置、未预置读零）、建站失败分支、`Close` 真的关掉监听（关闭后拨号必失败），以及
+  **size=256 的双向边界**：界内最高字号 255 可写、256 越界预置必须被丢弃——size
+  缩到 16 或扩到 65536 的两个变异体分别被高位读回与越界丢弃用例抓住。
 - 补强 `internal/sim/vigor`（丰炜 Vigor VS 系列内存从站）测试：覆盖率由 77.6%
   提升到 **97.3%**（仅剩 3 条结构性不可达），并用 **53 个变异体**验证测试有效性
   （**49 个变红**，4 个如实记 NOT_CAUGHT，0 COMPILE）。新增 `server_more_test.go`
