@@ -47,7 +47,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/siemens.svg" alt="西门子" width="64"> | 西门子 Siemens | ✅ | S7comm（S7-200/300/400/1200/1500） |
 | <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（1E/3E/4E 帧，含 FX 系列） |
 | <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="64"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧） |
-| <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="64"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP |
+| <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="64"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP（符号标签读写、多服务合包、LargeForwardOpen 失败降级、结构标签整块读；⚠️ 设备信息 `-info` / 在线符号树 `-browse` / `.acd` 离线解析 `enip-acd` 为实验性、未经真机，见 `docs/todo.md` §2.4） |
 | <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="64"> | 倍福 Beckhoff | ✅ | ADS / AMS |
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="64"> | 松下 Panasonic | ✅ | Mewtocol |
 | <img src="docs/assets/logos/keyence.png" alt="基恩士" width="64"> | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |

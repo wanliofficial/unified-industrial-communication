@@ -7,6 +7,7 @@
 package enip
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,6 +37,23 @@ type Server struct {
 	closed   chan struct{}
 	// msp 允许测试关掉 Multiple Service Packet，验证主站的退回路径。
 	msp bool
+	// rejectLargeFO 让大型 Forward Open（0x5B）以 0x08 被拒，验证主站
+	// 自动降级到标准 Forward Open（0x54）的路径。默认 false（真机常见行为）。
+	rejectLargeFO bool
+	// corruptSeq 让 SendUnitData 回显的序号故意 +1，验证主站的序号校验
+	// 能把幽灵响应识别为点级协议错，而不是当成有效数据。默认 false。
+	corruptSeq bool
+	// identity 是 Identity Object（0x01/0x01）应答数据。非 nil 时从站响应
+	// Get_Attributes_All；nil 时按"设备不支持 Identity"回 0x08。默认 nil。
+	identity []byte
+	// symbols 是在线符号表（Symbol Object 0x6B），供包级 Browse 自检。
+	symbols []enipcodec.BrowseEntry
+	// stallBrowse 让符号分页游标停滞（说还有但 next 不前进），验证主站的
+	// 死循环保护。默认 false。
+	stallBrowse bool
+	// foServices 记录收到的 Forward Open 服务码序列（0x54/0x5B），供测试
+	// 断言「先试大包、被拒后降级、之后 sticky 不再尝试大包」。
+	foServices []byte
 	// fragSize 是单帧能带回的最大数据字节数。真机的连接尺寸有限，超过就回
 	// 0x06（partial transfer）。测试可以把它调小，用很小的标签也能逼出分片。
 	fragSize int
@@ -45,6 +63,9 @@ type tag struct {
 	typ   byte
 	count int
 	data  []byte // 小端线上字节，count 个元素
+	// 结构体（UDT）标签：应答体为 0xA0 0x02 + handle(2) + data。
+	isStruct bool
+	handle   uint16
 }
 
 // NewServer 启动从站。addr 为空时监听 127.0.0.1:0。
@@ -83,6 +104,52 @@ func (s *Server) SetMultipleSupported(v bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.msp = v
+}
+
+// SetRejectLargeForwardOpen 控制是否拒绝 Large Forward Open（0x5B，返回 0x08）。
+// 打开后主站应自动降级到标准 Forward Open（0x54）。默认 false。
+func (s *Server) SetRejectLargeForwardOpen(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectLargeFO = v
+}
+
+// SetSymbols 设置在线符号表，供包级 Browse 自检。
+func (s *Server) SetSymbols(entries []enipcodec.BrowseEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.symbols = append([]enipcodec.BrowseEntry(nil), entries...)
+}
+
+// SetStallBrowse 控制符号分页是否停滞（游标不前进），验证主站死循环保护。
+func (s *Server) SetStallBrowse(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stallBrowse = v
+}
+
+// SetIdentity 设置 Identity Object 的应答数据。传 nil 表示设备不支持 Identity
+// 探测（对 Get_Attributes_All 回 0x08）。
+func (s *Server) SetIdentity(info enipcodec.IdentityInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.identity = enipcodec.BuildIdentityReplyData(info)
+}
+
+// SetCorruptSeq 控制是否让 SendUnitData 回显错误序号（seq+1）。
+// 用于验证主站的幽灵响应识别。默认 false。
+func (s *Server) SetCorruptSeq(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.corruptSeq = v
+}
+
+// ForwardOpenServices 返回收到的 Forward Open 服务码序列（0x54 标准 / 0x5B 大包）。
+// 供测试断言主站的连接建立策略。
+func (s *Server) ForwardOpenServices() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.foServices...)
 }
 
 // SetFragmentSize 设置单帧最大数据字节数（默认 400）。
@@ -170,6 +237,22 @@ func (s *Server) SetTag(name string, typ byte, count int, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tags[strings.ToLower(name)] = &tag{typ: typ, count: count, data: append([]byte(nil), data...)}
+	return nil
+}
+
+// SetStructTag 写入一个结构体（UDT）标签。data 是结构原始字节（小端），
+// handle 是 2 字节结构句柄。应答体模拟 0x02A0（Abbreviated Struct）。
+// ⚠️ C 档自洽：句柄语义依据文章描述，未经真机核实。
+func (s *Server) SetStructTag(name string, handle uint16, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("enip sim: struct tag needs non-empty data")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tags[strings.ToLower(name)] = &tag{
+		typ: enipcodec.TypeStruct, count: 1,
+		data: append([]byte(nil), data...), isStruct: true, handle: handle,
+	}
 	return nil
 }
 
@@ -330,6 +413,12 @@ func (s *Server) respond(h enipcodec.Header, body []byte) ([]byte, bool) {
 		} else {
 			reply = s.dispatch(cip)
 		}
+		s.mu.Lock()
+		badSeq := s.corruptSeq
+		s.mu.Unlock()
+		if badSeq {
+			seq++ // 故意制造序号不符，模拟幽灵响应
+		}
 		payload, err := enipcodec.BuildSendUnitData(connID, seq, reply)
 		if err != nil {
 			return mustPacket(enipcodec.CmdSendUnitData, h.Session, 0x03, h.Context, nil), true
@@ -357,6 +446,20 @@ func (s *Server) dispatch(cip []byte) []byte {
 		return mustReply(0, 0x03, nil, nil)
 	}
 	switch req.Service {
+	case enipcodec.ServiceGetAttrAll:
+		// Identity Object（0x01/0x01）的 Get_Attributes_All：从站被配置了
+		// identity 才应答数据；否则回 0x08（设备不支持该可选对象）。
+		if identityPath, err := enipcodec.LogicalPath(0x01, 0x01); err == nil && bytes.Equal(req.Path, identityPath) {
+			s.mu.Lock()
+			data := s.identity
+			s.mu.Unlock()
+			if data != nil {
+				return mustReply(req.Service, 0, nil, data)
+			}
+		}
+		return mustReply(req.Service, 0x08, nil, nil)
+	case enipcodec.ServiceGetAttrList:
+		return s.getSymbolList(req)
 	case enipcodec.ServiceReadTag:
 		return s.readTag(req)
 	case enipcodec.ServiceWriteTag:
@@ -379,6 +482,52 @@ func (s *Server) dispatch(cip []byte) []byte {
 		return s.multiple(req)
 	}
 	return mustReply(req.Service, 0x08, nil, nil)
+}
+
+// getSymbolList 处理 Symbol Object（0x6B）的分页列举（Get_Attribute_List）。
+// 按程序名前缀过滤，返回从 start 起最多 max 条；next 为下一页游标。
+func (s *Server) getSymbolList(req enipcodec.Request) []byte {
+	path, err := enipcodec.LogicalPath(enipcodec.SymbolObjectClass, 0)
+	if err != nil || !bytes.Equal(req.Path, path) {
+		return mustReply(req.Service, 0x08, nil, nil) // 不是符号对象：不支持
+	}
+	start, max, program, err := enipcodec.ParseGetSymbolListRequest(req.Data)
+	if err != nil {
+		return mustReply(req.Service, 0x03, nil, nil)
+	}
+	s.mu.Lock()
+	all := append([]enipcodec.BrowseEntry(nil), s.symbols...)
+	stall := s.stallBrowse
+	s.mu.Unlock()
+
+	// 控制器域（program=""）返回全部；程序域只保留 "Program:<name>." 前缀。
+	var filtered []enipcodec.BrowseEntry
+	prefix := ""
+	if program != "" {
+		prefix = "Program:" + program + "."
+	}
+	for _, e := range all {
+		if program == "" || strings.HasPrefix(e.Name, prefix) {
+			filtered = append(filtered, e)
+		}
+	}
+	var page []enipcodec.BrowseEntry
+	if int(start) < len(filtered) {
+		end := int(start) + int(max)
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		page = filtered[start:end]
+	}
+	next := uint32(len(filtered)) // 默认：已到末页
+	if int(start)+len(page) < len(filtered) {
+		next = uint32(int(start) + len(page))
+	}
+	if stall && len(page) > 0 {
+		next = start // 游标停滞：说还有但 next 不变
+	}
+	return mustReply(req.Service, 0, nil,
+		enipcodec.BuildSymbolListReplyData(page, next, uint32(len(filtered))))
 }
 
 func mustReply(service, status byte, extra, data []byte) []byte {
@@ -414,11 +563,12 @@ func (s *Server) readTag(req enipcodec.Request) []byte {
 	}
 	data := append([]byte(nil), t.data...)
 	typ := t.typ
+	isStruct, handle := t.isStruct, t.handle
 	s.mu.Unlock()
 
 	n := count
-	if typ == enipcodec.TypeSTRING {
-		// STRING 不是定长元素；按 1 个元素返回完整结构。
+	if typ == enipcodec.TypeSTRING || isStruct {
+		// STRING 与结构体不是定长元素；按 1 个元素返回完整数据。
 		n = 1
 	} else {
 		size := enipcodec.TypeSize(typ)
@@ -437,8 +587,18 @@ func (s *Server) readTag(req enipcodec.Request) []byte {
 		status = 0x06
 	}
 	// 应答体是「类型 + 数据」，没有元素数字段。
-	body := make([]byte, 2, 2+len(data))
-	binary.LittleEndian.PutUint16(body[0:], uint16(typ))
+	// 结构体（0x02A0）：类型字为 0x02A0，紧随 2 字节结构句柄，再是数据。
+	body := make([]byte, 2, 4+len(data))
+	typeWord := uint16(typ)
+	if isStruct {
+		typeWord = 0x02A0
+	}
+	binary.LittleEndian.PutUint16(body[0:], typeWord)
+	if isStruct {
+		tmp := make([]byte, 2)
+		binary.LittleEndian.PutUint16(tmp, handle)
+		body = append(body, tmp...)
+	}
 	body = append(body, data...)
 	return mustReply(req.Service, status, nil, body)
 }
@@ -558,6 +718,15 @@ func (s *Server) writeFrag(req enipcodec.Request) []byte {
 
 // forwardOpen 处理 Forward Open / Large Forward Open，登记一条 Class 3 连接。
 func (s *Server) forwardOpen(req enipcodec.Request) []byte {
+	s.mu.Lock()
+	s.foServices = append(s.foServices, req.Service)
+	rejectLarge := s.rejectLargeFO
+	s.mu.Unlock()
+	// 大型 Forward Open 被拒：老固件只实现 0x54，对 0x5B 回 service not supported。
+	// 在登记连接之前拒绝，避免留下半开连接。
+	if req.Service == enipcodec.ServiceLargeForwardOpen && rejectLarge {
+		return mustReply(req.Service, 0x08, nil, nil)
+	}
 	if len(req.Data) < 36 {
 		return mustReply(req.Service, 0x03, nil, nil)
 	}

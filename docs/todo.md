@@ -35,7 +35,7 @@
 
 ### 2.1 总体结论
 
-**协议层面已支持，能力层级低于专用驱动。** 本仓库有完整采集链路：`internal/codec/enip/`（1201 行编解码）、`internal/driver/enip/`（1634 行主站驱动）、`internal/sim/enip/`（705 行内置仿真从站）、自检 CLI `cmd/uic/enipread.go` 与示例 `examples/enip.json`；README 品牌表标注「罗克韦尔 / Allen-Bradley ✅ EtherNet/IP + CIP」。差距集中在「采集以外」的调试/工程能力。
+**协议层面已支持，能力层级低于专用驱动。** 本仓库有完整采集链路：`internal/codec/enip/`（1201 行编解码）、`internal/driver/enip/`（1634 行主站驱动）、`internal/sim/enip/`（705 行内置仿真从站）、自检 CLI `cmd/uic/enipread.go` 与示例 `examples/enip.json`；README 品牌表标注「罗克韦尔 / Allen-Bradley ✅ EtherNet/IP + CIP」。差距集中在「采集以外」的调试/工程能力。**2026-12-11 已按 ADR-0016 对 5 项差距做分层完善**（回退/健壮性/整块结构读取据实落地，标签树/`.acd`/设备码表标实验性未真机验证），详见 §2.4。
 
 ### 2.2 已覆盖能力
 
@@ -52,18 +52,31 @@
 
 ### 2.3 差距清单
 
-| # | 差距 | 本仓库状态 | 依据 |
+| # | 差距 | 本仓库状态（2026-12-11 完善后） | 依据 |
 |---|---|---|---|
-| 1 | **结构体/UDT 整体读写**（Template Object 0x6C 三级句柄解析、CRC vs 实例号、对齐填充、官方大小取自属性 [4-5]） | ❌ 刻意不做 | `driver.go:73` `StructTypes: CapUnsupported`；`driver.go:13-16` 明确边界 |
-| 2 | **在线标签树浏览**（Symbol Object 0x6B、0x55 属性列举、惰性展开） | ❌ | `driver.go:69` `Browse: CapUnsupported` |
-| 3 | **离线 `.acd` 工程解析**（TagInfo.XML、UDT 递归展开、Comps.Dat 权限/时间/序列号） | ❌ | 无相关代码 |
-| 4 | **External Access 权限**（0x55 属性 10、None 隐藏语义、在线/离线树逐符号 diff） | ❌ | 无相关代码 |
-| 5 | **连接健壮性**：KeepAlive、断线指数退避自动重连、发送前清空滞留响应（文章用队列清空 + 序号校验解决幽灵响应） | ⚠️ 序号校验已有；其余驱动层缺失 | 驱动层无 backoff/keepalive 实现；平台层有 Outbox/熔断，但非驱动级自愈 |
-| 6 | **设备信息友好化**（CIP vendor/device/product code tables、RSLinx 风格 `ShortDescription`） | ❌ | 无 code tables |
-| 7 | **LargeForwardOpen 失败自动回退**到标准 ForwardOpen（老固件兼容） | ⚠️ 大包能力有，fallback 未见 | `connected.go:97` 选包逻辑存在，未见被拒后降级 |
-| 8 | 隐式 I/O（UDP 2222）、UDP 广播设备发现 | ❌ 明确不做 | `driver.go:13`；`Discovery: CapUnsupported` |
+| 1 | **结构体/UDT 整体读写**（Template Object 0x6C 三级句柄解析、CRC vs 实例号、对齐填充、官方大小取自属性 [4-5]） | 🟡 部分落地：结构可按句柄**整块读成 bytes** + Template 属性/成员布局编解码；**成员级寻址未做**（需改 `model.Address/Value`，见 ADR-0016） | `internal/codec/enip/template.go`、`driver.go` `planBytes` 结构分支、`internal/sim/enip` `SetStructTag`；`StructTypes` 仍 CapUnsupported |
+| 2 | **在线标签树浏览**（Symbol Object 0x6B、0x55 属性列举、惰性展开） | 🟡 实验性落地（C 档 codec 自洽、未经真机）：包级 `Browse` + `uic enipread -browse/-program` | `internal/codec/enip/symbols.go`、`driver.go` 包级 `Browse`、`sim` `SetSymbols`；`Browse` 能力位刻意不置位（非采集主路径） |
+| 3 | **离线 `.acd` 工程解析**（TagInfo.XML、UDT 递归展开、Comps.Dat 权限/时间/序列号） | 🟡 实验性落地（合成夹具自洽、未经真机样本）：`uic enip-acd` 解析尾部文件表 + 提取符号；**UDT 递归展开/Comps.Dat 未做** | `internal/enipacd/`、`cmd/uic/enipacd.go` |
+| 4 | **External Access 权限**（0x55 属性 10、None 隐藏语义、在线/离线树逐符号 diff） | 🟡 部分落地：符号枚举含 `ExternalAccessText`（None/Read Only/Read/Write）；**在线/离线逐符号 diff 未做** | `internal/codec/enip/symbols.go` |
+| 5 | **连接健壮性**：KeepAlive、断线指数退避自动重连、发送前清空滞留响应（文章用队列清空 + 序号校验解决幽灵响应） | 🟡 部分落地：`SendUnitData` 序号校验 + 发前排空滞留响应已做；**KeepAlive/断线退避重连遵循 driver 契约交调度器**，不在驱动层自建 | `driver.go` `sendUnit` 序号校验、`roundTrip`/`drainPending`；V2/V3 变异体 |
+| 6 | **设备信息友好化**（CIP vendor/device/product code tables、RSLinx 风格 `ShortDescription`） | 🟡 实验性落地（C 档、未经真机）：`IdentityInfo` + 厂商/产品类型码表 + `ShortDescription` + `uic enipread -info` | `internal/codec/enip/identity.go` / `codes.go`、`driver.go` `DeviceInfo` |
+| 7 | **LargeForwardOpen 失败自动回退**到标准 ForwardOpen（老固件兼容） | ✅ 已落地：大包被拒（状态 0x08/0x14）自动降级标准 0x54，并按设备地址 sticky 记忆；可选 `labels.forwardOpen=large` 开启 | `driver.go` `ensureLink`/`openLink`、`sim` `SetRejectLargeForwardOpen`；V1 变异体 |
+| 8 | 隐式 I/O（UDP 2222）、UDP 广播设备发现 | ❌ 明确不做（不变） | `driver.go:13`；`Discovery: CapUnsupported` |
 
-**定位差异**：本仓库把 EtherNet/IP 当作**采集底座的一个南向驱动**（符号标签读写已够用）；文章/Gitee 仓库是**完整的专用调试驱动**（面向 HMI 开发、离线工程分析、权限感知）。若要移植，优先级为 1 → 2 → 3 → 4 → 5。
+**定位差异**：本仓库把 EtherNet/IP 当作**采集底座的一个南向驱动**（符号标签读写已够用）；文章/Gitee 仓库是**完整的专用调试驱动**（面向 HMI 开发、离线工程分析、权限感知）。
+
+### 2.4 完善进展（2026-12-11，ADR-0016）
+
+按用户选定范围落地上述 5 项，分两批。**来源分级纪律**（ADR-0010 / driver-sdk-spec「无一手来源不得伪造金帧」）贯穿始终：只有状态机行为（#7 回退、#5 序号/排空、#1 整块读）可据实标 ✅/部分落地；依赖文章描述但无一手样本/规范的帧解析（#2 标签树、#3 `.acd`、#6 设备码表）一律标 🟡 **实验性、codec 自洽、未经真机**，不标 ✅、不进 conformance 能力位。
+
+- **A1 LargeForwardOpen 回退**（✅）：`ensureLink` 拆出 `openLink(ctx, extended)`；大包被 0x08/0x14 拒 → 降级标准 0x54 并按地址 sticky（`largeRejectedTargets`）；默认仅标准模式，需显式 `labels.forwardOpen=large` 才尝试大包。sim `SetRejectLargeForwardOpen` 注入；变异 V1。
+- **A2 连接健壮性**（🟡 部分）：`sendUnit` 校验 `SendUnitData` 回显序号（gotSeq≠0 且≠want → 点级 `ErrProtocol`，不污染同轮其它点）；`roundTrip` 在命令/上下文错位后置 `stale`，下次写前 `drainPending` 用短 deadline 排空滞留帧（sim `SetCorruptSeq`、内存流 `deadlineScript` 注入）；变异 V2/V3。KeepAlive/退避重连遵循 `driver` 契约由调度器负责，驱动层不自建。
+- **A3 设备信息友好化**（🟡 实验）：`codec/enip/identity.go` 按 ODVA Identity Object 属性序解析（标 C 档）+ `codes.go` 常见 vendor/product-type 码表与 `ShortDescription`；`driver.DeviceInfo` 独立建链、用完即关；`uic enipread -info`；变异 V4/V5。
+- **B1 在线标签树**（🟡 实验）：`codec/enip/symbols.go`（Symbol Object 0x6B + `Get_Attribute_List` 0x55）自洽编码 + 分页；包级 `Browse`（仿 IEC61850 包级范式，独立建链、不改 `driver.Conn`）；`uic enipread -browse/-program`；sim `SetSymbols`；变异 V6/V7。
+- **B2 `.acd` 离线解析**（🟡 实验）：`internal/enipacd` 启发式扫描尾部 528 字节文件表项 → gzip/UTF-16 `TagInfo.XML` → 符号清单（名称/类型/维度/External Access）；`uic enip-acd -list|-file|-program`；合成夹具测试（明确非厂商真实文件）。
+- **B3 UDT/Template Object**（🟡 部分 + ADR-0016）：`codec/enip/template.go` 解析 Template 属性（句柄/成员数/结构大小）与成员布局（rawType 位布局、对齐、BOOL 打包、STRING 特判）；驱动 `planBytes` 支持把 `0x02A0` 结构标签整块读成 bytes（sim `SetStructTag`）；**成员级寻址需改 `model.Address/Value` 并推翻 SDK 已 accepted 的「刻意不做」边界，本轮不做**，见 ADR-0016。变异验证结构整块读分支。
+
+**验收**：`make check`（build+vet+fmt+race）、全量 `go test`（含 sim 回环、`-race`）、8 个变异体「编译通过 → 变红 → 还原复绿」、CLI `-info`/`-browse`/`enip-acd` 手工验证均已执行。零 CGO、零第三方依赖。
 
 ---
 

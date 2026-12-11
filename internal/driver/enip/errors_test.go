@@ -342,6 +342,9 @@ func TestReadNumericShortReply(t *testing.T) {
 	}
 }
 
+// TestReadBytesOnStructTag 锁定 B3 行为：bytes 点位读结构体（0x02A0）标签时
+// 拿到整块结构原始字节（parseTagData 已跳过 4 字节类型+句柄头），不展开成员。
+// ⚠️ 未经真机核实（ADR-0016 C 档）。
 func TestReadBytesOnStructTag(t *testing.T) {
 	s := newScript().add(registerReply(0x11, 0, 1)).
 		add(rrReply(0x11, enipcodec.ServiceReadTag, 0, nil, []byte{enipcodec.TypeStruct, 0x02, 0, 0, 1, 2, 3, 4}))
@@ -349,8 +352,11 @@ func TestReadBytesOnStructTag(t *testing.T) {
 	p := ref("raw", "STRUCT_TAG", model.TypeBytes)
 	p.Address.Length = 4
 	samples, err := c.Read(context.Background(), []driver.ReadSpan{{ID: "s", Points: []driver.PointRef{p}}})
-	if err == nil || len(samples) != 1 || samples[0].Quality != model.QualityAddressError {
+	if err != nil || len(samples) != 1 || samples[0].Quality != model.QualityGood {
 		t.Fatalf("samples = %+v err=%v", samples, err)
+	}
+	if got := []byte(samples[0].Value.Text); len(got) != 4 || got[0] != 1 || got[3] != 4 {
+		t.Fatalf("struct raw bytes = % x", got)
 	}
 }
 

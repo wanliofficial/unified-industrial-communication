@@ -88,7 +88,8 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.bit", Label: "位号", Type: "int", Default: -1, Scope: "point",
 				Help: "bool 点位：-1 表示标签本身是 BOOL；0..63 表示从整数标签里取位（RMW 写回）"},
 		},
-		Description: "EtherNet/IP CIP 显式报文（TCP 44818）：符号标签读/写、STRING、位访问与多服务合包",
+		Description: "EtherNet/IP CIP 显式报文（TCP 44818）：符号标签读/写、STRING、位访问与多服务合包；" +
+			"设备 labels.forwardOpen=large 可尝试 Large Forward Open（0x5B），被拒自动降级标准 0x54",
 	}
 }
 
@@ -112,7 +113,24 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 		return nil, driver.E(driver.ErrDisconnected, "dial", cfg.Device.ID,
 			fmt.Sprintf("connect %s failed", addr), true, err)
 	}
-	c := &conn{cfg: cfg, stream: stream, msp: true}
+	c := &conn{cfg: cfg, stream: stream, addr: addr, msp: true}
+	// 该设备历史上是否拒绝过大包：sticky，跨连接生效。
+	if v, ok := largeRejectedTargets.Load(addr); ok {
+		c.largeRejected, _ = v.(bool)
+	}
+	// forwardOpen 是设备级可选参数（labels.forwardOpen）：standard（默认，
+	// 只发 0x54）或 large（先试 0x5B，被拒后自动降级到 0x54 并 sticky）。
+	// 未知值在 Open 期拒绝，避免现场以为开了大包实际没开。
+	switch strings.ToLower(strings.TrimSpace(cfg.Device.Labels["forwardOpen"])) {
+	case "", "standard":
+		c.foMode = foStandard
+	case "large":
+		c.foMode = foLarge
+	default:
+		_ = stream.Close()
+		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
+			"labels.forwardOpen must be standard or large", false, nil)
+	}
 	if err := c.register(ctx); err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -120,9 +138,15 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 	return c, nil
 }
 
+// largeRejectedTargets 按设备地址记住哪些设备拒绝过 Large Forward Open。
+// "只接受标准 0x54" 是设备属性而非单次连接属性：同一台设备的后续连接
+// 不应每次都先失败一次再降级。边缘网关设备地址静态，条目数有界。
+var largeRejectedTargets sync.Map // map[string]bool
+
 type conn struct {
 	cfg    driver.OpenConfig
 	stream transport.Stream
+	addr   string // 规范化后的 transport.address，作为大包降级记忆键
 
 	// mu 串行化整条会话。CIP 显式报文没有事务号，靠「一问一答」定界；
 	// 两个请求交错会让响应对不上请求，这种错误极难在现场定位。
@@ -133,10 +157,18 @@ type conn struct {
 	// msp 记录设备是否支持 Multiple Service Packet。一次不支持之后不再尝试，
 	// 避免每轮采集都先失败一次再退回。
 	msp bool
+	// stale 标记「上一次 roundTrip 见到过错位/陈旧应答」。它让下一次写之前
+	// 做一次有界排空，清掉可能还在流里的后续滞留报文；健康路径恒为 false，
+	// 零额外延迟。与「每次都排空」相比更贴合采集节奏。
+	stale bool
 
 	// link 是分片读写需要的 Class 3 显式连接。普通 Read/Write Tag 走
 	// 未连接 SendRRData，不依赖它；只有单帧放不下时才惰性建立。
 	link linkState
+	// foMode 是 Large Forward Open 策略，来自设备 labels.forwardOpen。
+	foMode forwardOpenMode
+	// largeRejected 记住设备曾拒绝 0x5B；sticky，后续重开直接用 0x54。
+	largeRejected bool
 }
 
 func (c *conn) Close() error {
@@ -161,11 +193,7 @@ func (c *conn) Close() error {
 // Probe 用 Get Attributes All（Identity 对象 class 0x01 / instance 0x01）
 // 验证链路。即使设备不支持该服务（返回 0x08/0x14），也说明 CIP 层是通的。
 func (c *conn) Probe(ctx context.Context) error {
-	path, err := enipcodec.LogicalPath(0x01, 0x01)
-	if err != nil {
-		return driver.E(driver.ErrInternal, "probe", c.cfg.Device.ID, err.Error(), false, err)
-	}
-	req, err := enipcodec.BuildRequest(enipcodec.ServiceGetAttrAll, path, nil)
+	req, err := identityRequest()
 	if err != nil {
 		return driver.E(driver.ErrInternal, "probe", c.cfg.Device.ID, err.Error(), false, err)
 	}
@@ -178,6 +206,110 @@ func (c *conn) Probe(ctx context.Context) error {
 		return nil
 	}
 	return &enipcodec.StatusError{Service: enipcodec.ServiceGetAttrAll, Code: reply.Status, Extra: reply.Extra}
+}
+
+// identityRequest 构造对 Identity Object（class 0x01 / instance 0x01）的
+// Get_Attributes_All 请求，供 Probe 与 DeviceInfo 共用。
+func identityRequest() ([]byte, error) {
+	path, err := enipcodec.LogicalPath(0x01, 0x01)
+	if err != nil {
+		return nil, err
+	}
+	return enipcodec.BuildRequest(enipcodec.ServiceGetAttrAll, path, nil)
+}
+
+// deviceInfo 读取并解析 Identity Object。与 Probe 不同，这里要求设备真的
+// 应答了属性（0x08/0x14 视为「不支持 Identity 探测」而报错），因为调用方
+// 要的是可读的设备信息，而不是链路通断。不进 driver.Conn 接口。
+func (c *conn) deviceInfo(ctx context.Context) (enipcodec.IdentityInfo, error) {
+	var info enipcodec.IdentityInfo
+	req, err := identityRequest()
+	if err != nil {
+		return info, driver.E(driver.ErrInternal, "device-info", c.cfg.Device.ID, err.Error(), false, err)
+	}
+	reply, err := c.send(ctx, req)
+	if err != nil {
+		return info, err
+	}
+	if reply.Status != 0 {
+		return info, &enipcodec.StatusError{Service: enipcodec.ServiceGetAttrAll, Code: reply.Status, Extra: reply.Extra}
+	}
+	info, err = enipcodec.ParseIdentityReply(reply.Data)
+	if err != nil {
+		return info, driver.E(driver.ErrProtocol, "device-info", c.cfg.Device.ID, err.Error(), false, err)
+	}
+	return info, nil
+}
+
+// browseSymbols 逐页枚举符号，游标停滞或超过上限即停（防死循环）。
+func (c *conn) browseSymbols(ctx context.Context, program string) ([]enipcodec.BrowseEntry, error) {
+	const pageSize = 8
+	const maxBrowsePages = 64
+	var out []enipcodec.BrowseEntry
+	start := uint32(0)
+	seen := map[uint32]bool{}
+	for page := 0; page < maxBrowsePages; page++ {
+		req, err := enipcodec.BuildGetSymbolList(start, pageSize, program)
+		if err != nil {
+			return nil, driver.E(driver.ErrInternal, "browse", c.cfg.Device.ID, err.Error(), false, err)
+		}
+		reply, err := c.send(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Status != 0 {
+			return nil, &enipcodec.StatusError{Service: enipcodec.ServiceGetAttrList, Code: reply.Status, Extra: reply.Extra}
+		}
+		entries, next, _, err := enipcodec.ParseGetSymbolListReply(reply.Data)
+		if err != nil {
+			return nil, driver.E(driver.ErrProtocol, "browse", c.cfg.Device.ID, err.Error(), false, err)
+		}
+		for _, e := range entries {
+			if !seen[e.InstanceID] {
+				seen[e.InstanceID] = true
+				out = append(out, e)
+			}
+		}
+		// 末页：设备给的下一页游标不再前进（等于或倒退）。stallBrowse 也走
+		// 这里停止，不会无限循环；如果设备恶意让游标前进却不给数据，交给
+		// maxBrowsePages 上限兜底。
+		if next <= start {
+			return out, nil
+		}
+		start = next
+	}
+	return nil, driver.E(driver.ErrProtocol, "browse", c.cfg.Device.ID,
+		fmt.Sprintf("symbol enumeration did not terminate after %d pages", maxBrowsePages), false, nil)
+}
+
+// Browse 是包级入口：独立建链枚举在线符号表，用完即关（与 IEC61850 包级
+// Browse 同范式），不进 driver.Conn、不改能力位。⚠️ 实验性、未经真机。
+func Browse(ctx context.Context, cfg driver.OpenConfig, program string) ([]enipcodec.BrowseEntry, error) {
+	raw, err := New().Open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer raw.Close()
+	c, ok := raw.(*conn)
+	if !ok {
+		return nil, driver.E(driver.ErrInternal, "browse", cfg.Device.ID, "unexpected connection type", false, nil)
+	}
+	return c.browseSymbols(ctx, program)
+}
+
+// DeviceInfo 是包级入口：独立建链读取设备身份，用完即关（与 IEC61850 包级
+// Browse 同范式），不进 driver.Conn，不影响采集路径。
+func DeviceInfo(ctx context.Context, cfg driver.OpenConfig) (enipcodec.IdentityInfo, error) {
+	raw, err := New().Open(ctx, cfg)
+	if err != nil {
+		return enipcodec.IdentityInfo{}, err
+	}
+	defer raw.Close()
+	c, ok := raw.(*conn)
+	if !ok {
+		return enipcodec.IdentityInfo{}, driver.E(driver.ErrInternal, "device-info", cfg.Device.ID, "unexpected connection type", false, nil)
+	}
+	return c.deviceInfo(ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +356,13 @@ func (c *conn) register(ctx context.Context) error {
 
 // roundTrip 写一个封装报文并读回一个。
 func (c *conn) roundTrip(ctx context.Context, wantCmd uint16, wantCtx [8]byte, pkt []byte) (enipcodec.Header, []byte, error) {
-	if dl, ok := ctx.Deadline(); ok {
+	dl, hasDeadline := ctx.Deadline()
+	// 上一次见过错位应答：写之前先做一次有界排空，清掉仍滞留在 TCP 流里的
+	// 后续报文。drainPending 内部用短 deadline，结束后恢复；健康路径不进入。
+	if c.stale {
+		c.drainPending(dl, hasDeadline)
+	}
+	if hasDeadline {
 		if s, ok := c.stream.(transport.DeadlineSetter); ok {
 			_ = s.SetDeadline(dl)
 		}
@@ -246,6 +384,7 @@ func (c *conn) roundTrip(ctx context.Context, wantCmd uint16, wantCtx [8]byte, p
 		// roundTrip 会把残留体当头部读，整条流就此错位，而协议错又不是
 		// 链路级失败，上层会继续用错位的流读后面的点位。
 		c.drainBody(int(h.Length))
+		c.stale = true
 		return enipcodec.Header{}, nil, driver.E(driver.ErrProtocol, "read", c.cfg.Device.ID,
 			fmt.Sprintf("unexpected encapsulation command 0x%04X, want 0x%04X", h.Command, wantCmd), false, nil)
 	}
@@ -255,6 +394,7 @@ func (c *conn) roundTrip(ctx context.Context, wantCmd uint16, wantCtx [8]byte, p
 		// 上下文不匹配是「陈旧/交错应答」的典型场景：这条应答属于之前的某次
 		// 请求，它的体同样在流里，必须先排空才能与真正的应答对齐。
 		c.drainBody(int(h.Length))
+		c.stale = true
 		return enipcodec.Header{}, nil, driver.E(driver.ErrProtocol, "read", c.cfg.Device.ID,
 			"sender context mismatch (stale or interleaved response)", false, nil)
 	}
@@ -265,6 +405,7 @@ func (c *conn) roundTrip(ctx context.Context, wantCmd uint16, wantCtx [8]byte, p
 	if h.Status != 0 {
 		return h, nil, c.encapStatus("read", h.Status)
 	}
+	c.stale = false // 读到匹配应答，错位状态解除
 	return h, body, nil
 }
 
@@ -281,6 +422,28 @@ func (c *conn) drainBody(n int) {
 			return
 		}
 		n -= m
+	}
+}
+
+// drainPending 在上一次错位后、下一次写之前清掉流里可能残留的报文。
+// 用很短的 deadline 有界读取：有滞留字节就读掉，读空（超时）即停。
+// 结束后恢复调用方原本的 deadline。注入的流若不实现 DeadlineSetter，则
+// 退化为不排空（仍靠 roundTrip 里的被动 drainBody 处理已知长度的错位体）。
+func (c *conn) drainPending(restore time.Time, hasDeadline bool) {
+	s, ok := c.stream.(transport.DeadlineSetter)
+	if !ok {
+		return
+	}
+	_ = s.SetDeadline(time.Now().Add(drainWindow))
+	for {
+		if _, err := c.stream.ReadFull(512); err != nil {
+			break // 无更多滞留数据（超时），或流已不可用
+		}
+	}
+	if hasDeadline {
+		_ = s.SetDeadline(restore)
+	} else {
+		_ = s.SetDeadline(time.Time{})
 	}
 }
 
@@ -331,11 +494,53 @@ func (c *conn) ensureLink(ctx context.Context) error {
 	if c.link.open {
 		return nil
 	}
+	// foLarge 且设备未拒绝过：先试大包；0x08/0x14 被拒后降级标准并 sticky。
+	extended := c.foMode == foLarge && !c.largeRejected
+	err := c.openLink(ctx, extended)
+	var lfr *largeForwardRejected
+	if extended && errors.As(err, &lfr) {
+		// 老固件只实现标准 0x54：记下拒绝，sticky 降级，再发一次标准连接。
+		c.largeRejected = true
+		largeRejectedTargets.Store(c.addr, true)
+		err = c.openLink(ctx, false)
+	}
+	if err != nil {
+		// 标准连接同样被拒：转成 ErrUnsupported（与改动前语义一致）。
+		// openLink 把 0x08/0x14 统一包成 largeForwardRejected，这里无论
+		// 直接 StatusError 还是包装后的类型，都按 status 判定。
+		var code byte
+		switch {
+		case errors.As(err, &lfr):
+			code = lfr.status
+		default:
+			var se *enipcodec.StatusError
+			if errors.As(err, &se) {
+				code = se.Code
+			}
+		}
+		if code == 0x08 || code == 0x14 {
+			return driver.E(driver.ErrUnsupported, "forward-open", c.cfg.Device.ID,
+				fmt.Sprintf("device rejected Forward Open (status 0x%02X); a Class 3 connection is required for fragmented tag access", code),
+				false, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// openLink 建立一条 Class 3 显式连接。extended=true 时先发 Large Forward
+// Open（0x5B，大连接尺寸）；设备以 0x08/0x14 拒绝服务时返回特殊错误，交由
+// ensureLink 降级到标准 0x54。
+func (c *conn) openLink(ctx context.Context, extended bool) error {
 	path, err := enipcodec.MessageRouterPath()
 	if err != nil {
 		return driver.E(driver.ErrInternal, "forward-open", c.cfg.Device.ID, err.Error(), false, err)
 	}
 	serial := nextLinkSerial()
+	size := uint16(connSize)
+	if extended {
+		size = largeConnSize
+	}
 	req, err := enipcodec.BuildForwardOpen(enipcodec.ForwardOpen{
 		OTConnectionID:    uint32(serial),
 		TOConnectionID:    0xFFFFFFFF, // 由目标分配；这里只占位
@@ -344,7 +549,8 @@ func (c *conn) ensureLink(ctx context.Context) error {
 		OriginatorSerial:  originatorSerial,
 		OTRPI:             linkRPI,
 		TORPI:             linkRPI,
-		ConnectionSize:    connSize,
+		ConnectionSize:    size,
+		Extended:          extended,
 		Priority:          linkPriority,
 		TimeoutTicks:      linkTimeoutTicks,
 		TimeoutMultiplier: linkTimeoutMultiplier,
@@ -361,9 +567,7 @@ func (c *conn) ensureLink(ctx context.Context) error {
 	if err != nil {
 		var se *enipcodec.StatusError
 		if errors.As(err, &se) && (se.Code == 0x08 || se.Code == 0x14) {
-			return driver.E(driver.ErrUnsupported, "forward-open", c.cfg.Device.ID,
-				fmt.Sprintf("device rejected Forward Open (status 0x%02X); a Class 3 connection is required for fragmented tag access", se.Code),
-				false, err)
+			return &largeForwardRejected{status: se.Code, cause: err}
 		}
 		return wrapStatus(err)
 	}
@@ -383,6 +587,19 @@ func (c *conn) ensureLink(ctx context.Context) error {
 	}
 	return nil
 }
+
+// largeForwardRejected 表示 Large Forward Open 被设备以「服务/属性不支持」拒绝。
+// 这是可降级的信号，不是终态错误。标准 0x54 被同样拒绝时由 ensureLink 转成
+// ErrUnsupported。
+type largeForwardRejected struct {
+	status byte
+	cause  error
+}
+
+func (e *largeForwardRejected) Error() string {
+	return fmt.Sprintf("large forward open rejected (0x%02X)", e.status)
+}
+func (e *largeForwardRejected) Unwrap() error { return e.cause }
 
 // closeLink 发送 Forward Close 并清空本地连接状态。失败时仍然清空：
 // 调用方要么在关闭链路，要么即将重开连接。
@@ -410,7 +627,8 @@ func (c *conn) sendUnit(ctx context.Context, cip []byte) (enipcodec.Reply, error
 			"connected send without an open connection", false, nil)
 	}
 	c.link.seq++
-	payload, err := enipcodec.BuildSendUnitData(c.link.otID, c.link.seq, cip)
+	wantSeq := c.link.seq
+	payload, err := enipcodec.BuildSendUnitData(c.link.otID, wantSeq, cip)
 	if err != nil {
 		return enipcodec.Reply{}, driver.E(driver.ErrInternal, "encode", c.cfg.Device.ID, err.Error(), false, err)
 	}
@@ -423,9 +641,17 @@ func (c *conn) sendUnit(ctx context.Context, cip []byte) (enipcodec.Reply, error
 	if err != nil {
 		return enipcodec.Reply{}, err
 	}
-	_, _, raw, err := enipcodec.ParseSendUnitData(body)
+	_, gotSeq, raw, err := enipcodec.ParseSendUnitData(body)
 	if err != nil {
 		return enipcodec.Reply{}, driver.E(driver.ErrProtocol, "decode", c.cfg.Device.ID, err.Error(), false, err)
+	}
+	// Connected Data Item 的序号由请求递增、设备回显。回显 0 视为设备
+	// 不实现该字段（放行）；非零且不符则是「幽灵响应」——上一条超时请求的
+	// 迟到应答被当成当前应答。这是点级协议错，不熔断、不带坏其它点位。
+	if gotSeq != 0 && gotSeq != wantSeq {
+		c.stale = true
+		return enipcodec.Reply{}, driver.E(driver.ErrProtocol, "send-unit", c.cfg.Device.ID,
+			fmt.Sprintf("sequence mismatch (stale response): got %d, want %d", gotSeq, wantSeq), false, nil)
 	}
 	reply, err := enipcodec.ParseReply(raw)
 	if err != nil {
@@ -467,11 +693,17 @@ func (c *conn) sendConnected(ctx context.Context, cip []byte) (enipcodec.Reply, 
 // 一个连接报文除了数据还要装 CPF/序列号/CIP 应答头，所以连接尺寸要比
 // 单片数据大出一截。
 const (
-	// connSize 是 Forward Open 声明的连接尺寸（字节）。
+	// connSize 是标准 Forward Open 声明的连接尺寸（字节）。
 	connSize = 500
+	// largeConnSize 是 Large Forward Open（0x5B）声明的连接尺寸。分片读
+	// 少一次往返的收益在此；设备拒绝时自动降级到 connSize 的标准连接。
+	largeConnSize = 4000
 	// fragChunk 是单片数据字节数。读请求 400 字节数据 + 类型头/应答头
 	// 约 410 字节，仍小于 connSize；写请求同理。
 	fragChunk = 400
+	// drainWindow 是排空滞留响应时单次等待的上限。只在「上一次见过错位」
+	// 时才付这点代价，健康路径恒不触发。
+	drainWindow = 2 * time.Millisecond
 	// maxTransferBytes 是单个点位允许传输的总量上限。分片理论上能读 4 GiB
 	// （32 位 offset），但没有上限的误配（address.length 写成 1e9）会让一次
 	// 采集占满内存与超时预算。超过就显式拒绝，而不是慢慢读到天荒地老。
@@ -511,7 +743,19 @@ type linkState struct {
 	vendor     uint16
 	origSerial uint32
 	seq        uint16 // Connected Data Item 序列号
+	// largeRejected 记住设备曾拒绝 Large Forward Open。sticky：一旦为真，
+	// 后续重开连接直接用标准 0x54，不再每轮都先失败一次。
+	// 注意它跨连接保存，因此放在 conn 上（见 conn.largeRejected）。
 }
+
+// forwardOpenMode 决定是否尝试 Large Forward Open。
+// 默认 standard：现有设备报文逐字节不变；large 为显式 opt-in，被拒后自动降级。
+type forwardOpenMode int
+
+const (
+	foStandard forwardOpenMode = iota
+	foLarge
+)
 
 func (c *conn) Read(ctx context.Context, spans []driver.ReadSpan) ([]driver.RawSample, error) {
 	c.mu.Lock()
@@ -960,6 +1204,16 @@ func decodeData(plan pointPlan, typ byte, data []byte) (driver.RawSample, error)
 		return goodSample(p.ID, model.TextValue(model.TypeString, s)), nil
 
 	case planBytes:
+		// 结构体（0x02A0 Abbreviated Struct）：parseTagData 已跳过 4 字节
+		// （类型 + 结构句柄）头，data 就是结构原始字节。按「整块读取」语义
+		// 取前 want 字节，不展开成员（成员级寻址见 ADR-0016，后续增强）。
+		// ⚠️ 未经真机核实；结构布局由 template.go 解析，供将来成员寻址用。
+		if typ == enipcodec.TypeStruct {
+			if len(data) < plan.want {
+				return driver.RawSample{}, shortReply(p)
+			}
+			return goodSample(p.ID, model.BytesValue(data[:plan.want])), nil
+		}
 		size := enipcodec.TypeSize(typ)
 		if size <= 0 {
 			return driver.RawSample{}, driver.E(driver.ErrAddress, "decode", "",

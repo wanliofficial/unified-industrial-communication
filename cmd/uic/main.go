@@ -208,6 +208,7 @@ var commands = map[string]func([]string){
 	"abbread":            abbreadCmd,
 	"finsread":           finsreadCmd,
 	"enipread":           enipreadCmd,
+	"enip-acd":           enipacdCmd,
 	"bacread":            bacreadCmd,
 	"mstpread":           mstpreadCmd,
 	"iec104read":         iec104readCmd,
@@ -271,6 +272,9 @@ const usageText = `uic — 统一工业通信网关
   uic finsread -addr 127.0.0.1:9600 -area cio -offset 10 -bit 3 -write on
   uic enipread -addr 127.0.0.1:44818 -tag DINT_TAG [-type dint]
   uic enipread -addr 127.0.0.1:44818 -tag BOOL_TAG -type bool -write on
+  uic enipread -addr 127.0.0.1:44818 -info            # Identity 设备信息（实验性、未经真机）
+  uic enipread -addr 127.0.0.1:44818 -browse [-program Main]  # 在线符号表（实验性、未经真机）
+  uic enip-acd -file project.acd [-list]              # 离线 .acd 解析（⚠️ 启发式、未经真机样本）
   uic bacread -addr 127.0.0.1:47808 -type analog-input -instance 1
   uic bacread -addr 127.0.0.1:47808 -type analog-value -instance 2 -write 55.5
   uic mstpread -addr 127.0.0.1:4001 -mac 128 -type analog-input -instance 1
