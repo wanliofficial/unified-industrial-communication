@@ -550,6 +550,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     给本地审计加外部锚点，`TestVerifyLocalBoundary` 会变红，届时须同步升格对照表。
 
 ### Tests
+- 补强 `internal/sim/vigor`（丰炜 Vigor VS 系列内存从站）测试：覆盖率由 77.6%
+  提升到 **97.3%**（仅剩 3 条结构性不可达），并用 **53 个变异体**验证测试有效性
+  （**49 个变红**，4 个如实记 NOT_CAUGHT，0 COMPILE）。新增 `server_more_test.go`
+  （14 个用例，484 行），不改既有 `server_test.go`。既有端到端回环只覆盖 d/m 两区
+  读写；本轮补齐：
+  - **全元件译码**：字区 d/sd/r/t/c 与位区 x/y/m/s/sm 的元件码、D.b/R.b 的位号/字号
+    译回（`decodeDevice`/`wordArea`/`bitArea`/`bcdAddr`/`bcd` 直接单测 + 真实帧往返）。
+  - **坏帧注入**：手工组帧（`rawReq`）构造 Build* 因范围校验发不出的请求——非法站号、
+    未知元件（0x31）、读字/读位超界计数（0x06）、写字数不符（0x04）、非本站静默。
+  - **D.b 置位/清位**：原子写寄存器第 n 位后读字可见，清位后该位归零。
+  - **handle/readRequest**：stub `net.Conn` 注入非 EOF 读错误、应答写失败、非本站
+    跳过后继续、超 512 字节不成帧；真实 TCP 覆盖空闲连接不堵 accept、双帧各自应答。
+  - **3 条结构性不可达**：读字/读位 `BuildResponse` 失败（`BuildResponseErr` 恒返回
+    nil）；`respond` 未知命令兜底（`ParseRequest` 已拒绝未知命令）。
+  - **4 个 NOT_CAUGHT 理由**：`handle-eof-log`（仅 debug 日志）、`handle-skip`（非本站
+    写空切片是 no-op）等价；`resp-rw-builderr`/`resp-rb-builderr` 即上述不可达。
 - 补强 `internal/sim/mbus`（M-Bus EN 13757 内存表计从站）测试：覆盖率由 77.8%
   提升到 **98.8%**（仅剩 `acceptLoop` 里「Accept 与 Close 竞态」一条防御分支不可
   确定性触发），并用 **80 个变异体**验证测试有效性（**79 个变红**，1 个如实记
