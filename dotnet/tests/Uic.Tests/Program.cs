@@ -65,6 +65,7 @@ BacnetLoopbackTests.Register(tests);
 BacnetSimModeTests.Register(tests);
 FinsAddressTests.Register(tests);
 FinsCodecTests.Register(tests);
+FinsBasicsTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);
