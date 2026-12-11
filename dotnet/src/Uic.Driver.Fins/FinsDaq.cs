@@ -56,7 +56,10 @@ public sealed class FinsDaq : DaqAbstract<FinsDaq, FinsBasics>
         {
             // 探活读 CIO:0 一个字：只探读不探写——写探活会改动产线设备状态，不可接受。
             // 读一个点即确认整条路径（握手 + 分帧 + 结束码 + 值解码）都通。
-            await ReadPointAsync(ProbePoint, token).ConfigureAwait(false);
+            var probe = new FinsReadItem(ProbePoint, FinsAddress.From(ProbePoint.Address), 1);
+            var window = FinsReadPlanner.Plan(new[] { probe })[0];
+            var data = await ReadWindowAsync(window, token).ConfigureAwait(false);
+            DecodePoint(ProbePoint, window, 0, data);
             _connected = true;
             return SnetData.OperateResult.CreateSuccessResult("on");
         }
@@ -97,15 +100,38 @@ public sealed class FinsDaq : DaqAbstract<FinsDaq, FinsBasics>
                 "ok", new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal));
 
         var result = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
-        var linkFailures = 0;
-        string? linkError = null;
+        var items = new List<FinsReadItem>(points.Count);
 
+        // 先把「类型/地址/单点上限」这类配置错在发帧前逐点拦下，不连累同窗好点。
         foreach (var point in points)
         {
             try
             {
-                result[point.Id] = ToAddressValue(await ReadPointWithReconnectAsync(point, token)
-                    .ConfigureAwait(false));
+                var access = ResolveAccess(point, "read");
+                var span = access.IsBit ? 1 : WordCount(point, "read");
+                items.Add(new FinsReadItem(point, access, span));
+            }
+            catch (DriverException ex)
+            {
+                result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
+            }
+            catch (Exception ex)
+            {
+                result[point.Id] = Bad(point.Id, QualityType.Exception, ex.Message);
+            }
+        }
+
+        var windows = FinsReadPlanner.Plan(items);
+        var linkFailures = 0;
+        string? linkError = null;
+
+        foreach (var window in windows)
+        {
+            try
+            {
+                var data = await ReadWindowWithReconnectAsync(window, token).ConfigureAwait(false);
+                foreach (var (point, offset) in window.Points)
+                    result[point.Id] = ToAddressValue(DecodePoint(point, window, offset, data));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -117,22 +143,26 @@ public sealed class FinsDaq : DaqAbstract<FinsDaq, FinsBasics>
                 linkFailures++;
                 linkError ??= ex.Message;
                 await CloseStreamAsync().ConfigureAwait(false);
-                result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
+                foreach (var (point, _) in window.Points)
+                    result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
             }
             catch (DriverException ex)
             {
-                // 点级失败（地址/结束码/协议）：只坏这一个点，不拆链路。
-                result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
+                // 点级失败（地址/结束码/协议）：整窗在 FINS 批量读里无法部分成功，
+                // 逐点落对应质量，但不拆链路。
+                foreach (var (point, _) in window.Points)
+                    result[point.Id] = Bad(point.Id, QualityMap.From(ex.Kind), ex.Message);
             }
             catch (Exception ex)
             {
-                result[point.Id] = Bad(point.Id, QualityType.Exception, ex.Message);
+                foreach (var (point, _) in window.Points)
+                    result[point.Id] = Bad(point.Id, QualityType.Exception, ex.Message);
             }
         }
 
-        // 全部点都栽在链路级：这一轮读根本没发生，返回 Status=false 交上层重试，
+        // 所有窗口都栽在链路级：这一轮读根本没发生，返回 Status=false 交上层重试，
         // 而不是把每个点记成坏值（那会污染缓存、误导界面）。
-        if (linkFailures == points.Count)
+        if (windows.Count > 0 && linkFailures == windows.Count)
             return SnetData.OperateResult.CreateFailureResult(linkError ?? "read failed");
 
         return SnetData.OperateResult.CreateSuccessResult("ok", result);
@@ -204,52 +234,83 @@ public sealed class FinsDaq : DaqAbstract<FinsDaq, FinsBasics>
         new("probe", "CIO:0", DataType.UInt16, DataFormat.ABCD, 1);
 
     /// <summary>
-    /// 读单点；TCP 上遇到链路断开时重建一次再试。
+    /// 读一个窗口；TCP/链路断开时重建链路再试一次。
     ///
-    /// 只重试 <see cref="ErrorKind.Connection"/>：对端关闭后第一次写通常仍会成功
+    /// 只重试 <see cref="ErrorKind.Connection"/>：对端关闭后第一次写通常仍成功
     /// （数据进了内核缓冲），真正失败发生在读，所以不在这一层重试就表现为
     /// 「偶发一次读失败、下一轮又正常」。超时不重试——重发只会把一次超时拖成两次。
     /// </summary>
-    private async Task<RawSample> ReadPointWithReconnectAsync(PointRef point, CancellationToken token)
+    private async Task<byte[]> ReadWindowWithReconnectAsync(FinsReadWindow window, CancellationToken token)
     {
         try
         {
-            return await ReadPointAsync(point, token).ConfigureAwait(false);
+            return await ReadWindowAsync(window, token).ConfigureAwait(false);
         }
         catch (DriverException ex) when (ex.Kind == ErrorKind.Connection && !token.IsCancellationRequested)
         {
-            // 死流已在 ExchangeAsync 里拆掉；这里只负责「同一次读再试一次」。
-            return await ReadPointAsync(point, token).ConfigureAwait(false);
+            await CloseStreamAsync().ConfigureAwait(false);
+            return await ReadWindowAsync(window, token).ConfigureAwait(false);
         }
     }
 
-    private async Task<RawSample> ReadPointAsync(PointRef point, CancellationToken token)
+    /// <summary>发一条 0101：窗口首地址 + 总点数，返回 data 段。</summary>
+    private async Task<byte[]> ReadWindowAsync(FinsReadWindow window, CancellationToken token)
     {
-        var address = ResolveAccess(point, "read");
+        // 窗口首地址直接由规划结果构造：IsBit 决定 area code，不能靠 `with` 从
+        // 某个点位地址改字段——那样 bit 窗口会带着 word 的 area code 发出去。
+        var baseAddress = new FinsAddress(
+            (window.Points[0].Point.Address.Area ?? "FINS").ToUpperInvariant(),
+            window.AreaCode,
+            window.StartWord,
+            window.StartBit,
+            window.IsBit);
 
-        if (address.IsBit)
+        if (window.IsBit)
         {
             var data = await ExchangeAsync(
                 FinsConstants.SubRequestMemoryAreaRead,
                 sid => FinsMessage.BuildMemoryAreaRead(
-                    sid, _basics.TargetNode, _sourceNode, address, count: 1),
-                expectedDataLength: 1, token).ConfigureAwait(false);
+                    sid, _basics.TargetNode, _sourceNode, baseAddress, (ushort)window.ItemCount),
+                expectedDataLength: window.ItemCount, token).ConfigureAwait(false);
 
-            if (data[0] > 1)
-                throw DriverException.ProtocolError(Protocol, "read",
-                    $"{point.AddressName}: FINS bit read returned 0x{data[0]:X2}; only 0x00/0x01 are valid");
+            for (var i = 0; i < data.Length; i++)
+            {
+                if (data[i] > 1)
+                    throw DriverException.ProtocolError(Protocol, "read",
+                        $"FINS bit read returned 0x{data[i]:X2}; only 0x00/0x01 are valid");
+            }
 
-            return new RawSample(point.Id, DataValue.Boolean(data[0] == 0x01), QualityType.Normal, null);
+            return data;
         }
 
-        var words = WordCount(point, "read");
-        var bytes = await ExchangeAsync(
+        var words = await ExchangeAsync(
             FinsConstants.SubRequestMemoryAreaRead,
             sid => FinsMessage.BuildMemoryAreaRead(
-                sid, _basics.TargetNode, _sourceNode, address, (ushort)words),
-            expectedDataLength: words * 2, token).ConfigureAwait(false);
+                sid, _basics.TargetNode, _sourceNode, baseAddress, (ushort)window.ItemCount),
+            expectedDataLength: window.ItemCount * 2, token).ConfigureAwait(false);
 
-        var value = ValueCodec.Decode(bytes, point.DataType, point.ByteOrder, point.Elements);
+        return words;
+    }
+
+    /// <summary>把窗口 data 段里属于单个点的一段还原成值。</summary>
+    private static RawSample DecodePoint(
+        PointRef point, FinsReadWindow window, int offsetInWindow, byte[] data)
+    {
+        if (window.IsBit)
+        {
+            var bit = data[offsetInWindow];
+            return new RawSample(point.Id, DataValue.Boolean(bit == 0x01), QualityType.Normal, null);
+        }
+
+        var start = offsetInWindow * 2;
+        var byteLength = ValueCodec.ElementBytes(point.DataType) * point.Elements;
+        if (start + byteLength > data.Length)
+            throw DriverException.ProtocolError(Protocol, "read",
+                $"{point.AddressName}: window data is {data.Length} bytes; {point.Id} needs " +
+                $"{start}..{start + byteLength}");
+
+        var value = ValueCodec.Decode(
+            data.AsSpan(start, byteLength), point.DataType, point.ByteOrder, point.Elements);
         return new RawSample(point.Id, value, QualityType.Normal, null);
     }
 

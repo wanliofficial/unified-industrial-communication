@@ -31,6 +31,11 @@ internal static class FinsLoopbackTests
         tests.Add(new TestCase("fins/driver_reconnects_tcp_session", ReconnectsTcpSession));
         tests.Add(new TestCase("fins/driver_rejects_wrong_sid", RejectsWrongSid));
         tests.Add(new TestCase("fins/driver_maps_remote_end_codes", MapsRemoteEndCodes));
+        tests.Add(new TestCase("fins/read_adjacent_words_in_one_request", ReadsAdjacentWordsInOneRequest));
+        tests.Add(new TestCase("fins/read_does_not_merge_across_gap_or_area", DoesNotMergeAcrossGapOrArea));
+        tests.Add(new TestCase("fins/read_splits_at_word_limit", SplitsAtWordLimit));
+        tests.Add(new TestCase("fins/read_adjacent_bits_in_one_request", ReadsAdjacentBitsInOneRequest));
+        tests.Add(new TestCase("fins/reads_numeric_array_with_value_codec", ReadsNumericArrayWithValueCodec));
     }
 
     private static (Channel Channel, Device Device) Setup(
@@ -267,6 +272,146 @@ internal static class FinsLoopbackTests
         var undefined = await session.ReadAsync(new[] { point }, t.Ct);
         t.Equal(QualityType.Exception, undefined[0].Quality, "0x0401 (undefined command) is a protocol exception");
         t.Contains(undefined[0].Error ?? string.Empty, "0x0401", "the raw end code is reported");
+    });
+
+    private static Task ReadsAdjacentWordsInOneRequest(TestContext t) => RunAsync(async () =>
+    {
+        var model = new FinsSlaveModel();
+        model.SeedWord(At("DM", 100), 0x1234);
+        model.SeedWord(At("DM", 101), 0x5678);
+        await using var server = FinsSlaveServer.Start(port: 0, model: model);
+
+        var (channel, device) = Setup("udp", server.Port, sourceNode: 2, targetNode: model.NodeAddress);
+        await using var session = Open(channel, device);
+
+        var points = new[] { Word("a", "DM", 100), Word("b", "DM", 101) };
+        var samples = await session.ReadAsync(points, t.Ct);
+        var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+        t.Equal(2, samples.Count, "both points are returned");
+        t.Equal(4660d, byId["a"].Value!.AsNumber(), "DM:100 value");
+        t.Equal(22136d, byId["b"].Value!.AsNumber(), "DM:101 value");
+        foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality");
+        t.Equal(1, model.RequestCount, "adjacent words share one 0101 request");
+    });
+
+    private static Task DoesNotMergeAcrossGapOrArea(TestContext t) => RunAsync(async () =>
+    {
+        var model = new FinsSlaveModel();
+        model.SeedWord(At("DM", 100), 0x1111);
+        model.SeedWord(At("DM", 105), 0x2222);
+        model.SeedWord(At("DM", 106), 0x3333);
+        model.SeedWord(At("WR", 0), 0x4444);
+        await using var server = FinsSlaveServer.Start(port: 0, model: model);
+
+        var (channel, device) = Setup("udp", server.Port, sourceNode: 2, targetNode: model.NodeAddress);
+        await using var session = Open(channel, device);
+
+        // DM:100 与 DM:105 之间有 4 字空洞；WR 是另一个 area code。
+        // 三组必须各发一帧：把空洞也读回来会把 DM:101..104 的值当成 DM:105 的点位
+        // （质量仍然是 good），把跨区合成一帧会读错地址。
+        // WR 选 0 而不是 100：排序只看起始地址，WR:100 会插在 DM:100 与 DM:105
+        // 之间，换区的中断恰好替空洞「挡刀」，就测不出空洞合并了。
+        var points = new[]
+        {
+            Word("a", "DM", 100),
+            Word("b", "DM", 105),
+            Word("c", "DM", 106),
+            Word("d", "WR", 0),
+        };
+        var samples = await session.ReadAsync(points, t.Ct);
+        var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+        t.Equal(4, samples.Count, "every point is returned");
+        t.Equal(4369d, byId["a"].Value!.AsNumber(), "DM:100");
+        t.Equal(8738d, byId["b"].Value!.AsNumber(), "DM:105");
+        t.Equal(13107d, byId["c"].Value!.AsNumber(), "DM:106");
+        t.Equal(17476d, byId["d"].Value!.AsNumber(), "WR:0");
+        foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality");
+        t.Equal(3, model.RequestCount, "a gap and an area change each start a new request");
+    });
+
+    private static Task SplitsAtWordLimit(TestContext t) => RunAsync(async () =>
+    {
+        const int count = FinsConstants.MaxReadWords + 1; // 500 words → 499 + 1
+        var model = new FinsSlaveModel();
+        for (var i = 0; i < count; i++) model.SeedWord(At("DM", i), (ushort)i);
+        await using var server = FinsSlaveServer.Start(port: 0, model: model);
+
+        var (channel, device) = Setup("udp", server.Port, sourceNode: 2, targetNode: model.NodeAddress);
+        await using var session = Open(channel, device);
+
+        var points = Enumerable.Range(0, count).Select(i => Word($"p{i}", "DM", i)).ToArray();
+        var samples = await session.ReadAsync(points, t.Ct);
+
+        t.Equal(count, samples.Count, "every point yields a sample");
+        foreach (var s in samples)
+            t.Equal(QualityType.Normal, s.Quality, $"{s.PointId}: quality ({s.Error})");
+        t.Equal(count - 1d, samples[^1].Value!.AsNumber(), "the last point is DM:499");
+        t.Equal(2, model.RequestCount, "500 adjacent words split at the 499-word limit");
+    });
+
+    private static Task ReadsAdjacentBitsInOneRequest(TestContext t) => RunAsync(async () =>
+    {
+        var model = new FinsSlaveModel();
+        var bits = new[] { (100, 14, true), (100, 15, false), (101, 0, true), (101, 1, false) };
+        foreach (var (word, bit, on) in bits)
+            model.SeedBit(FinsAddress.From(PointAddress.Register("CIO", word, bit)), on);
+        await using var server = FinsSlaveServer.Start(port: 0, model: model);
+
+        var (channel, device) = Setup("udp", server.Port, sourceNode: 2, targetNode: model.NodeAddress);
+        await using var session = Open(channel, device);
+
+        // 四个绝对位地址首尾相接（含跨字），应合成一条 0101 位读。
+        var points = new[]
+        {
+            Bit("b0", "CIO", 100, 14),
+            Bit("b1", "CIO", 100, 15),
+            Bit("b2", "CIO", 101, 0),
+            Bit("b3", "CIO", 101, 1),
+        };
+        var samples = await session.ReadAsync(points, t.Ct);
+        var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+        t.Equal(4, samples.Count, "every bit is returned");
+        t.Ok(byId["b0"].Value!.AsBool(), "CIO:100.14");
+        t.Ok(!byId["b1"].Value!.AsBool(), "CIO:100.15");
+        t.Ok(byId["b2"].Value!.AsBool(), "CIO:101.0 crosses the word boundary in the same window");
+        t.Ok(!byId["b3"].Value!.AsBool(), "CIO:101.1");
+        t.Equal(1, model.RequestCount, "adjacent bits share one 0101 request");
+    });
+
+    private static Task ReadsNumericArrayWithValueCodec(TestContext t) => RunAsync(async () =>
+    {
+        // 一个 2 元素的 UInt32 数组占 4 个寄存器；后面紧跟 DM:204。
+        // span 必须按 ValueCodec 的 word 宽度算（4），按「元素个数」算（2）会把
+        // DM:202/203 当成下一个点的起点，窗口就会切错、值也会错位。
+        var model = new FinsSlaveModel();
+        model.SeedWord(At("DM", 200), 0x0000);
+        model.SeedWord(At("DM", 201), 0x0001);
+        model.SeedWord(At("DM", 202), 0x0000);
+        model.SeedWord(At("DM", 203), 0x0002);
+        model.SeedWord(At("DM", 204), 0x00FF);
+        await using var server = FinsSlaveServer.Start(port: 0, model: model);
+
+        var (channel, device) = Setup("udp", server.Port, sourceNode: 2, targetNode: model.NodeAddress);
+        await using var session = Open(channel, device);
+
+        var points = new[]
+        {
+            new PointRef("arr", "DM:200", DataType.UInt32, DataFormat.ABCD, 4, 2),
+            Word("next", "DM", 204),
+        };
+        var samples = await session.ReadAsync(points, t.Ct);
+        var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+        t.Equal(2, samples.Count, "array and scalar are both returned");
+        foreach (var s in samples) t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality ({s.Error})");
+        t.Equal(2, byId["arr"].Value!.Array!.Count, "the array has two elements");
+        t.Equal(1d, byId["arr"].Value!.Array![0], "element 0");
+        t.Equal(2d, byId["arr"].Value!.Array![1], "element 1");
+        t.Equal(255d, byId["next"].Value!.AsNumber(), "the scalar right after the array");
+        t.Equal(1, model.RequestCount, "an array window covers all of its registers (DM:200..DM:204)");
     });
 
     private static Task RunAsync(Func<Task> body) => body();
