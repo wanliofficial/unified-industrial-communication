@@ -112,12 +112,20 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 	if err != nil {
 		return nil, err
 	}
+	return newConn(cfg, mode, tr), nil
+}
+
+// newConn 用给定的分帧实现构造一次 PDU 往返的 conn。
+//
+// TCP/RTU/ASCII/UDP 四种承载共用这一份 conn（异常码分类、部分失败保留好
+// 样本、批量写逐项结果等语义一致），只在分帧层 tr 上不同。
+func newConn(cfg driver.OpenConfig, mode maskMode, tr framed) *conn {
 	return &conn{
 		cfg:      cfg,
 		codec:    mbcodec.NewCodec(cfg.Device.ID),
 		tr:       tr,
 		maskMode: mode,
-	}, nil
+	}
 }
 
 // maskMode 决定寄存器位写走哪条路径。
@@ -223,6 +231,10 @@ type framed interface {
 
 type conn struct {
 	mu sync.Mutex
+	// closed 让 Close 之后的操作返回 ErrDisconnected。Close 会把 tr 置 nil，
+	// 没有这个标记时后续 RoundTrip 会在 nil 接口上调用而 panic；而上层重连
+	// 逻辑正好是「先关旧连接、再 Open 新连接」，必然踩到这条路径。
+	closed bool
 	// wmu 串行化写入。写本身已经是低频路径，而「读-改-写」要求同一寄存器的
 	// 两次事务之间不被同一驱动的其他写入插进来——否则两个并发写入会互相
 	// 覆盖对方改的位。读不加这把锁：读之间没有互斥需求。
@@ -239,13 +251,30 @@ type conn struct {
 }
 
 func (c *conn) Probe(ctx context.Context) error {
+	if err := c.checkOpen("probe"); err != nil {
+		return err
+	}
 	// 读 1 个保持寄存器；即使返回异常码，也说明链路可达。
 	pdu := []byte{mbcodec.FCReadHoldingRegs, 0, 0, 0, 1}
 	_, err := c.tr.RoundTrip(ctx, pdu)
 	return err
 }
 
+// checkOpen 在每次对外操作前确认连接仍在。已 Close 的连接直接返回
+// ErrDisconnected，而不是把 nil 分帧器交给调用链。
+func (c *conn) checkOpen(op string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.tr == nil {
+		return driver.E(driver.ErrDisconnected, op, c.cfg.Device.ID, "connection closed", true, nil)
+	}
+	return nil
+}
+
 func (c *conn) Read(ctx context.Context, spans []driver.ReadSpan) ([]driver.RawSample, error) {
+	if err := c.checkOpen("read"); err != nil {
+		return nil, err
+	}
 	if len(spans) == 0 {
 		return nil, nil
 	}
@@ -286,6 +315,9 @@ func (c *conn) readSpan(ctx context.Context, span driver.ReadSpan) ([]driver.Raw
 }
 
 func (c *conn) Write(ctx context.Context, reqs []driver.WriteRequest) ([]driver.WriteResult, error) {
+	if err := c.checkOpen("write"); err != nil {
+		return nil, err
+	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 
@@ -544,6 +576,10 @@ func (c *conn) logf(msg string, args ...any) {
 func (c *conn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
 	if c.tr == nil {
 		return nil
 	}

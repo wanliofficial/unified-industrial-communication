@@ -1,8 +1,10 @@
 package modbus
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +148,138 @@ func TestValidateMBAPPacketWrongUnitIsDiscardable(t *testing.T) {
 	}
 	if fatal {
 		t.Fatal("wrong unit must be discardable, not fatal")
+	}
+}
+
+// scriptedDatagram 是 datagramFraming 的测试替身：Write 收到请求后按脚本
+// 排好随后的报文，Read 依次吐出。用替身而不是再起一个真实 UDP 端点，是为了
+// 精确控制「第 N 条报文是什么」——真实套接字的到达顺序在并行测试里不可控，
+// 丢包/乱序测试会变成偶发失败。
+type scriptedDatagram struct {
+	// onWrite 在每条请求写入时返回随后应到达的报文序列。
+	onWrite  func(req []byte) [][]byte
+	pending  [][]byte
+	writes   [][]byte
+	reads    int
+	deadline time.Time
+	closed   bool
+}
+
+func (d *scriptedDatagram) Write(p []byte) error {
+	d.writes = append(d.writes, append([]byte(nil), p...))
+	if d.onWrite != nil {
+		d.pending = append(d.pending, d.onWrite(p)...)
+	}
+	return nil
+}
+
+func (d *scriptedDatagram) Read() ([]byte, error) {
+	if len(d.pending) == 0 {
+		return nil, scriptedTimeout{}
+	}
+	d.reads++
+	pkt := d.pending[0]
+	d.pending = d.pending[1:]
+	return pkt, nil
+}
+
+func (d *scriptedDatagram) SetDeadline(t time.Time) error {
+	d.deadline = t
+	return nil
+}
+
+func (d *scriptedDatagram) Close() error {
+	d.closed = true
+	return nil
+}
+
+// scriptedTimeout 模仿 net.Error 的超时语义，让 classifyNetErr 走超时分支。
+type scriptedTimeout struct{}
+
+func (scriptedTimeout) Error() string { return "scripted datagram: read timeout" }
+func (scriptedTimeout) Timeout() bool { return true }
+
+// 事务号错误的应答必须被丢弃，随后到达的正确应答必须被接受。
+func TestModbusUDPDiscardsMismatchedThenAccepts(t *testing.T) {
+	wantPDU := []byte{mbcodec.FCReadHoldingRegs, 0x02, 0x02, 0x2B} // 555
+	dg := &scriptedDatagram{}
+	dg.onWrite = func(req []byte) [][]byte {
+		f, err := mbcodec.ParseTCP(req)
+		if err != nil {
+			t.Fatalf("request is not valid MBAP: %v", err)
+		}
+		return [][]byte{
+			mbcodec.BuildTCP(mbcodec.Frame{Transaction: f.Transaction ^ 0xFFFF, Unit: f.Unit, PDU: wantPDU}),
+			mbcodec.BuildTCP(mbcodec.Frame{Transaction: f.Transaction, Unit: f.Unit, PDU: wantPDU}),
+		}
+	}
+	fr := &datagramFraming{conn: dg, unit: 1, mode: udpMBAP, timeout: time.Second}
+
+	got, err := fr.RoundTrip(context.Background(), []byte{mbcodec.FCReadHoldingRegs, 0, 0, 0, 1})
+	if err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	if !bytes.Equal(got, wantPDU) {
+		t.Fatalf("pdu = % x, want % x", got, wantPDU)
+	}
+	if dg.reads != 2 {
+		t.Fatalf("reads = %d, want 2 (mismatched datagram must be discarded)", dg.reads)
+	}
+}
+
+// 持续收到不匹配报文时不能无限等：超过上限报 ErrProtocol，并在错误文本里
+// 带上丢弃数，现场才能区分「链路噪音」与「从站根本不回」。
+func TestModbusUDPDiscardLimitIsProtocolError(t *testing.T) {
+	dg := &scriptedDatagram{}
+	dg.onWrite = func(req []byte) [][]byte {
+		f, err := mbcodec.ParseTCP(req)
+		if err != nil {
+			t.Fatalf("request is not valid MBAP: %v", err)
+		}
+		out := make([][]byte, 0, maxDatagramDiscard+1)
+		for i := 0; i <= maxDatagramDiscard; i++ {
+			out = append(out, mbcodec.BuildTCP(mbcodec.Frame{
+				Transaction: f.Transaction ^ uint16(i+1),
+				Unit:        f.Unit,
+				PDU:         []byte{mbcodec.FCReadHoldingRegs, 0x02, 0, 0},
+			}))
+		}
+		return out
+	}
+	fr := &datagramFraming{conn: dg, unit: 1, mode: udpMBAP, timeout: time.Second}
+
+	_, err := fr.RoundTrip(context.Background(), []byte{mbcodec.FCReadHoldingRegs, 0, 0, 0, 1})
+	if driver.KindOf(err) != driver.ErrProtocol {
+		t.Fatalf("kind = %q (%v), want protocol", driver.KindOf(err), err)
+	}
+	if !strings.Contains(err.Error(), "discarded 65") {
+		t.Fatalf("error must report the discard count: %v", err)
+	}
+}
+
+// Close 之后继续读必须是 ErrDisconnected：上层重连逻辑靠这个分类决定是否
+// 重新 Open，panic 或 nil 返回都会让调用方线程直接倒下。
+func TestModbusUDPReadAfterClose(t *testing.T) {
+	srv, err := mbsim.NewUDPServer("127.0.0.1:0", 64, "mbap")
+	if err != nil {
+		t.Fatalf("sim: %v", err)
+	}
+	defer srv.Close()
+
+	conn := openUDPConn(t, "modbus-tcp", srv.Addr(), 1)
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	_, err = conn.Read(context.Background(), []driver.ReadSpan{{
+		ID: "r0",
+		Points: []driver.PointRef{{
+			ID:       "v",
+			Length:   1,
+			Address:  model.Address{Kind: model.AddressRegister, Area: "holding", Offset: 0, Length: 1, Bit: -1},
+			DataType: model.TypeUint16,
+		}},
+	}})
+	if k := driver.KindOf(err); k != driver.ErrDisconnected {
+		t.Fatalf("kind = %q (%v), want disconnected", k, err)
 	}
 }
