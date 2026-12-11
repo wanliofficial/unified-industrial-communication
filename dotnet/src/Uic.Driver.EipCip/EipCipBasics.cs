@@ -32,6 +32,21 @@ public sealed class EipCipBasics
     /// <summary>设备标签 <c>dialect</c> 的原文：<c>symbolic</c>/<c>file</c>/<c>auto</c>（或空 = auto）。</summary>
     public string Dialect { get; init; } = "auto";
 
+    /// <summary>
+    /// CIP 显式信息传输方式：<c>unconnected</c>（SendRRData，缺省）或 <c>connected</c>
+    /// （ForwardOpen + SendUnitData）。连接建立/包大小协商在 <c>EipCipDaq.EnsureSessionAsync</c>。
+    /// </summary>
+    public string Transport { get; init; } = EipCipDaq.TransportUnconnected;
+
+    /// <summary>背板槽号：0 = 本地控制器（也走 port=1/slot=0 的 Port Segment），&gt;0 = 远程机架槽位。</summary>
+    public int Slot { get; init; }
+
+    /// <summary>是否启用 LargeForwardOpen 大包（4000B）；失败由驱动回退标准 ForwardOpen（500B）。</summary>
+    public bool LargePacket { get; init; }
+
+    /// <summary>协商包大小的目标值：大包配置取 LargePacketBytes，否则取 DefaultPacketBytes。</summary>
+    public int PacketBytes => LargePacket ? EipConstants.LargePacketBytes : EipConstants.DefaultPacketBytes;
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。非法标签在构造期拒绝。</summary>
@@ -42,6 +57,9 @@ public sealed class EipCipBasics
         Port = ResolvePort(channel.Port, EipConstants.DefaultTcpPort),
         UdpPort = ParseLabel(device, "udpPort", EipConstants.DefaultUdpPort, 1, 65535),
         Dialect = ParseDialect(device.Label("dialect")),
+        Transport = ParseTransport(device.Label("transport")),
+        Slot = ParseLabel(device, "slot", 0, 0, byte.MaxValue),
+        LargePacket = ParseBool(device.Label("largePacket")),
         ConnectTimeout = channel.ConnectTimeout,
     };
 
@@ -86,6 +104,26 @@ public sealed class EipCipBasics
 
         throw DriverException.Unsupported(EipConstants.ProtocolName, "open",
             $"labels.dialect must be auto|symbolic|file, got '{raw}'");
+    }
+
+    private static string ParseTransport(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return EipCipDaq.TransportUnconnected;
+
+        var value = raw.Trim().ToLowerInvariant();
+        if (value is EipCipDaq.TransportUnconnected or EipCipDaq.TransportConnected) return value;
+
+        throw DriverException.Address(EipConstants.ProtocolName, "open",
+            $"labels.transport must be unconnected|connected, got '{raw}'");
+    }
+
+    private static bool ParseBool(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (bool.TryParse(raw.Trim(), out var value)) return value;
+
+        throw DriverException.Unsupported(EipConstants.ProtocolName, "open",
+            $"labels.largePacket must be true|false, got '{raw}'");
     }
 
     private static int ParseLabel(Device device, string key, int fallback, int min, int max)

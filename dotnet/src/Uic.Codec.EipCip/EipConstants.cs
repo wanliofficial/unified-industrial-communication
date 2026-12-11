@@ -36,6 +36,24 @@ public static class EipConstants
     public const int MaxReadElements = 500;
     public const int MaxWriteElements = 500;
 
+    // ---- 连接传输（Wave1，冻结契约 §1）----
+
+    // CIP Forward Open 服务码：经 SendRRData 的 CIP 载荷承载，不是封装命令字；
+    // 清单沿用 Cmd 前缀只是为了与上方封装命令字同处一表，调用方别把它们喂给 BuildFrame。
+    public const byte CmdForwardOpen = 0x54;
+    public const byte CmdLargeForwardOpen = 0x5B;
+
+    // Connected 传输的 Item 类型：0x00A1 地址项（承载 O→T ConnectionId），
+    // 0x00B1 数据项（承载 2B 序号 + CIP）。与上面的 0x00B2 Unconnected 数据项区分。
+    public const ushort ConnectedAddressItem = 0x00A1;
+    public const ushort ConnectedDataItem = 0x00B1;
+
+    // 连接包大小协商。DefaultPacketBytes 是 ForwardOpen 2 字节 Size 的保守上限，
+    // LargePacketBytes 是 LargeForwardOpen 默认大包，MaxPacketBytes 是 4 字节 Size 硬上限。
+    public const int DefaultPacketBytes = 500;
+    public const int LargePacketBytes = 4000;
+    public const int MaxPacketBytes = 65535;
+
     /// <summary>协议名，用于 <see cref="Uic.Driver.DriverException"/> 的 Protocol 字段。</summary>
     public const string ProtocolName = "ethernet-ip-cip";
 }

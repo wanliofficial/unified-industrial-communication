@@ -54,6 +54,10 @@ public static class EipSlaveHandler
         if (cip[0] != 0x54 && !large)
             return Handle(model, cip); // SendUnitData 承载的其它 CIP 报文按普通服务处理
 
+        // 故障注入：拒绝大包协商，驱动必须回退标准 ForwardOpen。
+        if (large && state.RejectLargeForwardOpen)
+            return Reply(cip[0], 0x08, ReadOnlySpan<byte>.Empty);
+
         // 请求：service + 32B 参数 + 1B pathSize + path。Size 在参数偏移 15（标准 2B / 大包 4B）。
         if (cip.Length < 1 + 32) return Reply(cip[0], StatusParameterError, ReadOnlySpan<byte>.Empty);
         var size = large
@@ -135,14 +139,17 @@ public static class EipSlaveHandler
         if (!parsed.IsTag)
             return Reply(service, StatusPathDestinationUnknown, ReadOnlySpan<byte>.Empty);
 
-        // 位读取：host 必须是 DINT/DWORD（4 字节），回 1 字节 BOOL。
+        // 位读取：host 必须是 DINT/DWORD（4 字节），回 typeCode(BOOL) + 1 字节值；CIP 读回包必带类型码。
         if (bit >= 0)
         {
             if (!model.TryGet(parsed.TagPath!, out var hostTag) || hostTag.Bytes.Length < 4)
                 return Reply(service, StatusPathDestinationUnknown, ReadOnlySpan<byte>.Empty);
             var mask = 1u << bit;
             var value = (BinaryPrimitives.ReadUInt32LittleEndian(hostTag.Bytes) & mask) != 0 ? 1 : 0;
-            return Reply(service, StatusOk, new byte[] { (byte)(value & 0xFF) });
+            var bitData = new byte[3];
+            BinaryPrimitives.WriteUInt16LittleEndian(bitData.AsSpan(0, 2), BoolType);
+            bitData[2] = (byte)value;
+            return Reply(service, StatusOk, bitData);
         }
 
         // 结构体整体读：回 0x02A0 + u16 handle + 成员字节（驱动随后按 handle 取模板）。
@@ -220,12 +227,13 @@ public static class EipSlaveHandler
         if (bit >= 0)
             return Reply(service, StatusPathSegmentError, ReadOnlySpan<byte>.Empty); // 位写走 0x4E
 
-        // 结构体整体写：0x02A0 + u16 handle + 成员字节。
-        if (body.Length >= 2 && BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(0, 2)) == StructWithHandle)
+        // 结构体整体写：typeCode 0x02A0 + u16 元素数 + u16 句柄 + 成员字节。
+        // 驱动按 CIP WriteTag 口径组帧（BuildWriteTagStruct），故成员字节在 typeCode/元素数/句柄之后。
+        if (body.Length >= 6 && BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(0, 2)) == StructWithHandle)
         {
             if (!model.TryGetStruct(parsed.TagPath!, out _))
                 return Reply(service, StatusPathDestinationUnknown, ReadOnlySpan<byte>.Empty);
-            if (!model.TryUpdateStruct(parsed.TagPath!, body.Slice(2).ToArray()))
+            if (!model.TryUpdateStruct(parsed.TagPath!, body.Slice(6).ToArray()))
                 return Reply(service, StatusParameterError, ReadOnlySpan<byte>.Empty);
             return Reply(service, StatusOk, ReadOnlySpan<byte>.Empty);
         }

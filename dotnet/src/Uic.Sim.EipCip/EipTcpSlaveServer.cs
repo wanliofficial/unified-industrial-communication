@@ -22,6 +22,7 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
     private Task? _acceptLoop;
     private int _closed;
     private int _sessionCounter;
+    private int _cipRequestFrames;
 
     public EipTcpSlaveServer(IPAddress address, int port, EipSlaveModel model)
     {
@@ -35,6 +36,19 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
 
     /// <summary>已受理的 RegisterSession 次数。用例据此断言「重连真的重建了会话」。</summary>
     public int Registrations => Volatile.Read(ref _sessionCounter);
+
+    /// <summary>已收到的 CIP 请求帧数（SendRRData / SendUnitData 各算一帧，不含封装命令）。</summary>
+    public int CipRequestFrames => Volatile.Read(ref _cipRequestFrames);
+
+    /// <summary>
+    /// 故障注入：为 true 时拒绝 LargeForwardOpen（回 0x08），驱动应回退标准 ForwardOpen。
+    /// 转发到连接状态，由 <see cref="EipSlaveHandler.HandleWithConnection"/> 判定。
+    /// </summary>
+    public bool RejectLargeForwardOpen
+    {
+        get => Connection.RejectLargeForwardOpen;
+        set => Connection.RejectLargeForwardOpen = value;
+    }
 
     /// <summary>封装层 InvalidSessionHandle（0x0064）：句柄不存在或已被注销。</summary>
     private const uint InvalidSessionHandle = 0x0064;
@@ -147,6 +161,7 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
                         EipConstants.CmdSendRRData, header.SessionHandle, header.SenderContext,
                         ReadOnlySpan<byte>.Empty, status: 0x0001);
 
+                Interlocked.Increment(ref _cipRequestFrames);
                 var reply = EipSlaveHandler.HandleWithConnection(_model, cip.ToArray(), Connection);
                 return EipEncap.BuildSendRRData(reply, header.SessionHandle, header.SenderContext);
             }
@@ -163,6 +178,7 @@ public sealed class EipTcpSlaveServer : IAsyncDisposable
                         EipConstants.CmdSendUnitData, header.SessionHandle, header.SenderContext,
                         ReadOnlySpan<byte>.Empty, status: 0x0001);
 
+                Interlocked.Increment(ref _cipRequestFrames);
                 Connection.LastUnitDataSequence = sequence;
 
                 // 故障注入：先回一条序号被改坏的 stale 帧，再回正确帧。驱动若不做序号校验，

@@ -17,4 +17,10 @@ public sealed class EipConnectionState
 
     /// <summary>驱动断线重连后期望从站回到的起始序号（故障注入用）。</summary>
     public ushort ResyncSequence { get; set; }
+
+    /// <summary>
+    /// 故障注入：为 true 时从站拒绝 LargeForwardOpen（回 0x08 service not supported），
+    /// 驱动必须回退标准 ForwardOpen（500B）。模拟只认标准连接的固件。
+    /// </summary>
+    public bool RejectLargeForwardOpen { get; set; }
 }

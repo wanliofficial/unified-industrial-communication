@@ -19,6 +19,7 @@ public static class CipPath
     private const byte TypeInstance = 0x24;   // LogicalSegment: instance_id
     private const byte TypeAttribute = 0x30;  // LogicalSegment: attribute_id
     private const byte TypeDataSymbol = 0x91; // DataSegment: ANSI extended symbol (0x80 | 0x11)
+    private const byte TypeBitSegment = 0x00; // BitSegment: 后接 1B 位号（Tag.0 的末尾数字段）
 
     /// <summary>逻辑段：Class + Instance [+ Attribute]。不含 Attribute 时 Attribute 传 0 或省略。</summary>
     public static byte[] Logical(int classId, int instanceId, int attributeId = 0)
@@ -31,8 +32,9 @@ public static class CipPath
     }
 
     /// <summary>
-    /// 符号/文件标签 → 路径段。点号分隔的每一段各自成一个 Data Segment
-    /// （<c>Motor1.Run</c> → 两个段），与 pycomm3 的 tag_request_path 一致。
+    /// 符号/文件标签 → 路径段。点号分隔的每一段各自成一个段（<c>Motor1.Run</c> → 两个 Data Segment），
+    /// 与 pycomm3 的 tag_request_path 一致。末尾纯数字段按位段编码（<c>Tag.0</c> → 0x00 0x00），
+    /// <c>Tag.DN</c> 这类助记符仍走普通符号段。
     /// </summary>
     public static byte[] Symbolic(string tagPath)
     {
@@ -45,9 +47,52 @@ public static class CipPath
         {
             if (part.Length == 0)
                 throw DriverException.Address(EipConstants.ProtocolName, "path", $"tag path '{tagPath}' has an empty segment");
-            AppendDataSymbol(seg, part);
+            if (part.All(char.IsDigit)) AppendBitSegment(seg, part, tagPath);
+            else AppendDataSymbol(seg, part);
         }
         return seg.ToArray();
+    }
+
+    /// <summary>
+    /// Port Segment（§2.3 / 冻结契约 §3）。头字节高 4 位是 port、低 4 位是 linkAddress 字节数；
+    /// port&gt;0xF 时 port 位固定 0xF 并追加 1 字节扩展 port。段（含 tail）按字对齐，奇数补 0x00。
+    /// </summary>
+    public static byte[] PortSegment(int port, ReadOnlySpan<byte> linkAddress, ReadOnlySpan<byte> tail = default)
+    {
+        if (port < 0)
+            throw DriverException.Address(EipConstants.ProtocolName, "path", $"port segment port {port} is negative");
+        if (linkAddress.Length > 0x0F)
+            throw DriverException.Address(
+                EipConstants.ProtocolName, "path",
+                $"link address is {linkAddress.Length} bytes, exceeds the 4-bit size nibble (max 15)");
+
+        var seg = new List<byte>(2 + linkAddress.Length + tail.Length + 1);
+        if (port <= 0x0F)
+        {
+            seg.Add((byte)((port << 4) | linkAddress.Length));
+        }
+        else
+        {
+            if (port > byte.MaxValue)
+                throw DriverException.Address(
+                    EipConstants.ProtocolName, "path",
+                    $"port {port} exceeds the 1-byte extended port field");
+            seg.Add((byte)(0xF0 | linkAddress.Length)); // 0xF 标记后随扩展端口字节
+            seg.Add((byte)port);
+        }
+        foreach (var b in linkAddress) seg.Add(b);
+        foreach (var b in tail) seg.Add(b);
+        if (seg.Count % 2 != 0) seg.Add(0x00);
+        return seg.ToArray();
+    }
+
+    /// <summary>槽号路由便捷重载：背板 port=1，linkAddress 为 slot 单字节，后接逻辑/符号段 tail。</summary>
+    public static byte[] SlotPortSegment(int slot, ReadOnlySpan<byte> tail = default)
+    {
+        if (slot < 0 || slot > byte.MaxValue)
+            throw DriverException.Address(
+                EipConstants.ProtocolName, "path", $"slot {slot} must fit in one byte");
+        return PortSegment(1, new[] { (byte)slot }, tail);
     }
 
     /// <summary>把路径字节数换算成 CIP Path Size（16 位字数）。奇数长度说明有段没对齐，当场拒绝。</summary>
@@ -94,5 +139,19 @@ public static class CipPath
         seg.Add((byte)ascii.Length);
         seg.AddRange(ascii);
         if (ascii.Length % 2 != 0) seg.Add(0x00); // 奇数长补 0 对齐到字
+    }
+
+    /// <summary>
+    /// 位段：段类型 0x00 + 1B 位号。<c>Tag.0</c> → 00 00；<c>Tag.15</c> → 00 0F。
+    /// 位号按 1 字节约束（0..255），超范围报 Address 而不是静默截断成低位。
+    /// </summary>
+    private static void AppendBitSegment(List<byte> seg, string name, string tagPath)
+    {
+        if (!int.TryParse(name, out var bit) || bit < 0 || bit > byte.MaxValue)
+            throw DriverException.Address(
+                EipConstants.ProtocolName, "path",
+                $"tag path '{tagPath}': bit segment '{name}' must be a byte-sized bit index (0..255)");
+        seg.Add(TypeBitSegment);
+        seg.Add((byte)bit);
     }
 }
