@@ -22,6 +22,7 @@ public sealed class FinsTcpSlaveServer : IAsyncDisposable
     private readonly List<Task> _clients = new();
     private Task? _acceptLoop;
     private int _closed;
+    private int _handshakes;
 
     public FinsTcpSlaveServer(IPAddress address, int port, FinsSlaveModel model)
     {
@@ -30,6 +31,9 @@ public sealed class FinsTcpSlaveServer : IAsyncDisposable
     }
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    /// <summary>已完成的节点地址握手次数。用例据此断言「断线后确实重新握手」。</summary>
+    public int HandshakeCount => Volatile.Read(ref _handshakes);
 
     public void Start()
     {
@@ -144,7 +148,9 @@ public sealed class FinsTcpSlaveServer : IAsyncDisposable
         var requested = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(packet.Payload);
         var clientNode = requested == 0 ? AutoAllocatedClientNode : requested;
         var response = FinsTcpFrame.BuildNodeAddressResponse(clientNode, _model.NodeAddress);
-        return await TryWriteAsync(stream, response, ct).ConfigureAwait(false);
+        var written = await TryWriteAsync(stream, response, ct).ConfigureAwait(false);
+        if (written) Interlocked.Increment(ref _handshakes);
+        return written;
     }
 
     /// <summary>先读 16 字节外层头，再按 length 字段补齐 command/error/payload。</summary>

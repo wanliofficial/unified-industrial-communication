@@ -42,6 +42,9 @@ public sealed class FinsSlaveServer : IAsyncDisposable
 
     public int Port => _tcp.Port;
 
+    /// <summary>已完成的 TCP 节点握手次数（UDP 无握手）。</summary>
+    public int TcpHandshakeCount => _tcp.HandshakeCount;
+
     public FinsSlaveModel Model { get; }
 
     public async ValueTask DisposeAsync()

@@ -18,6 +18,7 @@
     <ProjectReference Include="..\Uic.Driver.OpcUa\Uic.Driver.OpcUa.csproj" />
     <ProjectReference Include="..\Uic.Driver.Mqtt\Uic.Driver.Mqtt.csproj" />
     <ProjectReference Include="..\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
+    <ProjectReference Include="..\Uic.Driver.Fins\Uic.Driver.Fins.csproj" />
     <ProjectReference Include="..\Uic.Sim.Bacnet\Uic.Sim.Bacnet.csproj" />
     <ProjectReference Include="..\Uic.Sim.S7\Uic.Sim.S7.csproj" />
     <ProjectReference Include="..\Uic.Sim.Mitsubishi\Uic.Sim.Mitsubishi.csproj" />
