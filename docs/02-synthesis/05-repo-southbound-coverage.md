@@ -14,8 +14,8 @@
 
 需要区分三种“没有实现”：
 
-1. **已明确不做**：`docs/02-synthesis/04-protocol-catalog.md` §4.7 与 `docs/00-README.md` 已写入边界（PROFINET、PROFIBUS、EtherCAT、CANopen、CC-Link、DALI、LonWorks、HART、DeviceNet、DDS、GB/T 28181 等），或已改为 ADR-0014 的 `ext` 通道（OPC DA、FOCAS、Euromap）。
-2. **文档未记录、本次新发现**：C-Bus、Firmata、UMAS、POWERLINK（仅 4diac 类型库）、OPC UA PubSub、CODESYS、ONVIF、Haas/Mazak 等。
+1. **已明确不做**：`docs/02-synthesis/04-protocol-catalog.md` §4.7 与 `docs/00-README.md` 已写入边界（PROFINET、PROFIBUS、EtherCAT、CANopen、CC-Link、DALI、LonWorks、HART、DeviceNet、DDS、GB/T 28181 等），或已改为 ADR-0014 的 `ext` 通道（OPC DA、FOCAS、Euromap）；其余需专用硬件的协议由 `ext`/合作方驱动承载，见 §6。
+2. **文档未记录、本次新发现**：C-Bus、Firmata、UMAS、POWERLINK（仅 4diac 类型库）、OPC UA PubSub、CODESYS、ONVIF、Haas/Mazak/Heidenhain 等 CNC 厂商协议。
 3. **同名但能力不足**：S7comm vs S7Plus、MC 3E/4E/ASCII vs 1E/串口、EtherNet/IP 显式 vs 隐式 I/O、IEC 61850 MMS vs GOOSE/SV、OPC UA None/None vs 安全策略。
 
 ## 2. 口径与数据
@@ -74,6 +74,8 @@
 | MTConnect | `mtconnect` | 18354356258/NeoIndustrial、dc66668888/edge-lite-gateway、wanliofficial/ProtoForge |
 
 ### 3.2 未覆盖 / 部分覆盖
+
+> 标注「文档未记录」的条目，建议补入 `04-protocol-catalog.md` §4.7 的「暂不实现」表；本轮不改该文件，避免与在途改动混在一起。
 
 | 协议/能力 | 状态 | 证据仓库 |
 |---|---|---|
@@ -236,14 +238,22 @@
 | IEC 61850 GOOSE/SV | 只做 MMS 读写/浏览 | ua-protocol-bridge（GooseSubscriber / SampledValuesSubscriber） |
 | OPC UA 安全策略 | 只做 None/None + 匿名 | 多数 OPC UA 仓库 |
 
-## 6. 建议优先级
+## 6. 补齐优先级与落地方式
 
-| 优先级 | 协议 | 理由 |
+> 优先级只表示「现场存量 / 需求强度」，**不改变核心边界**：需要专用硬件或实时栈的协议不进核心，统一由 `ext` 通道或合作方驱动承载。
+
+| 优先级 | 协议 | 落地方式 |
 |---|---|---|
-| P1 | OPC DA（ext 桥接）、PROFINET、EtherCAT、CANopen/CAN、S7Plus | 存量设备与现场需求最大；前两者在 6 个以上仓库出现 |
-| P2 | PROFIBUS、CC-Link、DeviceNet、HART-IP、DALI、LonWorks | 行业刚需但依赖专用硬件/授权 |
-| P3 | DF1、C-Bus、Firmata、UMAS、POWERLINK、OPC UA PubSub、CODESYS、FANUC FOCAS、CNC 厂商 | 低频/厂商绑定，走 ext 或仅补文档 |
-| 保持不做 | PROFINET/EtherCAT/PROFIBUS/CANopen 等需实时栈或专用硬件的协议 | 与既有范围边界一致，避免“读到合法但错误的值” |
+| **P1** | OPC DA、PROFINET、EtherCAT、CANopen/CAN、S7Plus | 现场存量最大。OPC DA 走 ADR-0014 的 Windows 桥接进程；PROFINET/EtherCAT/CANopen 走合作方驱动；S7Plus 需 TLS 1.3 + 厂商私有校验，补齐独立实现后再评估 |
+| **P2** | PROFIBUS、CC-Link、DeviceNet、HART-IP、DALI、LonWorks | 行业刚需，但依赖专用硬件 / 厂商授权；以 `ext` 驱动或现场网关转 Modbus/OPC UA 承载 |
+| **P3** | DF1、C-Bus、Firmata、UMAS、POWERLINK、OPC UA PubSub、CODESYS、FANUC FOCAS、CNC 厂商（Haas/Heidenhain/Mazak/840D）、ONVIF、DDS、GB/T 28181、Euromap | 低频或厂商绑定。先补齐文档与证据，确有项目时走 `ext`；OPC UA PubSub 可复用现有 OPC UA 栈，优先级可提前 |
+| **不进核心** | PROFINET、EtherCAT、PROFIBUS、CANopen 等需专用硬件或实时栈的协议 | 保持「明确不做」，避免「读到合法但错误的值」；由 `ext` / 合作方驱动承载 |
+
+### 6.1 三条硬边界
+
+1. **核心只做「零 CGO、纯 Go、可交叉编译」的协议**。COM/DCOM（OPC DA）、厂商 SDK（FOCAS/Euromap/CNC）、实时以太网栈（PROFINET/EtherCAT/PROFIBUS/CANopen）一律不进核心。
+2. **同名协议按方言/角色分级**。S7comm ≠ S7Plus，MC 3E/4E/ASCII ≠ 1E/串口，EtherNet/IP 显式报文 ≠ 隐式 I/O，IEC 61850 MMS ≠ GOOSE/SV；未覆盖的方言在文档里单列，不并入「已支持」。
+3. **安全策略不静默降级**。OPC UA 只做 None/None + 匿名；需要签名/加密时显式失败或走 `ext`，不假装支持。
 
 ## 7. 未获取的 19 个仓库
 
