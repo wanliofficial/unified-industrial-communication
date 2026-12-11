@@ -45,7 +45,7 @@ internal/transport/           # 扩 SerialConfig + serialStream（modem 控制�
 
 internal/driver/pccctcp/       # 驱动 ID: pccc-tcp（SLC Ethernet = PCCC over TCP）
   driver.go                   #   Meta(transports=[tcp])、conn、Open、readSpan/Write
-  framing.go                  #   TCP 封装：复用 codec/enip 的 SendRRData(0x0065)
+  framing.go                  #   TCP 封装：复用 codec/enip 的 SendRRData(0x006F)
   driver_test.go
 
 internal/driver/pcccserial/    # 驱动 ID: pccc-serial（DF1 半双工主站）
@@ -177,7 +177,7 @@ RoundTrip(ctx, pcccData):
 
 ## 7. pccc-tcp：SLC Ethernet（pccctcp/framing.go）
 
-SLC 500/MicroLogix 经 EtherNet/IP SendRRData(0x0065) 封装 PCCC，走 TCP 44818。**PCCC payload 不带 DF1 链路层**（无 DLE/STX/ETX/BCC），只有 CMD/FNC/数据部分被 CIP 封装。
+SLC 500/MicroLogix 经 EtherNet/IP SendRRData(0x006F) 封装 PCCC，走 TCP 44818。**PCCC payload 不带 DF1 链路层**（无 DLE/STX/ETX/BCC），只有 CMD/FNC/数据部分被 CIP 封装。
 
 复用策略——**不重写 CIP 栈**，复用 `codec/enip` 的 `BuildPacket`/`ParseSendRRData`：
 ```
