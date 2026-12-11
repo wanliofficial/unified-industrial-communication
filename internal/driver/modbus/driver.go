@@ -176,6 +176,21 @@ func parseOptions(dev model.Device) (maskMode, error) {
 	return mode, nil
 }
 
+// openUDP 建立 UDP 承载的一次 PDU 往返。
+//
+// UDP 是无连接的：没有握手，也没有「断开」可感知。真正确认链路可达的是
+// 第一次应答；在此之前任何 dial 成功都只代表本地套接字就绪。
+func (d *Driver) openUDP(ctx context.Context, cfg driver.OpenConfig, mode udpFraming) (framed, error) {
+	addr := cfg.Channel.Transport.Address
+	conn, err := transport.DialUDP(ctx, addr, cfg.Channel.EffectiveTimeout())
+	if err != nil {
+		return nil, driver.E(driver.ErrDisconnected, "dial", cfg.Device.ID,
+			fmt.Sprintf("connect %s failed", addr), true, err)
+	}
+	return &datagramFraming{conn: conn, unit: uint8(cfg.Device.UnitID), mode: mode,
+		timeout: cfg.Channel.EffectiveTimeout()}, nil
+}
+
 func (d *Driver) openTransport(ctx context.Context, cfg driver.OpenConfig) (framed, error) {
 	t := cfg.Channel.Transport
 	switch t.Kind {
@@ -185,6 +200,8 @@ func (d *Driver) openTransport(ctx context.Context, cfg driver.OpenConfig) (fram
 			return nil, driver.E(driver.ErrDisconnected, "dial", cfg.Device.ID, "connect failed", true, err)
 		}
 		return &tcpFraming{stream: stream, unit: uint8(cfg.Device.UnitID)}, nil
+	case "udp":
+		return d.openUDP(ctx, cfg, udpMBAP)
 	case "serial":
 		// 串口走独立的 modbus-rtu 驱动（rtu.go）：它需要端口复用与总线
 		// 串行化，这两件事在只处理 TCP 的驱动里没有位置。
