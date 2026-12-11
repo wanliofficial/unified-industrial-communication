@@ -385,7 +385,7 @@ var response = FinsMessage.ParseResponse(received.Buffer, 0x7B, 0x01, 0x01, expe
 t.Equal("1234", Convert.ToHexString(response.Data), "UDP slave returns the seeded word");
 ```
 
-TCP partial-read 测试对握手 request frame 分两次 `NetworkStream.WriteAsync`，随后读取 server response，再发 command-2 frame；断言响应是 command 3 且 FINS SID/data 正确。
+TCP partial-read 测试对握手 request frame 分两次 `NetworkStream.WriteAsync`，随后读取 server response，再发 command-2 frame；断言响应是 command 2 且 FINS SID/data 正确。
 
 - [ ] **Step 2: 实现双 transport server**
 
