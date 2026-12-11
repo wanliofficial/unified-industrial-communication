@@ -432,6 +432,86 @@ UCMM 裸 CIP 报文（本项目约定，见下文）。
 能过 `check`；要真跑起来需要自备 CIP 从站，或在测试里按该示例起进程内从站
 （见 `tests/Uic.Tests/EipCip/EipCipLoopbackTests.cs`）。
 
+### FINS 通道（主站）
+
+`protocol: "fins"` 表示网关作为主站，走欧姆龙 FINS 命令（W342/W421）。同一个协议名支持
+两种承载，由 `transport` 选择：
+
+| `transport` | 封装 | 建链 |
+|---|---|---|
+| `tcp` | FINS/TCP：FINS 帧外再套 16 字节头（`FINS` + length + command + error），普通请求/响应用 command `0x00000002` | 先做一次 W421 节点地址握手（command 0 → 1），把握手分配的 client node 作为后续 SA1 |
+| `udp` | FINS/UDP：一条 datagram 一帧，没有外层头 | 无握手，`sourceNode` 必须显式配 |
+
+端口默认 **9600**（`channel.port` 可改）。`maxConcurrency` 建议 1：一台 PLC 的 FINS 会话
+是共享的，多连接没有收益。
+
+```json
+{
+  "id": "fins-1",
+  "name": "欧姆龙 CJ2",
+  "protocol": "fins",
+  "transport": "tcp",
+  "host": "192.168.1.20",
+  "port": 9600,
+  "timeout": "1s",
+  "connectTimeout": "3s",
+  "maxConcurrency": 1
+}
+```
+
+设备 `labels` 放两个节点号（FINS 头里的 DA1/SA1）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `targetNode` | 必填 | PLC 的 FINS 节点地址 1..254，写入 DA1 |
+| `sourceNode` | TCP 为 `0`；UDP 必填 | 本机节点，写入 SA1。TCP 的 `0` 表示请服务端分配；UDP 必须 1..254，因为没有握手可分配 |
+
+三个数都接受十进制、`0x` 前缀与 `h` 后缀；越界（0、255 及以上）在配置校验阶段拒绝——
+被静默截断的节点号会去连一个不存在的节点，现象是「握手成功但每个点位都超时」。
+
+点位地址 `addressName` 是 `<区>:<字地址>[.<位>]`：
+
+| 区 | 说明 |
+|---|---|
+| `CIO` / `WR` / `HR` / `AR` | 字区；word 区代码与 bit 区代码是两个不同字节（如 CIO 字 `0xB0`、位 `0x30`） |
+| `DM` | 数据存储区 |
+| `EM0`..`EM12` | 扩展内存 bank，编号必须显式写（`EM` 单独出现不是 bank 0） |
+
+示例：`DM:100`（一个字）、`CIO:0.0`（CIO 第 0 字的第 0 位）、`EM7:100`。
+
+```json
+{
+  "id": "temperature",
+  "name": "温度",
+  "channelId": "fins-1",
+  "addressName": "DM:100",
+  "dataType": "uint16"
+}
+```
+
+**位与字不能混用**：`.bit` 结尾的位地址只接受 `dataType: "bool"` 的标量；word 区上的
+`bool` 点位**必须**带 `.bit`，否则驱动报 `address_error`（否则只能猜「整字是否为 0」，
+读回来恒为「非 0 即真」）。`.bit` 也不支持数组。
+
+**读合并、写逐点**：读时同区、同 word/bit 模式、首尾严格相接的点位合并成一条 0101
+（word ≤ 499 字、bit ≤ 998 位，按 1016 字节报文上限折算），跨空洞/跨区/超上限各自切窗；
+写一律逐点发 0102——FINS 写没有幂等标记，合并后失败无法判断哪一点落地。
+
+**结束码映射**：`0x1101`/`0x1102`/`0x1103`/`0x1104`（区代码无效、访问大小错、首地址越界、
+范围越界）→ `address_error`；`0x2002`（数据被保护）→ `bad`；其余（含 `0x0401`
+undefined command）→ `protocol`。原始码始终进错误消息，现场据此查手册补表。
+
+**`uic sim` 也能跑通这条链路**：`sim` 模式会在 `127.0.0.1:9601` 上同时起 FINS/TCP 与
+FINS/UDP 从站（`--fins-port` 可改；默认不取 9600 是为了不挡住现场或本机真实设备），
+两条通道共用一份内存模型。示例配置的 `fins-tcp-1`（`sourceNode: "0"`，走握手指派）与
+`fins-udp-1`（`sourceNode: "2"`）各带 `DM:100`（温度，0.1 °C）、`CIO:0.0`（运行状态）与
+`DM:200`（两元素 `uint16` 数组）三个点位。`fins/sim_mode_demo_config_reads_tcp_and_udp_points`
+把「示例配置 → 真实从站 → 真实主站」在两种承载上各跑一遍。
+
+**本版本明确不支持**：跨网络层路由（DNA/DA2 与 SNA/SA2 固定 0，只做本地网络 CPU）、
+CMND 与 0101/0102 之外的命令族、串行/HostLink、订阅（纯轮询）。边界见
+[protocol-status.md](protocol-status.md) §2.7。
+
 ## 设备 `devices[]`
 
 | 字段 | 默认 | 说明 |

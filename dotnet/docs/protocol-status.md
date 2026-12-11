@@ -38,7 +38,8 @@
 | 三菱 MC 3E | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
-| FINS（欧姆龙） | 主站 | 未实现 | — | Wave 2 |
+| FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
+| FINS（欧姆龙） | 从站 | 已实现（仅仿真） | `Uic.Sim.Fins` | FINS 的自测 |
 | IEC 60870-5-104 | 主站 | 未实现 | — | PRD §6.1 明确不做 |
 | IEC 61850 | 客户端 | 未实现 | — | Wave 3 |
 | PROFINET IO | 主站/从站 | 不适合本架构 | — | 全局明确不做 |
@@ -48,7 +49,7 @@
 先给结论：
 
 - **能用的是 Modbus 三个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
-  三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + FINS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -62,8 +63,11 @@
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected + UCMM），符号标签与
   PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读；不做 Class 1 I/O 与分片读写
   （见 §2.6）。
-- **IEC 104、FINS 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E 与 CIP 不在其列——它们
-  已经在 §2.5、§2.6 实现了。
+- **FINS 已落主站**（欧姆龙 CS/CJ/CP 系列，本地网络 + 内存区读写）：同一份 `fins` 协议
+  按 `transport` 走 FINS/TCP 或 FINS/UDP，0101/0102 字/位读写、连续地址合并成窗；
+  不做跨网络层路由与 CMND 等其它命令族（见 §2.7）。
+- **IEC 104 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E、CIP 与 FINS 不在其列——它们
+  已经在 §2.5、§2.6、§2.7 实现了。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -308,6 +312,62 @@ ReadTag/WriteTag/GetAttributes、会话句柄校验），**没有接进 `uic sim
 `examples/eip-cip-loopback.json` 目前是「字段齐全、能过 check」的示例，直接跑需要自备一台
 CIP 从站或按该示例起进程内从站。
 
+## 2.7 FINS（欧姆龙）主站
+
+`protocol: "fins"` 表示网关作为主站，走欧姆龙 FINS 命令（W342/W421）。**同一个协议名两种承载**：
+`transport: "tcp"` 是 FINS/TCP，`"udp"` 是 FINS/UDP。两种传输在 FINS 里只差最外层封装，
+命令体、内存区语义、结束码与值编解码完全共用，所以不做成两个协议名——否则同一台 PLC
+改一下封装就要换一份点表。
+
+| 能力 | 实现情况 |
+|---|---|
+| 承载 | FINS/TCP：16 字节外层头（`FINS` + length + command + error），建链后先做一次 W421 节点地址握手（command 0 → 1，取服务端分配的 client node 作为后续 SA1）；FINS/UDP：一条 datagram 一帧，无握手。端口默认 **9600** |
+| 命令 | 0101 内存区读 / 0102 内存区写；其余命令族（CMND、文件、时钟、状态等）未实现并显式报错 |
+| 内存区 | CIO / WR / HR / AR / DM + EM0..EM12；word 区代码与 bit 区代码是**两个不同的字节**（CIO `0xB0/0x30`、DM `0x82/0x02`、EM*`0xA0..AC`/`0x20..2C`） |
+| 地址 | `addressName` 形如 `<area>:<word>[.<bit>]`，如 `DM:100`、`CIO:0.0`、`EM7:100`；数字默认十进制，`0x` 前缀与 `h` 后缀为十六进制 |
+| 读窗口 | 同区、同 word/bit 模式、首尾**严格相接**才合并成一条 0101；word ≤ 499 字、bit ≤ 998 位（1016 字节报文上限折算）。跨空洞、跨区、超上限各自切窗 |
+| 写 | 逐点发 0102，不做写合并：FINS 写没有幂等标记，把多点合成一帧后失败无法判断哪一点落地 |
+| 值编码 | word 数据交给 `Uic.Driver.ValueCodec`（四态字节序、数组逐元素重排），不写第二份；bit 数据每点一字节 `00`/`01`，不是 0/1 之外的任何值都按协议错误拒绝 |
+| 配对 | 每帧递增 SID，响应校验 SID + MRC/SRC + data 长度；**SID 不对一律当协议错误**，绝不把别的请求的回包当成这个点位的值（UDP 上迟到的响应长得完全像正常回包） |
+| 结束码 | `0x1101..0x1104` → `address_error`；`0x2002` → `bad`（数据被保护）；其余（含 `0x0401` undefined command）→ `protocol`。原始码始终进消息 |
+| 节点 | 设备标签 `targetNode` 必填 1..254（DA1）；UDP 必填 `sourceNode` 1..254（SA1），TCP `sourceNode=0` 表示请服务端自动分配 |
+| 探活 | 读一个 `CIO:0` 字：只探读不探写（写探活会改产线状态），一次读即验证握手 + 分帧 + 结束码 + 解码 |
+| 重连 | 读遇 `Connection` 重建链路并整窗重试一次（FINS 读幂等）；写不重试 |
+| 明确不支持 | 跨网络层路由（DNA/DA2、SNA/SA2 固定 0，只做本地网络 CPU）、CMND 与其它主/副请求码、串行/ HostLink、订阅（纯轮询）、TCP 以外的节点握手 |
+
+**为什么 bit 与 word 必须分窗、位地址只收 `Bool`**：FINS 的位访问是独立区代码，一条 0101
+只能选一种模式；把 word 与 bit 混进一帧，从站只会按先出现的 area code 解释一整段数据。
+同理，word 区上的 `bool` 点位必须写 `.bit`——否则驱动只能猜「整字是否为 0」，读回来恒为
+「非 0 即真」，现场表现为「点位永远是 ON」，比直接报错难查得多。
+
+**为什么写不合并**：0101 的窗口可以在失败后整窗重读，副作用为零；0102 没有幂等标记，
+「ON 再 ON」这类重复写会变成两次真实动作。因此读合并、写逐点，是两条不同的取舍。
+
+**从站也接进了 `uic sim`**：`Uic.Sim.Fins` 在同一个端口上同时起 TCP 与 UDP 从站
+（`--fins-port` 可改，默认 9601，不占标准的 9600），共用一份内存模型。示例配置里有
+`fins-tcp-1` 与 `fins-udp-1` 两条通道、两台设备，点位覆盖单字（`DM:100`）、位
+（`CIO:0.0`）与 UInt16 数组（`DM:200` 两元素），与 Modbus/S7/BACnet/MC 同一条脉搏。
+
+证据：`fins/address_resolves_word_bit_and_em_bank`、`fins/area_codes_match_w342`、
+`fins/address_rejects_unknown_area_and_range`、`fins/read_word_request_frame_udp`、
+`fins/read_bit_request_frame_udp`、`fins/write_word_request_frame_udp`、
+`fins/response_checks_sid_command_and_length`、`fins/request_guards_reject_bad_count_and_data`、
+`fins/end_codes_map_to_error_kinds`、`fins/tcp_node_address_send_frame`、
+`fins/tcp_node_address_send_response_allocates_nodes`、`fins/tcp_frame_validates_length_and_command`、
+`fins/basics_defaults_and_node_labels`、`fins/basics_rejects_invalid_transport_or_nodes`（纯函数）；
+从站 `fins/slave_round_trips_word_read_write`、`fins/slave_round_trips_bit_read_write`、
+`fins/slave_maps_end_codes`、`fins/slave_udp_serves_one_datagram`、
+`fins/slave_tcp_allocates_node_and_serves_frames`、`fins/slave_tcp_handles_partial_reads`；
+主站↔从站回环 `fins/factory_is_registered_in_host`、`fins/driver_probe_reads_cio_zero`、
+`fins/driver_reads_words_over_udp`、`fins/driver_reads_words_over_tcp`、
+`fins/driver_reads_tcp_partial_frames`、`fins/driver_writes_word_and_bit`、
+`fins/driver_udp_timeout_is_scoped`、`fins/driver_reconnects_tcp_session`、
+`fins/driver_rejects_wrong_sid`、`fins/driver_maps_remote_end_codes`、
+`fins/read_adjacent_words_in_one_request`、`fins/read_does_not_merge_across_gap_or_area`、
+`fins/read_splits_at_word_limit`、`fins/read_adjacent_bits_in_one_request`、
+`fins/reads_numeric_array_with_value_codec`；`uic sim` 端到端
+`fins/sim_mode_demo_config_reads_tcp_and_udp_points`。共 36 条。
+
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
 ### 3.1 REST + SSE
@@ -458,13 +518,14 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 |---|---|---|
 | BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
 | IEC 60870-5-104 | Wave 2 | 同上 |
-| FINS（欧姆龙） | Wave 2 | 同上 |
 
-**MC 3E（三菱）与 EtherNet/IP + CIP 已在本版落地**，不再是路线图缺口，见 §2.5、§2.6。
+**MC 3E（三菱）、EtherNet/IP + CIP 与 FINS 已在本版落地**，不再是路线图缺口，见 §2.5、§2.6、§2.7。
 本表的计划标记记录原路线图，不代表当前实现状态；BACnet/IP 已在本轮补齐，见 §2.4。
+FINS 一行已从本表移出：它原本标的是 Wave 2 的「计划」，现在已经实现，留在「不做」的表里
+会与 §1、§2.7 自相矛盾。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
-北向或 UI。差别只在协议本身的复杂度（FINS 的地址形态与命令族、104 的遥测/遥信分类）。
+北向或 UI。差别只在协议本身的复杂度（104 的遥测/遥信分类）。
 CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻址形态
 加一层会话句柄，仍然只落在 codec/driver/sim 三个程序集里。
 

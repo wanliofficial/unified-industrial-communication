@@ -3,6 +3,7 @@
 跨平台工业数据采集网关的 .NET 10 版本：南向接 Modbus（TCP / RTU / ASCII，主站与从站，
 寄存器与文件记录寻址）、
 S7comm（S7-300/400/1200/1500 主站）、BACnet/IP（对象读写、RPM、响应分段与 COV）、
+欧姆龙 FINS（TCP/UDP，字/位读写）、
 OPC UA 客户端（None / Basic256Sha256）与
 MQTT 订阅（QoS0/1 + TLS，只读），
 中间做采集调度、数据加工与持久化队列，北向出 REST / SSE / MQTT / OPC UA 四个通道。
@@ -24,9 +25,10 @@ MQTT 订阅（QoS0/1 + TLS，只读），
 dotnet build uic.sln
 
 # 仿真模式：进程内起 Modbus 从站（15020）、S7 从站（15102）、
-# BACnet/IP 从站（47810/UDP）与 MC 3E 从站（15000）+ 一台虚拟设备，
-# 另有四台设备分别走真实的 Modbus / S7 / BACnet / MC 主站链路；
-# 端口可用 --port / --s7-port / --bacnet-port / --mc-port 改
+# BACnet/IP 从站（47810/UDP）、MC 3E 从站（15000）与 FINS 从站（9601，TCP+UDP）
+# + 一台虚拟设备，另有六台设备分别走真实的 Modbus / S7 / BACnet / MC / FINS(TCP) /
+# FINS(UDP) 主站链路；端口可用 --port / --s7-port / --bacnet-port / --mc-port /
+# --fins-port 改
 dotnet run --project src/Uic.Host -- sim --listen 127.0.0.1:8080
 
 # 另开一个终端
@@ -265,16 +267,19 @@ src/
   Uic.Codec.Modbus/   Modbus PDU 编解码、校验和、字节序、批量窗口
   Uic.Codec.S7/       TPKT / COTP / S7 PDU 编解码与地址解析（纯函数）
   Uic.Codec.Bacnet/   BVLC / NPDU / APDU、RP/WP/RPM/COV 编解码、SegmentACK 与响应分段重组
+  Uic.Codec.Fins/     FINS 头与 0101/0102 参数、FINS/TCP 16B 外层头与节点握手、区代码与结束码
   Uic.Codec.Mqtt/     MQTT 3.1.1 客户端（发布 + 订阅）、主题匹配、TLS 装载
   Uic.Driver.Modbus/  Modbus 主站（TCP / RTU / ASCII）
   Uic.Driver.S7/      S7comm 主站：会话、PDU 协商、按 PDU 切片、位读写
   Uic.Driver.Bacnet/  BACnet/IP 主站：接收泵、invoke-id 路由、RP/RPM、响应分段、数组/优先级、COV
+  Uic.Driver.Fins/    FINS 主站：TCP（握手/分帧）与 UDP、字/位读写、连续地址合并成窗、SID 配对、断线重连
   Uic.Driver.OpcUa/   OPC UA 客户端：NodeId 寻址、批量读、写、订阅、证书/PKI
   Uic.Driver.Mqtt/    MQTT 南向订阅：主题寻址、JSON 字段取值、缓存与重连
   Uic.Driver.Virtual/ 虚拟设备：波形 + 故障注入
   Uic.Sim.Modbus/     Modbus 从站模拟器（被 sim 模式与测试复用）
   Uic.Sim.S7/         S7 从站模拟器（同上）
   Uic.Sim.Bacnet/     BACnet/IP 从站模拟器（UDP：RPM、数组、分段与 COV 注入）
+  Uic.Sim.Fins/       FINS 从站模拟器（同一端口上的 TCP 握手/分帧与 UDP datagram）
   Uic.Transport/      字节流：TCP / 串口 / 内存
   Uic.Engine/         调度器、设备 actor、读规划、数据加工、点位缓存
   Uic.Outbox/         持久化上报队列（分区分位点）

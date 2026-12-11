@@ -44,8 +44,9 @@
 - **南向**：Modbus TCP / RTU / ASCII 主站；S7comm 主站（S7-300/400/1200/1500）；
   三菱 MC 3E 主站（Q/L 系列，字/位软元件批量读写 + `D:n.bit` 位寻址）；
   OPC UA 客户端（匿名，SecurityPolicy None / Basic256Sha256）；MQTT 订阅方
-  （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；Modbus TCP / S7 / BACnet IP /
-  MC 3E 从站（供 `uic sim` 与回环自测）；虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
+  （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；欧姆龙 FINS 主站
+  （同一协议名走 TCP/UDP，内存区字/位读写）；Modbus TCP / S7 / BACnet IP /
+  MC 3E / FINS 从站（供 `uic sim` 与回环自测）；虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
 - **北向**：REST（设备/点位/写入/配置/命令/诊断/模板/导入导出）、SSE、MQTT 发布 + 可选下行命令、OPC UA 服务端。
 - **治理**：内容寻址配置 + diff + 回滚 + 热更新；旧配置迁移链；模板库与参数化批量实例化；
   点表 CSV 导入（地址表达式、按 id 合并、默认 dry-run）；配置导出/导入；
@@ -92,7 +93,7 @@
 | MQTT QoS2 | 现场 QoS1 + 持久化队列已经够用，QoS2 的握手复杂度不划算 | 在 `MqttClient` 里加 PUBREL 状态机 |
 | MQTT WebSocket | 现场 Broker 走原生 TCP；浏览器不直连 MQTT，控制台只走 REST/SSE | 在 `MqttClient` 的连接建立处换成 WebSocket 传输 |
 | MQTT 命令的 ACL 与跨重启幂等 | MQTT 命令这一版没有用户身份（TLS 只保护链路，不认证发布者），幂等窗口在进程内，重启即清空；命令本身已进审计 | 在 Broker 侧做主题 ACL；需要跨重启幂等时把幂等台账落到外部存储 |
-| 多协议（OPC DA / IEC 104 / FINS …；MC 3E 与 EtherNet/IP CIP 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E 与 CIP 是这条原则的两次延伸——它们是 Wave 2 里第一、第二个真正补齐的协议，仍有 UDP/4E 与 MC 的其它变体、CIP 的 Class 1 I/O 与分片读写没做 | 见下「扩展点」 |
+| 多协议（OPC DA / IEC 104 …；MC 3E、EtherNet/IP CIP 与 FINS 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E、CIP 与 FINS 是这条原则的三次延伸——它们是 Wave 2 里已经真正补齐的协议，仍有 UDP/4E 与 MC 的其它变体、CIP 的 Class 1 I/O 与分片读写、FINS 的跨网络层路由与 CMND 命令族没做 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
 | MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
 | OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（暴露为 `ISubscriptionSession`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `bad`，断线重订阅时按代次丢弃旧回调 |

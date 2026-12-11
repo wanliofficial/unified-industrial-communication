@@ -19,14 +19,29 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-10，BACnet/IP 剩余能力收口）
+## 当前全量基线（2026-12-11，FINS 主站收口）
 
-同一份代码的完整实测：
+本提交的完整实测：
 
 ```
-无 --opcua  656 passed, 0 failed, 5 skipped · 178.8 s
---opcua     661 passed, 0 failed, 0 skipped · 197.5 s
+无 --opcua  692 passed, 0 failed, 5 skipped · 172.6 s
+--opcua     697 passed, 0 failed, 0 skipped · 192.9 s
 ```
+
+工作区里还有 4 条未提交的 `value_struct/*`（属于另一条在推进的 EIP/CIP 改造，不在本提交内），
+跑出来是 696 / 701——引用数字前先看工作区是否干净，否则会把别人的在途用例算进本基线。
+
+`fins/*` 当前 36 条；子项目增量拆分与各项扰动验证见下方「子项目 2：FINS 主站」。
+
+本轮（36 条）的改动是**纯增量**：新增 FINS（欧姆龙）主站与仿真从站。编解码 14 条
+（`Uic.Codec.Fins`：区名↔区代码字/位两套、地址越界拒绝、0101/0102 黄金帧、
+响应 SID/命令/长度校验、结束码→错误类别、FINS/TCP 外层帧长度与命令字、
+节点握手请求与「响应即分配节点」）、从站 6 条（`Uic.Sim.Fins`：字/位读写回环、
+结束码映射、UDP 单数据报、TCP 握手分配节点、TCP 半包读）、主站回环 15 条
+（`Uic.Driver.Fins`：工厂注册、探活读 CIO:0、TCP/UDP 字读、TCP 半包、写字与位、
+UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射、读窗口 5 条）、
+`uic sim` 端到端 1 条。另外 `contract/drivers_expose_registered_protocols` 的协议数
+断言随注册了 `fins` 从 10 改为 11。
 
 `bacnet/*` 当前 70 条；子项目增量拆分与各项扰动验证见下方「子项目 2：BACnet/IP 剩余能力」。
 
@@ -193,6 +208,42 @@ N passed, 0 failed, 0 skipped · <耗时>
 | RPM 不按 `(property,index)` 匹配；auto 删除回退；require 也回退；分片条件反转 | `bacnet/rpm_partial_failure_marks_only_that_point`、`bacnet/rpm_falls_back_when_device_rejects`、`bacnet/rpm_require_does_not_fall_back`、`bacnet/rpm_chunks_large_request` |
 | 末段仍置 more-follows；不回 SegmentACK；重组保留 5 字节段头；请求超时预算越过断言上限 | `bacnet/segmented_response_reassembles`、`bacnet/segmented_response_timeout_does_not_hang` |
 | COV 值按 `[3]` 解析；不校验 subscriber id；退订不清 `_cov`；部分失败不回滚 | `bacnet/cov_subscription_delivers_initial_and_update`、`bacnet/cov_notification_ignores_other_subscriber`、`bacnet/cov_unsubscribe_stops_notifications`、`bacnet/cov_subscribe_failure_rolls_back_partial` |
+
+### 子项目 2：FINS 主站（当前基线）
+
+按「纯自研」补齐欧姆龙 FINS 后，`fins/*` 共 36 条：
+
+| 层 | 数量 | 内容 |
+|---|---:|---|
+| codec / 地址 / 配置（`Uic.Codec.Fins`、`FinsBasics`） | 14 | 区名↔区代码（CIO/WR/HR/AR/DM + EM0..12 的 word 与 bit 两套）、地址往返与未知区/越界 bank/越界位拒绝、0101/0102 UDP 黄金帧、响应 SID + MRC/SRC + 长度校验、请求 count 与 data 长度守卫、结束码→`ErrorKind`、FINS/TCP 外层帧长度与命令字、节点握手请求与「响应即分配节点」、节点/传输配置校验 |
+| 从站（`Uic.Sim.Fins`） | 6 | 字/位读写回环、结束码映射、UDP 单数据报一帧、TCP 握手分配 client node、TCP 半包读 |
+| 主站回环（`Uic.Driver.Fins` + 内置从站） | 15 | 工厂注册、探活读 `CIO:0`、TCP/UDP 字读、TCP 半包、字写与位写、UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射、读窗口 5 条（相邻字/位合帧、空洞与跨区不合并、500 字切窗、数组按寄存器占窗） |
+| `uic sim` 端到端 | 1 | 示例配置的 `fins-tcp-1` / `fins-udp-1` 两台设备经真实从站各读全部点位 |
+| **合计** | **36** | |
+
+回环用例都通过真实 `FinsFactory`/`FinsDaq`、`DaqSession` 与 `FinsSlaveServer`
+（TCP 或 UDP，端口取 0 由系统分配）运行。当前全量实测见本文开头：默认 692 passed / 5 skipped，
+`--opcua` 697 passed（工作区含未提交的 4 条 `value_struct/*` 时为 696 / 701）。`contract/drivers_expose_registered_protocols` 的协议数断言随
+`fins` 注册从 10 改为 11。
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| 区表把 word/bit 区代码对调（`CIO` 用 `0x30` 建字请求） | `fins/area_codes_match_w342`、`fins/read_word_request_frame_udp` |
+| 响应不再比 SID（`expectedSid` 忽略） | `fins/response_checks_sid_command_and_length`、`fins/driver_rejects_wrong_sid` |
+| FINS/TCP 外层 length 按「含 magic 之后全部字节」而不是「magic+length 之后的字节」 | `fins/tcp_frame_validates_length_and_command` |
+| 结束码 0x1101..0x1104 折成 `Protocol` 而非 `Address` | `fins/end_codes_map_to_error_kinds`、`fins/driver_maps_remote_end_codes` |
+| driver 读只按 `Connection` 之外也重试（写也重试） | `fins/driver_writes_word_and_bit`（写变成两次动作） |
+| 读窗口把空洞也并进同一窗（`Start == end` → `Start < end`） | `fins/read_does_not_merge_across_gap_or_area`（`DM:105` 读到空洞里的 0） |
+| 点位 span 按元素个数而不是 `ValueCodec.ElementBytes × 元素数 / 2` | `fins/reads_numeric_array_with_value_codec`（窗口 4 字节、需 8 字节） |
+| `DemoConfig` 的 TCP 通道端口错一位；再单独去掉端口断言 | `fins/sim_mode_demo_config_reads_tcp_and_udp_points`（端口断言 FAIL / 探活 `Connection refused` FAIL） |
+
+**bit 与 word 的分窗**和**写不合并**是本轮的两处结构性取舍，各有一条用例把「合错」变成
+可观测的错误值：混窗时从站只会按先出现的 area code 解释整段数据，而写合并会把一次
+「ON 再 ON」变成两次真实动作。前者由 `read_adjacent_bits_in_one_request` 与
+`read_does_not_merge_across_gap_or_area` 钉住，后者在 `WriteAsync` 里逐点发帧、由
+`driver_writes_word_and_bit` 的请求计数钉住。
 
 ### 历史增长日志（1c 之前）
 
@@ -367,6 +418,13 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `s7/*` | 33 | S7comm：17 条手算黄金帧与地址解析（TPKT/COTP 握手、PDU 协商、读/写/位读写、长度字段按传输尺寸解释（0x03–0x07 位 / 0x09 字节）、错误分类、地址字段上限、**项数字段只有一字节（256 项当场失败而不是静默截断）**），15 条主站 ↔ 内置从站回环（探活、DB/I/Q/M 读、位读写、写输入区被拒、越界落 `address_error`、bool 缺 bit 被拒、数组、按 PDU 切片、单点装不下点名失败、沉默 PLC 超时、断线重连），设备标签越界拒绝（`s7/label_out_of_range_is_rejected`：rack 0..7、slot 0..31、pduSize 240..960 越界时明确报 Unsupported、不静默截断；边界值被接受），以及**返回码 → 质量码的四条映射逐码钉住**（`s7/return_code_maps_to_quality`：`S7Write.QualityFor` 的 switch 0xFF→Good、0x05/0x0A→`address_error`、0x03→`disabled`、兜底→`Bad`；此前全库只有 `read_response_error_code_keeps_other_items` 顺带断言了 0x05→`address_error` 一处，0x0A/0x03/兜底三个分支从没被断言过——三处分野是上层「要不要熔断」的依据（address_error 是点表写错、disabled 是 CPU 保护、bad 才是链路故障），塌成一条也无人红；四条断言逐条扰动验证：挪走 0x0A → `expected <AddressError>, got <Bad>`，删 0x03 分支 → `expected <Disabled>, got <Bad>`，兜底改落 address_error → `expected <Bad>, got <AddressError>`，恢复后 4 ms PASS） |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
 | `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
+| `fins/*` | 36 | 欧姆龙 FINS：14 条 codec/地址纯函数（区名↔区代码字/位两套、地址越界拒绝、
+0101/0102 黄金帧、响应 SID/命令/长度校验、请求参数与数据守卫、结束码→错误类别、FINS/TCP
+外层帧长度与命令字、节点握手请求与「响应即分配节点」）；6 条从站（字/位读写回环、结束码映射、
+UDP 单数据报、TCP 握手分配节点、TCP 半包读）；15 条主站回环（工厂注册、探活读 CIO:0、TCP/UDP 字读、
+TCP 半包、写字与位、UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射、读窗口的
+合帧/空洞/切窗/数组占窗）；1 条 `uic sim` 示例配置 TCP+UDP 端到端。当前完整增量与扰动记录见
+上方「子项目 2：FINS 主站」。|
 | `mqtt/*` | 42 | 测试内 broker：CONNECT/SUBSCRIBE 字段、QoS0/1、主题渲染、重连补发、**重连退避的算术（`reconnect_backoff_doubles_then_caps`：`MqttClient.NextReconnectDelay` 纯函数，逐次翻倍、16s×2 截到 30s——此前这段 `Math.Min(30_000, delay*2)` 零断言，把上限改小会让 Broker 重启时被整批网关瞬间打崩、去掉翻倍则失去错峰，两条断言各做过扰动验证：去掉 `*2` → `expected <00:00:01>, got <00:00:00.5>`，上限改 60s → `expected <00:00:30>, got <00:00:32>`）**、`publishedSnapshotOnStart` 真正控制已知状态回放（`snapshot_replay_can_be_disabled` 用同一套测试 broker 钉住——关掉开关后重连仍补发 `$birth`（retained 会被 Broker 清掉，在线标记必须重发），但已知 `$state` 不再回放，用 2.5 s 稳定窗口确认「确实没发生」而不是恰好没取样）、**下线设备清 retained `$state`**、**命令去重窗口用单调时钟（校时跳变不会重复执行命令）**、**过期判定用单调「多久没收到报文」（校时跳变不伪造也不放过过期）**、TLS 发布与不可信 CA 拒绝、**证书链可信但主机名不符仍拒绝**（`mqtt/tls_rejects_hostname_mismatch`：用 SAN 只含 `broker.local`、不含 `127.0.0.1` 的证书当信任根，客户端连 `127.0.0.1`——链能建起来，但主机名必须让握手失败；这是防中间人的关键，§3.2 明写「校验证书链与主机名」，此前只测了「链不可信」这一半。非空验证把重建链后的 `errors &= ~RemoteCertificateChainErrors` 改成 `errors = None`，主机名不符的 broker 立刻被连上、用例 FAIL）；南向驱动：主题通配匹配、JSON 字段/类型/信封取值、首次读数前报 `Bad`（旧 `stale`）、QoS0/1 取数、点位字段覆盖、坏载荷与恢复、断线重订阅、标签越界与非布尔拒绝（`mqtt/options_reject_out_of_range_labels`：qos 0..1、keepAlive 5..600、reconnect 500..300000、staleAfter 0..86400 越界明确报错、tlsEnabled 非布尔报错，纯构造不连 Broker）、南向凭据与「CA 无 TLS」拒绝、订阅被 ACL 拒绝、**`config.rollback` 与 `outbox.drop` 在匿名 MQTT 通道上都固定被拒 `command.forbidden`**（文档明列这两个是「必须留在可挂 Bearer Token 的 REST 上的破坏性动作」；`command_privileged_action_is_forbidden` 与 `command_destructive_drop_is_forbidden` 各钉一条——尤其 `outbox.drop`：删掉 `CommandExecutor` 里那道 `Require(scope, OutboxDrop)` 守卫，匿名通道就能清空待投递数据，而带 confirm:true 发送时它退化成「not implemented」无 error 字段，实测 FAIL `expected <command.forbidden>, got <null>`，证明这道门真的在、且先于 confirm 检查触发） |
 | `template/*` | 4 | 50 实例批量生成、参数类型/缺失/未知参数拒绝、未声明占位符拒绝；**同一模板产出 Modbus 与 S7 两台设备并同时通过校验**（FR-CFG-01 验收口径） |
 | `csv/*` | 7 | 地址表达式（参考号/区域偏移/分列）、按 id 合并与冲突行号、死区模式与量程列、点位周期列、数组元素个数列、**dataType 接受线名/40 值别名并拒绝拼错的类型（不静默降级成 uint16）** |
