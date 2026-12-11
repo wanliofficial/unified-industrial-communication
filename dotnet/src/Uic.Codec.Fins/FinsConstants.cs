@@ -9,11 +9,14 @@ namespace Uic.Codec.Fins;
 /// </summary>
 public static class FinsConstants
 {
-    /// <summary>MRC：内存区读。</summary>
-    public const byte ServiceMemoryAreaRead = 0x01;
+    /// <summary>MRC：内存区命令的主请求码。</summary>
+    public const byte MainRequestMemoryArea = 0x01;
+
+    /// <summary>SRC：内存区读。</summary>
+    public const byte SubRequestMemoryAreaRead = 0x01;
 
     /// <summary>SRC：内存区写。</summary>
-    public const byte ServiceMemoryAreaWrite = 0x02;
+    public const byte SubRequestMemoryAreaWrite = 0x02;
 
     /// <summary>FINS 头固定长度：ICF..SID 共 10 字节；其后紧跟 2 字节 MRC/SRC。</summary>
     public const int HeaderLength = 10;
