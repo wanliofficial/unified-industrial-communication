@@ -52,6 +52,7 @@
     <ProjectReference Include="..\..\src\Uic.Sim.Mitsubishi\Uic.Sim.Mitsubishi.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.EipCip\Uic.Sim.EipCip.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Bacnet\Uic.Codec.Bacnet.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Codec.Fins\Uic.Codec.Fins.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.Bacnet\Uic.Sim.Bacnet.csproj" />
     <ProjectReference Include="..\..\src\Uic.Engine\Uic.Engine.csproj" />
