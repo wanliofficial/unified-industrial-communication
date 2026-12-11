@@ -97,7 +97,7 @@ EM7:100.3     EM bank 7 word 100 bit 3
 ### 4.2 Transport 与请求生命周期
 
 - **UDP：**一个 datagram 是一条完整 FINS frame（10-byte FINS header + command）；由 SID 与命令码校验响应。UDP 无连接握手。
-- **TCP：**建立字节流后发送 W421 定义的 FINS/TCP Node Address Data Send（request command `0x00000000`，response command `0x00000001`）。`sourceNode=0` 时请求自动分配；握手成功后保存分配的 client node。普通 FINS frame 由 FINS/TCP 外层 16-byte header 封装：magic `FINS`、大端长度、4-byte command、4-byte error；长度是 length field 之后的字节数。发送 Frame Send command `0x00000002`、接收 response command `0x00000003`。一次 TCP 连接只握手一次，断线重建后重新握手。
+- **TCP：**建立字节流后发送 W421 定义的 FINS/TCP Node Address Data Send（request command `0x00000000`，response command `0x00000001`）。`sourceNode=0` 时请求自动分配；握手成功后保存分配的 client node。普通 FINS frame 由 FINS/TCP 外层 16-byte header 封装：magic `FINS`、大端长度、4-byte command、4-byte error；长度是 length field 之后的字节数。普通 FINS 帧的请求与响应都用 Frame Send command `0x00000002` 封装；`0x00000003` 是 Frame Send Error Notification（外层 error 非 0、无 FINS payload）。一次 TCP 连接只握手一次，断线重建后重新握手。
 - 一个 `FinsDaq` 实例串行处理请求，SID 递增并在响应中核对；TCP 使用精确长度读取处理拆分/合并的 stream read，UDP 一次读一个 datagram。
 - `ProbeAsync` 不执行写：TCP 先握手；TCP 与 UDP 都只读 `CIO:0` 一个 word，验证 FINS 命令路径与响应解析。`OffAsync` 幂等关闭流；TCP 断线后下一轮重新连接和握手。
 
