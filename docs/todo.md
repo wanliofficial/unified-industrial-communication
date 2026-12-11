@@ -80,7 +80,67 @@
 
 ---
 
-## 三、相对路线图尚未实现的功能
+## 三、11 品牌 PLC 通信协议调研与接入评估
+
+> **来源**：厂商官网 / 产品手册 / 公开技术资料，经 WebSearch 深度调研 + 4 个定向搜索交叉验证（Koyo / Hitachi / IDEC / 德维森）。
+> **调研日期**：2026-12-11
+> **范围**：和利时、中控技术、南大傲拓（傲拓科技）、禾川科技、亿维自动化、海为、EMERSON（艾默生）、echwayson（德维森）、Koyo（光洋）、Hitachi（日立）、IDEC（和泉）
+> **纪律**：沿用 ADR-0010 来源分级——厂商手册金帧为 A 档，公开二手资料为 B/C 档；**私有协议无一手帧规范不写 codec、不编造金帧**。本节只做「协议事实 + 接入路径」调研，**不构成已支持声明**；这些品牌当前均**未进入 README 品牌表、无专用驱动**（现有驱动见 `internal/driver/`）。
+
+### 3.1 横向结论
+
+- **Modbus 是最大公约数**：11 个品牌全部至少支持 Modbus TCP 或 RTU（特例：EMERSON EC10/EC20、德维森 V80 仅串口 Modbus RTU、无以太网口；日立 EHV 经 Modbus 网关）。本仓库已有成熟 `internal/driver/modbus`（TCP/RTU/ASCII），绝大多数品牌可**零新 codec** 接入。
+- **现成驱动可直接复用**：`modbus`（几乎全部）、`opcua`（和利时 LK220/LK500、禾川 HCQ、中控 GCS、EMERSON DeltaV Edge）、`enip`（和利时 LK500/LX、禾川 HCQ、IDEC FC6A Plus、EMERSON GE RX3i / DeltaV PK）、`s7`（亿维 UN 系列兼容 S7-1200/200 SMART/S7-300）、`mqtt` + `sparkplug`（IDEC FC6A Plus MQTT Sparkplug B、傲拓 NA2000 MQTT）、`bacnet`（IDEC FC6A Plus BACnet/IP）、`dnp3`（中控 GCS）。
+- **私有协议按纪律不实现**：和利时 `HolliTCP_Master`/`HolliNet-DT`/`Hlink`、中控 `UCP`、海为 `Haiwellbus`/`Haiwellbus TCP`、EMERSON EC `ECbus`、Koyo `K-Sequence`/`DirectNET`/`CCM2`——均无一手帧规范，不伪造金帧（ADR-0010）。
+- **运动控制 / IO 总线不在采集语义内**：EtherCAT、PROFINET、POWERLINK、CANopen、DeviceNet、FL-Net、ARCNET 属控制器与 IO/伺服之间的实时总线，本仓库定位是「采集底座的南向驱动」，不做这类现场总线主站（同 §2.4 隐式 I/O 边界）。
+
+### 3.2 逐品牌明细
+
+| 品牌 | 主要 PLC 系列 | 工业以太网 / 现场总线 | 上位机 / 编程通信 | 本仓库接入路径 |
+|---|---|---|---|---|
+| **和利时 HollySys** | LK210/220/241/246/500（大型冗余）、LX-CU311/CU500、LKS/LXS 安全型、LE511X 小型 | LK500：PROFINET / EtherNet/IP / POWERLINK / Modbus TCP·RTU / OPC UA + 自研 HolliNet-DT；LK220：Profibus-DP(124 从站) / PROFINET / POWERLINK / Modbus TCP(主从各 16/32) / OPC UA / HolliTCP_Master / 以太网自由协议(16 连接×8KB)；LX-CU500：北向 Modbus TCP(32 连接) / TCP/IP 自由 / EtherNet/IP(15 连接) / Hlink，南向 EtherCAT 主站(32 从站) | iAT 一体化平台（新 LK/LX，自带 IP 扫描器免登录改 IP、内置仿真）、AutoThink / FA-AutoThink（LE 系列，IEC 61131-3）；LE511X 以功能块配置 Modbus TCP 从站 | **Modbus TCP 直接接入**（LK/LE/LX 全系）；LK500/LX 走现有 `opcua`/`enip`；HolliNet/Hlink 私有暂不做 |
+| **中控技术 SUPCON** | GCS 平台 G5/G5Pro（中大型混合）、G3/G3Smart（分布式 RTU）、M4Pro（高端装备，2025-06 发布）、GCS-1 | 全平台基于自研 **UCP 统一控制协议**（工业以太网，星/总线/环/菊花链，G5 双环冗余，255 机架节点）；第三方：Modbus RTU/TCP、HART、PROFIBUS-DP、DNP3、EPA、DL/T 645-2007；G5Pro 国密 + RSA/AES，Achilles L2 认证；M4Pro：EtherCAT（2ms/512 轴，抖动<20μs），IEC 61508 SIL3 | IEC 61131-3，点/函数/整体/区域在线下载；VxSCADA（C/S 结构）+ 开放 OPC；控制器串口可做 Modbus 供触摸屏接入 | **Modbus TCP/RTU 或 OPC UA（VxSCADA）接入**；UCP 私有无一手规范暂不做；DNP3 已有 `dnp3` |
+| **南大傲拓 / 傲拓科技 Atekon** | NA400/NJ400（中大型模块化，CPU 冗余 + SOE 1ms）、NA2000（小型物联，CPU2001） | NA400：100M 以太网 Modbus/TCP，通信模块 RS232/485 / DeviceNet / PROFIBUS-DP / Ethernet / CANopen，**内部背板 CANbus**；NA2000：100M 以太网 Modbus TCP 主从，2 路隔离 RS485 支持 Modbus RTU 主从 / 自由口 / MQTT，可选 LoRa/ZigBee/4G(Modbus TCP over 4G) | **NAPro V6+**，10/100M 以太网即编程调试口，支持远程下载/在线调试；LD/ST/FBD/IL/SFP 五种语言 + SFC | **Modbus TCP/RTU 直接接入**；NA2000 的 MQTT 可走现有 `mqtt`；背板 CANbus 与外部 CANopen 分层不同，注意区分 |
+| **禾川科技 HCFA** | A 系列小型、R 系列(中)、M100/200/300/500、Q/HCQ0P~9P(PAC)、IQ700 桌面控制器 | **EtherCAT**（M 系列 125μs；HCQ3P 500μs/1ms 32 轴；HCQ5P/7P/9P 双主站 1ms 256 轴）、EtherNet/IP、OPC UA、CANopen、Modbus RTU/TCP；HCQ 系列 2~3 路千兆以太网独立 IP 做信息/控制层隔离 | **SysCtrlStudio**（自研，PLCopen 2.0，ST/LD/C/C++，中文变量名/帮助/报错，在线变更不停机）、HCPWorks2(R)、HCFAPLC(HCA)；EtherCAT 需 GSD/ESI 描述文件 | **Modbus TCP / OPC UA / EtherNet/IP 均有现成驱动**；EtherCAT 为运动控制总线，不做 |
+| **亿维自动化 UniMAT** | UN300/200/200 SMART/1200/120L（兼容西门子 S7 生态）、TK1000 小型、X5 自研、IM267 分布式 IO | UN120L：以太网 Modbus TCP 主从(4 主/4 从) + **2 个 S7 从站连接**，RS485 自由口/PPI/Modbus RTU；UN200 SMART：以太网 S7 / TCP / Modbus TCP；UN1200：兼容 S7-1200，背板 40Mbps，生态支持 PROFINET 主站/EtherCAT；IM267：PROFINET 从站 | **TIA Portal 博途**（UN1200 直接编程 S7-1200）、STEP7-MicroWIN SMART（UN200 SMART）、自研 **UniPro**（IEC 61131-3，兼容 MicroWIN SMART 工程）；AES 加密 | **S7 协议已有 `s7` 驱动可直连**；Modbus TCP/RTU 亦可；PROFINET/EtherCAT 属总线，不做 |
+| **海为 Haiwell** | H 系列高性能（16~60 点，含 e 以太网型号如 H24S2R-e）、N 系列运动控制、卡片式系列 | 以太网型号 1×以太网 + 1×RS232 + 1×RS485（串口可扩至 5），所有口同功能可主/从：Modbus TCP、Modbus RTU/ASCII、自由协议、**Haiwellbus TCP / Haiwellbus 高速协议**（私有 6.5 层）；1:N / N:1 / N:N 多级联网；海为云远程编程 | **HaiwellHappy**（IEC 61131-3，LD/FBD/IL，免费，内置 PLC/通讯/插补仿真器，海为云编程，可生成独立执行文件） | **Modbus TCP/RTU 直接接入**；Haiwellbus 私有无一手规范暂不做 |
+| **EMERSON 艾默生**（三条技术线不通用） | ①过程：**DeltaV**（PK Controller / IQ Controller）、Ovation；②中国本土小型：**EC10/EC20/EC20Z**；③GE 智能平台：**RX3i/RX7i**、VersaMax | ①DeltaV：FF/HART/WirelessHART/PROFIBUS-DP/DeviceNet/AS-i；PK 控制器 P01 口 Modbus TCP 客户端 + EtherNet/IP，PN1 口 PROFINET；DeltaV Edge OPC UA / REST API；②EC 系列：**仅双串口**——COM0 编程口/自由口/Modbus 从/ECbus，COM1 自由口/Modbus 主从/ECbus，**无以太网**；③GE 线：PROFINET/EtherNet/IP/PROFIBUS-DP/DeviceNet/Genius | ①DeltaV Engineering / Control Studio / AMS Device Manager；②**ControlStar** 全中文编程；③**Proficy Machine Edition** 内置 OPC Server | ①DeltaV：Modbus TCP / EtherNet/IP / OPC UA 现成驱动；②EC 系列：**Modbus RTU 串口**（走 `modbus` RTU/ASCII）；③GE 线：EtherNet/IP 走 `enip`。选型先分清技术线 |
+| **echwayson 德维森 TECHWAYSON** | **V80** 小型（M32DT 等，含 V80-U 特种车辆 -40~80℃）、**PPC22** 面向对象实时控制器 | V80：双串口（COM0 RS232 编程口 Modbus 从，COM1 RS485 Modbus 主从 + 自由口），**默认协议即 Modbus RTU 从站**，内部变量按 Modbus 编址；V80-U 另有 CAN 口；**V80 无原生以太网口**。PPC22：以太网(10Mbps)、RS232、RS485/422、**ARCNET**，远程 IO 6000m/2.5Mbps | V80 专用编程软件 + 各类 HMI/组态（Modbus）；PPC22 遵循 IEC 61131-3(SFC/LD/FBD)，内置 PC 资源可用 C 语言 | **Modbus RTU 直接接入（V80 原生默认）**；PPC22 标准工业以太网可试 Modbus；无专用驱动 |
+| **Koyo 光洋**（日本原厂 Koyo Electronics；北美经 AutomationDirect 以 DirectLOGIC/Do-more 销售，非子公司） | DirectLOGIC DL05/06/105/205/305/405、Productivity 1000/2000/3000、Do-more、KOSTAC SU 系列；Click 系列(C0-xx) | 串口：**K-Sequence**（专有，编程/HMI 轮询）、**DirectNET/CCM**（半双工多点，RS422/485，≤90 从站）、Modbus RTU（多数 DL 系列 Port 2，≤247 站，**八进制编址映射 Modbus 寄存器**）；以太网模块 H0/H2/H4-ECOM100、D0-ENET(Modbus TCP Server 502) 支持 Modbus TCP 主从 / TCP/IP / UDP/IP / IPX + K-Sequence/DirectNET over Ethernet；Productivity 支持 EtherNet/IP 隐式消息 | **DirectSOFT 6.x**（改端口模式/Modbus 从站地址；下载需 CPU 停机，无真正在线编辑）；HMI：Pro-face GP-Pro EX 有 KOSTAC/DL Modbus TCP 驱动；SCADA：KEPDirect OPC Server 或通用 Modbus/K-Sequence 驱动 | **Modbus TCP/RTU 直接接入**（经 ECOM100 模块，注意八进制地址偏移）；K-Sequence/DirectNET 私有暂不做 |
+| **Hitachi 日立** | MICRO-EH（10~64 点）、MICRO-EHV（MVH 高功能 / MVL 标准）、EH-150（中规模）、H 系列/H-2000 | MICRO-EH：标配 RS232C（10 点型除外），23/28 点型另 RS422/485(≤32 站)；MICRO-EHV MVH：USB + RS232C + **以太网** + USB 存储器口，**具 Modbus 网关功能**；EH-150：以太网(EH-ETH)、DeviceNet(EH-RMD，63 轴伺服)、PROFIBUS-DP(EH-RMP)、FL-Net(日立工厂网络) | **Control Editor(HLWPCRE v3.0.8+)**——EHV/EHV+ **唯一推荐**工具；旧版 Ladder Editor / Pro-H / 日立版 CODeSys **均不支持 EHV+**（易踩坑） | **Modbus TCP/RTU 接入**（EHV 有 Modbus 网关）；日立上位链路协议需真机帧，暂不做 |
+| **IDEC 和泉** | MicroSmart **FC6A / FC6A Plus**（All-in-One，16~40 I/O，最大 2060 数字/511 模拟）、FC5A/FC4A(停产)、SmartAXIS **FT1A/FT1J/FT2J**、SX8R 远程 IO | FC6A Plus：**EtherNet/IP**（Scanner + Adapter 双功能）、Modbus TCP/RTU、**BACnet/IP**(Ver1.20+，B-ASC)、**MQTT + Sparkplug B**(固件 1.40+，接 AWS IoT Core / Azure IoT Hub)、双以太网口、串口可选 RS232C/RS485 + BACnet MS/TP；SX8R：Modbus TCP / EtherNet/IP / CC-Link IE Field Basic | **WindLDR v9.5.x**（免费无授权，LD/FBD/脚本类 C/ST，内置 Modbus/模拟量/PID/数据记录，网页编辑器）；USB 由 PC 供电即可下载监控；WindEDIT Lite 手机蓝牙 App；Automation Organizer 套装 | **EtherNet/IP / Modbus / BACnet / MQTT 全部有现成驱动**（`enip`/`modbus`/`bacnet`/`mqtt`/`sparkplug`），11 家里接入成本最低之一 |
+
+### 3.3 易混淆点与选型陷阱
+
+1. **EMERSON 必须按技术线拆开**：DeltaV（FF/HART/PROFINET/EtherNet/IP）、EC10/20（纯串口 + ECbus，无以太网）、GE RX3i（PROFINET/EtherNet/IP）三套软件完全不通用，通信方式也完全不同。
+2. **Koyo ≠ AutomationDirect 子公司**：Koyo Electronics 是日本原厂，北美 DirectLOGIC/Do-more 由 AutomationDirect 以 OEM/品牌分销方式销售。Koyo 的 Modbus 用**八进制编址**映射寄存器，接入时地址偏移需特别处理。
+3. **傲拓 NA400 的两种 CAN 不同**：对外通信模块提供 CANopen，**背板内部总线是 CANbus**，层级不同，不要混为一谈。
+4. **德维森 V80 没有原生以太网**：只有 RS232/RS485 上的 Modbus（+ CAN）；以太网能力在 PPC22 等更高级控制器上才有。
+5. **日立软件兼容性最易踩坑**：EHV / EHV+ 必须用 Control Editor（HLWPCRE），旧版 Pro-H、Ladder Editor、日立版 CODeSys 一律不支持 EHV+。
+
+### 3.4 接入优先级建议
+
+- **P0（现成驱动直接接入，零新 codec）**：和利时、中控、傲拓、禾川、亿维、海为、德维森、Koyo、Hitachi —— 统一经 `modbus`（TCP/RTU）；禾川/和利时/EMERSON DeltaV 走 `opcua`；和利时 LX/LK500、禾川 HCQ、IDEC、EMERSON GE 走 `enip`；亿维走 `s7`；IDEC 走 `bacnet`/`mqtt`。
+- **P1（配置式 profile，需现场地址表）**：参照 `megmeet`/`yaskawa` 的 `modbusprofile` 模式，为高频品牌（如禾川、和利时、亿维）做「厂商区名 → Modbus 区 + base」翻译；**无经确认地址表前不内置默认映射、不标 ✅**。
+- **P2（需一手规范 / 真机样本，暂不做）**：各品牌私有协议（HolliNet-DT/Hlink/UCP/Haiwellbus/ECbus/K-Sequence/DirectNET）与运动控制总线（EtherCAT/PROFINET/POWERLINK/CANopen/DeviceNet/FL-Net）。按 ADR-0010 不伪造金帧，待拿到厂商手册或真机再开 ADR。
+
+### 3.5 主要来源
+
+- **和利时**：LK500 产品页 `hollyfa.com/lk500.html`、LK220 页 `fa.hollysys.com/LK220.html`、LX 系列选型样本 / 模块手册 `hollysys.com.cn`（2024/2025）
+- **中控技术**：PLC 产品页 `supcon.com/exploring/37.html`、G5Pro 控制网、GCS G3/G5 产品介绍、M4Pro 发布资料
+- **傲拓科技**：NJ400 硬件系统 `nandaauto.com/product/104.html`、NA400 PLC 系统介绍
+- **禾川科技**：2024/2025 年度报告摘要（新浪财经 / 同花顺），HCQ / M 系列规格
+- **亿维自动化**：UN1200 / PLC 选型手册 `unimat.com.cn`（2024/2025）、UN 系列介绍（中国工控网）
+- **海为**：`haiwell.com/support/214.html`（HaiwellHappy）、海为 PLC 特点（控制工程网）
+- **EMERSON**：EC 系列编程手册（gongkong 资料库）、DeltaV PK Controller 数据表、GE Proficy ME 资料
+- **德维森**：V80 通信分析（机电之家 / PLC 技术网）、PPC22 产品页（中国工控网）
+- **Koyo**：DirectLOGIC/DL 系列协议对比与驱动配置（AVEVA / Industrial Monitor Direct）、H2-ECOM100 模块说明、光洋以太网网关资料
+- **Hitachi**：EH-150 产品页（传动网 / 中自网）、EH-150 通信解析（控匠自动化）
+- **IDEC**：FC6A Plus 规格页 `idec.com` / `cn.idec.com`、MicroSmart FC6A 特点页、IIoT 解决方案页
+
+---
+
+## 四、相对路线图尚未实现的功能
 
 Wave 0–2 的协议与核心治理域基本标记为"已落地"。未落地功能集中在 Wave 2 尾部与 Wave 3（行号对应 `docs/03-product/07-roadmap.md`）。
 
