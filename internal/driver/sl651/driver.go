@@ -194,7 +194,7 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 // 这里不能按「5 位数」限制成 99999：SL 651 的遥测站地址就是 5 字节 BCD，
 // 现场用的测站编码普遍是 8 位（如 31234567），按 99999 卡会把合法站号
 // 直接判成配置错误。
-const maxStation = 9_999_999_999
+const maxStation int64 = 9_999_999_999
 
 // addressOf 取遥测站 5 字节 BCD 地址。
 //

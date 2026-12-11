@@ -569,6 +569,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
     小时报/定时报；stub `net.Conn` 覆盖 tcpStream 写错误/Close 透传。
   - **3 条结构性不可达**：`acceptLoop` 的 Accept/Close 竞态防御；`reply` 里
     `retruncate`/`toMultiPacket` 的 `Parse` 失败（对刚组好的合法帧必然成功）。
+- 修复 `internal/driver/sl651` 的 32 位可移植性：`maxStation = 9_999_999_999` 是无类型
+  int 常量，作为 `%d` 实参在 32 位平台（linux/386）溢出 int 导致编译失败。显式定型
+  `int64`（与 `n int64` 比较、`%d` 打印均兼容），六平台 `go test -c` 复绿。仅常量定型，
+  不改行为，驱动既有测试全过。
 - 补强 `internal/sim/s7`（西门子 S7comm 内存从站）测试：覆盖率由 80.0% 提升到
   **99.3%**（仅剩 `acceptLoop` 里「Accept 与 Close 竞态」一条防御分支不可确定性
   触发），并用 **96 个变异体**验证测试有效性（**全部变红**，0 NOT_CAUGHT，0 COMPILE）。
