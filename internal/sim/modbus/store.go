@@ -75,15 +75,6 @@ func (s *store) discreteAt(offset int) bool {
 	return s.discrete[offset]
 }
 
-func (s *store) coilAt(offset int) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if offset < 0 || offset >= len(s.coils) {
-		return false
-	}
-	return s.coils[offset]
-}
-
 // handle 处理一条请求 PDU，返回响应 PDU（含异常 PDU）。
 func (s *store) handle(pdu []byte) []byte {
 	fc, addr, qty, values, err := mbcodec.ParseRequestPDU(pdu)

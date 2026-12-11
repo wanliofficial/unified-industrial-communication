@@ -1,6 +1,7 @@
-// Package modbus（sim）实现一个最小 Modbus TCP 从站，用于自测、演示与
-// 驱动一致性测试。它复用 codec/modbus 的帧层与 CRC 实现，避免「主站与
-// 从站各写一套」导致的语义漂移。
+// Package modbus（sim）实现一个内存寄存器模型的 Modbus 仿真从站，
+// 提供 TCP 与 UDP 两个前端，共用同一份 store——避免「主站与从站各写一套」
+// 的语义漂移，也让驱动侧与从站的回环测试可以直接对拍。它用于自测、演示
+// 与驱动一致性测试：从站行为完全确定，任何失败都能复现，而不必依赖真机。
 package modbus
 
 import (
@@ -72,9 +73,6 @@ func (s *Server) Holding(offset int) uint16 { return s.mem.holdingAt(offset) }
 
 // SetCoil 预置线圈。
 func (s *Server) SetCoil(offset int, v bool) { s.mem.setCoil(offset, v) }
-
-// Coil 读取线圈。
-func (s *Server) Coil(offset int) bool { return s.mem.coilAt(offset) }
 
 // SetDiscrete 预置离散输入（FC2 的数据源）。
 func (s *Server) SetDiscrete(offset int, v bool) { s.mem.setDiscrete(offset, v) }
