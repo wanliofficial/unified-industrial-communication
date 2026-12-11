@@ -3,9 +3,12 @@ using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Uic.Codec.Bacnet;
+using Uic.Codec.Fins;
 using Uic.Codec.Mitsubishi;
 using Uic.Domain;
+using Uic.Driver;
 using Uic.Sim.Bacnet;
+using Uic.Sim.Fins;
 using Uic.Sim.Mitsubishi;
 using Uic.Sim.Modbus;
 using Uic.Sim.S7;
@@ -13,14 +16,18 @@ using Uic.Sim.S7;
 namespace Uic.Host;
 
 /// <summary>
-/// 内置模拟现场：Modbus TCP 从站 + S7 从站 + BACnet/IP 从站 + MC 3E 从站 + 数据泵。
+/// 内置模拟现场：Modbus TCP 从站 + S7 从站 + BACnet/IP 从站 + MC 3E 从站 +
+/// FINS（TCP/UDP）从站 + 数据泵。
 ///
 /// 它的价值在于「一条命令就能看到完整链路」——主站连的是真实网络、走的是真实
 /// 协议帧、经真实编解码，只是对端换成了同进程的内存模型。比任何 mock 都更接近现场。
 ///
-/// 四种从站同时起：Modbus、S7、BACnet 与 MC 3E 的地址模型互不相同（寄存器序号 /
-/// 字节偏移 / 对象+属性 / 软元件），合成一个模型只会让各边的点位互相迁就。
-/// 分开四套内存更诚实。
+/// 五种从站同时起：Modbus、S7、BACnet、MC 3E 与 FINS 的地址模型互不相同（寄存器序号 /
+/// 字节偏移 / 对象+属性 / 软元件 / 内存区+字位），合成一个模型只会让各边的点位互相迁就。
+/// 分开五套内存更诚实。
+///
+/// FINS 一个模型同时服务 TCP 与 UDP：两种传输在 FINS 里只差最外层封装，内存区语义
+/// 完全一致；分成两套反而会让「同一份示例配置走两条链路」读到不同的值。
 /// </summary>
 public sealed class Simulator : IAsyncDisposable
 {
@@ -28,11 +35,13 @@ public sealed class Simulator : IAsyncDisposable
     private readonly S7SlaveModel _s7Model;
     private readonly BacnetSlaveModel _bacnetModel;
     private readonly McSlaveModel _mcModel;
+    private readonly FinsSlaveModel _finsModel;
     private readonly object _gate = new();
     private readonly ModbusTcpSlaveServer _server;
     private readonly S7TcpSlaveServer _s7Server;
     private readonly BacnetUdpSlaveServer _bacnetServer;
     private readonly McTcpSlaveServer _mcServer;
+    private readonly FinsSlaveServer _finsServer;
     private readonly CancellationTokenSource _cts = new();
     private readonly ILogger _log;
     private readonly TimeSpan _period;
@@ -41,7 +50,8 @@ public sealed class Simulator : IAsyncDisposable
     private int _disposed;
 
     public Simulator(
-        int port, int s7Port, int bacnetPort, int mcPort, ILogger log, TimeSpan? period = null)
+        int port, int s7Port, int bacnetPort, int mcPort, int finsPort, ILogger log,
+        TimeSpan? period = null)
     {
         _log = log;
         _period = period ?? TimeSpan.FromSeconds(1);
@@ -49,24 +59,34 @@ public sealed class Simulator : IAsyncDisposable
         _s7Model = new S7SlaveModel();
         _bacnetModel = new BacnetSlaveModel();
         _mcModel = new McSlaveModel();
+        _finsModel = new FinsSlaveModel();
 
         Seed();
         SeedS7();
         SeedBacnet();
         SeedMc();
+        SeedFins();
 
         _server = new ModbusTcpSlaveServer(IPAddress.Loopback, port, _model, _gate);
         _s7Server = new S7TcpSlaveServer(IPAddress.Loopback, s7Port, _s7Model);
         _bacnetServer = BacnetUdpSlaveServer.Start(_bacnetModel, bacnetPort);
         _mcServer = new McTcpSlaveServer(IPAddress.Loopback, mcPort, _mcModel);
+        _finsServer = FinsSlaveServer.Start(finsPort, _finsModel);
         Port = port;
         S7Port = s7Port;
         BacnetPort = _bacnetServer.Port;
+        FinsPort = _finsServer.Port;
     }
 
     public int Port { get; }
     public int S7Port { get; }
     public int BacnetPort { get; }
+
+    /// <summary>
+    /// FINS 从站的实际监听端口。TCP 与 UDP 共用同一个端口号（两个独立协议号，
+    /// 可以绑同一端口），所以示例配置的两条通道都指向它。
+    /// </summary>
+    public int FinsPort { get; }
 
     /// <summary>
     /// MC 从站的实际监听端口。构造时传 0 表示让系统分配，这时必须等
@@ -78,6 +98,7 @@ public sealed class Simulator : IAsyncDisposable
     public S7SlaveModel S7Model => _s7Model;
     public BacnetSlaveModel BacnetModel => _bacnetModel;
     public McSlaveModel McModel => _mcModel;
+    public FinsSlaveModel FinsModel => _finsModel;
 
     public void Start()
     {
@@ -90,6 +111,7 @@ public sealed class Simulator : IAsyncDisposable
         _log.LogInformation("s7 slave listening on 127.0.0.1:{Port}", S7Port);
         _log.LogInformation("bacnet/ip slave listening on 127.0.0.1:{Port}/udp", BacnetPort);
         _log.LogInformation("mc 3e slave listening on 127.0.0.1:{Port}", McPort);
+        _log.LogInformation("fins slave listening on 127.0.0.1:{Port} (tcp+udp)", FinsPort);
     }
 
     private void Seed()
@@ -161,6 +183,35 @@ public sealed class Simulator : IAsyncDisposable
         _mcModel.SeedBit(m, 0, false);
     }
 
+    /// <summary>
+    /// FINS 的演示内存：DM:100 是温度（0.1 °C 单位）、CIO:0.0 是运行状态、
+    /// DM:200 起是两元素的无符号整数数组。与 DemoConfig 的两条 FINS 设备一一对应。
+    ///
+    /// 位用 <c>CIO:0.0</c> 而不是 <c>DM:0.0</c>：CIO 是位访问最常用的区，也顺带覆盖
+    /// 「bit 区代码与 word 区代码不是同一个字节」这条容易写错的映射。
+    /// </summary>
+    private void SeedFins()
+    {
+        _finsModel.SeedWord(Fin("DM", 100), (ushort)555);
+        _finsModel.SeedBit(Fin("CIO", 0, bit: 0), false);
+        _finsModel.SeedWord(Fin("DM", 200), 0);
+        _finsModel.SeedWord(Fin("DM", 201), 0);
+    }
+
+    private void PumpFins(double t)
+    {
+        // 温度沿用同一条脉搏，放大 10 倍存进 UInt16：现场 PLC 常把 0.1 °C 当整数传，
+        // 这样演示点位的数值范围与 Modbus/S7 的温度一一对应，肉眼就能对上曲线。
+        _finsModel.SeedWord(Fin("DM", 100), (ushort)Math.Round((55.5 + 30 * Math.Sin(2 * Math.PI * t / 30)) * 10));
+        _finsModel.SeedBit(Fin("CIO", 0, bit: 0), _counter % 20 < 3);
+        _finsModel.SeedWord(Fin("DM", 200), (ushort)((ulong)_counter >> 16));
+        _finsModel.SeedWord(Fin("DM", 201), (ushort)_counter);
+    }
+
+    /// <summary>按区名 + 字地址（可选位）构造 FINS 地址，省掉每处 PointAddress 中转。</summary>
+    private static FinsAddress Fin(string area, int word, int bit = -1)
+        => FinsAddress.From(PointAddress.Register(area, word, bit));
+
     private async Task PumpAsync(CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
@@ -200,6 +251,9 @@ public sealed class Simulator : IAsyncDisposable
                 WriteMcFloat(mcD, 2, (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45)));
                 WriteMcUInt32(mcD, 4, (uint)_counter);
                 _mcModel.SeedBit(mcM, 0, _counter % 20 < 3);
+
+                // FINS 侧同样跟这条脉搏：五条链路读到的温度必须同源。
+                PumpFins(t);
             }
 
             try { await Task.Delay(period, ct).ConfigureAwait(false); }
@@ -285,6 +339,7 @@ public sealed class Simulator : IAsyncDisposable
         await _s7Server.DisposeAsync().ConfigureAwait(false);
         await _bacnetServer.DisposeAsync().ConfigureAwait(false);
         await _mcServer.DisposeAsync().ConfigureAwait(false);
+        await _finsServer.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
     }
 }

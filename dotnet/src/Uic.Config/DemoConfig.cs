@@ -15,6 +15,7 @@ public static class DemoConfig
     /// <paramref name="enableLocalS7"/> 为 true 时启用指向本机 15102 的 S7 设备，
     /// <paramref name="enableLocalBacnet"/> 为 true 时启用指向本机 47810/UDP 的 BACnet/IP 设备，
     /// <paramref name="enableLocalMc"/> 为 true 时启用指向本机 15000 的 MC 3E 设备，
+    /// <paramref name="enableLocalFins"/> 为 true 时启用指向本机 9601 的 FINS 设备（TCP 与 UDP 各一条），
     /// 供 <c>uic sim</c> 使用：模拟从站与采集主站跑在同一个进程里，开箱即可看到完整闭环。
     /// </summary>
     public static ConfigDocument Build(
@@ -25,11 +26,13 @@ public static class DemoConfig
         bool enableLocalBacnet = false,
         int bacnetPort = 47810,
         bool enableLocalMc = false,
-        int mcPort = 15000) => new()
+        int mcPort = 15000,
+        bool enableLocalFins = false,
+        int finsPort = 9601) => new()
     {
         SchemaVersion = 1,
         Site = "demo-site",
-        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 / MC 3E 设备",
+        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 / BACnet / MC 3E / FINS 设备",
         Channels = new List<Channel>
         {
             new()
@@ -86,6 +89,32 @@ public static class DemoConfig
                 Host = "127.0.0.1",
                 Port = mcPort,
                 Timeout = TimeSpan.FromSeconds(2),
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                MaxConcurrency = 1,
+            },
+            new()
+            {
+                Id = "fins-tcp-1",
+                Name = "本机 FINS/TCP",
+                // 同一个 fins 协议由 transport 决定外层封装：TCP 多一层 16 字节头 + 节点握手。
+                Protocol = "fins",
+                Transport = "tcp",
+                Host = "127.0.0.1",
+                Port = finsPort,
+                Timeout = TimeSpan.FromSeconds(2),
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                MaxConcurrency = 1,
+            },
+            new()
+            {
+                Id = "fins-udp-1",
+                Name = "本机 FINS/UDP",
+                Protocol = "fins",
+                Transport = "udp",
+                Host = "127.0.0.1",
+                Port = finsPort,
+                Timeout = TimeSpan.FromSeconds(2),
+                // UDP 没有连接：连接超时只用于首条报文前的保底，取与响应超时同量级即可。
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 MaxConcurrency = 1,
             },
@@ -344,6 +373,99 @@ public static class DemoConfig
                         // M 是位软元件：布尔值必须落在位上，所以带 .bit 后缀。
                         AddressName = "M:0",
                         DataType = DataType.Bool,
+                    },
+                },
+            },
+            new()
+            {
+                Id = "fins-1",
+                Name = "本机 FINS/TCP 从站",
+                ChannelId = "fins-tcp-1",
+                Enabled = enableLocalFins,
+                Interval = TimeSpan.FromMilliseconds(500),
+                UnitId = 1,
+                Timeout = TimeSpan.FromSeconds(2),
+                FailureThreshold = 3,
+                RecoverInterval = TimeSpan.FromSeconds(10),
+                // targetNode 是 PLC 的 FINS 节点（DA1），必填；TCP 上 sourceNode=0 表示请
+                // 服务端分配本机节点，握手的返回值才是后续 SA1。
+                Labels = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["targetNode"] = "1",
+                    ["sourceNode"] = "0",
+                },
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "fins-dm100",
+                        Name = "温度（0.1 °C）",
+                        // DM 是字区：非 bool 点位走字读写，占 1 个寄存器。
+                        AddressName = "DM:100",
+                        DataType = DataType.UInt16,
+                        Unit = "0.1°C",
+                    },
+                    new()
+                    {
+                        Id = "fins-cio0",
+                        Name = "运行状态",
+                        // 位地址必须写成 area:word.bit；word 区上的 bool 不带 .bit 会被驱动拒绝。
+                        AddressName = "CIO:0.0",
+                        DataType = DataType.Bool,
+                    },
+                    new()
+                    {
+                        Id = "fins-dm200",
+                        Name = "双字数组",
+                        // Count>1 表示数组：UInt16 × 2 占 DM:200..DM:201，只发一帧。
+                        AddressName = "DM:200",
+                        DataType = DataType.UInt16,
+                        Count = 2,
+                    },
+                },
+            },
+            new()
+            {
+                Id = "fins-2",
+                Name = "本机 FINS/UDP 从站",
+                ChannelId = "fins-udp-1",
+                Enabled = enableLocalFins,
+                Interval = TimeSpan.FromMilliseconds(500),
+                UnitId = 1,
+                Timeout = TimeSpan.FromSeconds(2),
+                FailureThreshold = 3,
+                RecoverInterval = TimeSpan.FromSeconds(10),
+                // UDP 没有握手可以分配节点，sourceNode 必须显式给 1..254，否则帧里的 SA1
+                // 会是 0（保留值），现场设备多半直接丢弃。
+                Labels = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["targetNode"] = "1",
+                    ["sourceNode"] = "2",
+                },
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "fins-dm100",
+                        Name = "温度（0.1 °C）",
+                        AddressName = "DM:100",
+                        DataType = DataType.UInt16,
+                        Unit = "0.1°C",
+                    },
+                    new()
+                    {
+                        Id = "fins-cio0",
+                        Name = "运行状态",
+                        AddressName = "CIO:0.0",
+                        DataType = DataType.Bool,
+                    },
+                    new()
+                    {
+                        Id = "fins-dm200",
+                        Name = "双字数组",
+                        AddressName = "DM:200",
+                        DataType = DataType.UInt16,
+                        Count = 2,
                     },
                 },
             },

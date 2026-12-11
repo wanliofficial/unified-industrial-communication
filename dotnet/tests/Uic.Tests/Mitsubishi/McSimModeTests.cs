@@ -29,7 +29,7 @@ internal static class McSimModeTests
             // 端口取 0：让系统分配。并发跑用例时固定 15000 会互相抢，
             // 而「端口被占」的表现是读超时，最容易被误判成驱动坏了。
             await using var simulator = new Simulator(
-                port: 0, s7Port: 0, bacnetPort: 0, mcPort: 0,
+                port: 0, s7Port: 0, bacnetPort: 0, mcPort: 0, finsPort: 0,
                 NullLogger.Instance, TimeSpan.FromMilliseconds(50));
             simulator.Start();
 
