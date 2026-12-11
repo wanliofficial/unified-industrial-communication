@@ -19,21 +19,23 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-11，FINS 主站收口）
+## 当前全量基线（2026-12-12，EtherNet/IP + CIP 补齐收口）
 
-本提交的完整实测：
+本提交的完整实测（工作区干净）：
 
 ```
-无 --opcua  692 passed, 0 failed, 5 skipped · 172.6 s
---opcua     697 passed, 0 failed, 0 skipped · 192.9 s
+无 --opcua  748 passed, 0 failed, 5 skipped · 174.5 s
+--opcua     753 passed, 0 failed, 0 skipped · 192.0 s
 ```
 
-工作区里还有 4 条未提交的 `value_struct/*`（属于另一条在推进的 EIP/CIP 改造，不在本提交内），
-跑出来是 696 / 701——引用数字前先看工作区是否干净，否则会把别人的在途用例算进本基线。
+`eip/*` 当前 83 条；子项目增量拆分与各项扰动验证见下方「子项目 3：EtherNet/IP + CIP 补齐（6 Wave）」。
 
-`fins/*` 当前 36 条；子项目增量拆分与各项扰动验证见下方「子项目 2：FINS 主站」。
+本轮（56 条）的改动是**纯增量**：把 EtherNet/IP + CIP 从「unconnected + UCMM」补到连接传输、
+批量与位寻址、UDT 结构体、在线变量树与 `.acd` 离线解析——`eip/*` 从 37 增至 83（+46），
+另新增 `acd/*` 5 条与 `value_struct/*` 5 条。明细见下方「子项目 3」；4 条关键扰动均独立
+改坏、只跑相关用例确认 FAIL 后还原。
 
-本轮（36 条）的改动是**纯增量**：新增 FINS（欧姆龙）主站与仿真从站。编解码 14 条
+前一轮（36 条）的改动同样是**纯增量**：新增 FINS（欧姆龙）主站与仿真从站。编解码 14 条
 （`Uic.Codec.Fins`：区名↔区代码字/位两套、地址越界拒绝、0101/0102 黄金帧、
 响应 SID/命令/长度校验、结束码→错误类别、FINS/TCP 外层帧长度与命令字、
 节点握手请求与「响应即分配节点」）、从站 6 条（`Uic.Sim.Fins`：字/位读写回环、
@@ -181,7 +183,40 @@ UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射�
 端到端用例；示例 `examples/eip-cip-loopback.json` 由 `config/repository_examples_validate`
 保证能过 `check`。
 
-### 子项目 2：BACnet/IP 剩余能力（当前基线）
+### 子项目 3：EtherNet/IP + CIP 补齐（6 Wave，当前基线）
+
+在原有「unconnected + UCMM」之上按 6 个 Wave 补齐 EtherNet/IP + CIP，增量 56 条：
+`eip/*` 从 37 增至 **83**（+46），另新增 `acd/*` 5 条、`value_struct/*` 5 条。全量实测见本文开头：
+默认 748 passed / 5 skipped，`--opcua` 753 passed。仍未做 Class 1 I/O（RPI 周期采样）、
+CIP Security、多维数组与写对象属性。
+
+| Wave | 数量 | 内容与代表用例 |
+|---|---:|---|
+| 1 · 连接传输 | 11 | ForwardOpen/LargeForwardOpen 请求与响应黄金帧、SendUnitData 从站帧、序号递增回环：`eip/forward_open_golden`、`eip/forward_open_parses_response`、`eip/forward_open_rejects_oversized_size`、`eip/large_forward_open_golden`、`eip/send_unit_data_golden`、`eip/unit_data_sequence_roundtrip`、`eip/slave_forward_open_and_unit_data`、`eip/connected_transport_round_trips`、`eip/connected_large_packet_falls_back`（大包被拒 0x08 回退 500B）、`eip/connected_sequence_resync_after_reconnect`、`eip/basics_reads_transport_slot_large_packet` |
+| 2 · 批量与位寻址 | 16 | MultipleService 组帧/逐项状态/截断拒绝、MaskedWrite(0x4E) 黄金帧、EPATH 端口段与 Slot 路由、符号位段、分片读写黄金帧：`eip/multiple_service_golden`、`eip/multiple_service_parses_each_status`、`eip/multiple_service_rejects_truncated`、`eip/masked_write_golden`、`eip/port_segment_golden`、`eip/slot_port_segment_golden`、`eip/symbolic_bit_segment`、`eip/symbolic_mnemonic_bit_stays_symbol`、`eip/read_tag_fragmented_golden`、`eip/write_tag_fragmented_golden`、`eip/batch_read_splits_and_merges`、`eip/bit_write_uses_masked_write`、`eip/slave_multiple_service_reads_each_item`、`eip/slave_multiple_service_reports_item_status`、`eip/slave_fragmented_read_and_write`、`eip/slave_masked_write_bit` |
+| 3 · 值模型 + UDT 结构体 | 15 | 结构模板解析（成员/BOOL 别名/STRING 0x0FCE）、按偏移解码标量与 BOOL/数组、编码往返与未知成员拒绝、句柄三级解析、真 TCP 结构体回环；`ValueStruct` 值模型：`eip/struct_template_parses_members`、`eip/struct_template_bool_alias_bit`、`eip/struct_template_string_0fce`、`eip/struct_decode_scalars_by_offset`、`eip/struct_decode_bool_bit_and_array`、`eip/struct_encode_roundtrip_is_byte_exact`、`eip/struct_encode_rejects_unknown_member`、`eip/struct_handle_resolve_three_levels`、`eip/struct_handle_resolve_fails_loudly`、`eip/struct_round_trips_over_tcp`，以及 `value_struct/*` 5 条 |
+| 4 · 在线变量树 | 9 | Symbol Object(0x6B) 0x55 属性列表、ExternalAccess 映射、父子树与惰性 children、CRC 反查、身份短名回退、真 TCP 在线枚举：`eip/symbol_attribute_list_parses`、`eip/symbol_external_access_maps`、`eip/symbol_tree_builds_parents`、`eip/symbol_tree_lazy_children`、`eip/symbol_crc_reverse_lookup`、`eip/get_instance_attribute_list_golden`、`eip/identity_short_description_fallback`、`eip/browse_online_tree_and_describe`、`eip/slave_template_and_symbol_list` |
+| 5 · `.acd` 离线解析 | 5 | Studio 5000 `.acd`（zip）里的 tag XML 树、ExternalAccess 组件、旧版 v20 访问字段、gzip 成员、截断归档拒绝：`acd/reads_tag_xml_tree`、`acd/reads_external_access_comps`、`acd/reads_legacy_v20_access`、`acd/reads_gzip_member`、`acd/rejects_truncated_archive` |
+| 6 · 集成 / 仿真 / 文档 | 0 | 驱动接入真实 TCP 从站、从站故障注入（LargeForwardOpen 拒绝、序号错位、CipRequestFrames 计数）、文档与追溯表同步；本 Wave 不新增用例编号，回环与注入落在 Wave 1/2/3 的用例里 |
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| SendUnitData 序号不自增（`_sequence` 固定为 1） | `eip/connected_sequence_resync_after_reconnect`：`each unit-data frame increments the sequence: expected <2>, got <1>` |
+| 批量读不分片（包预算改成 `int.MaxValue`） | `eip/batch_read_splits_and_merges`：`50 tags split into exactly two MultipleService frames: expected <2>, got <1>` |
+| 位写整字覆盖（`andMask` 置 0） | `eip/bit_write_uses_masked_write`：`masked write sets bit0 while preserving bits 1 and 3: expected <11>, got <1>` |
+| LargeForwardOpen 被拒后不回退（catch 只认 `Timeout`） | `eip/connected_large_packet_falls_back`：`fallback read (... forward_open Unsupported: service not supported (status 0x08))` |
+
+新增的 8 条真 TCP 回环（`connected_transport_round_trips`、`connected_large_packet_falls_back`、
+`batch_read_splits_and_merges`、`struct_round_trips_over_tcp`、`bit_write_uses_masked_write`、
+`browse_online_tree_and_describe`、`connected_sequence_resync_after_reconnect`、
+`basics_reads_transport_slot_large_packet`）都走真实 `EipCipFactory`/`EipCipDaq`、`DaqSession`
+与进程内 `EipTcpSlaveServer`（端口取 0 由系统分配）。`eip/` 组仍不接 `uic sim`
+（`Uic.Sim.EipCip` 只在进程内）；示例 `examples/eip-cip-loopback.json` 由
+`config/repository_examples_validate` 保证能过 `check`。
+
+### 子项目 2：BACnet/IP 剩余能力（该轮结束时基线）
 
 补齐 BACnet/IP 的协议口径、数组索引/写优先级、RPM、响应分段与 COV 后，`bacnet/*` 共 70 条：
 
@@ -197,7 +232,7 @@ UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射�
 
 任务 6 只把请求内收包改成常驻接收泵，没有新增用例。任务 7–10 的新增回环都通过真实 UDP、
 `BacnetFactory`/`BacnetDaq`、`DaqSession` 与内置从站运行；COV 用例走 `ISubscriptionSession`
-回调路径。当前全量实测见本文开头：默认 656 passed / 5 skipped，`--opcua` 661 passed。
+回调路径。该轮结束时全量实测：默认 656 passed / 5 skipped，`--opcua` 661 passed。
 
 关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
 
@@ -209,7 +244,7 @@ UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射�
 | 末段仍置 more-follows；不回 SegmentACK；重组保留 5 字节段头；请求超时预算越过断言上限 | `bacnet/segmented_response_reassembles`、`bacnet/segmented_response_timeout_does_not_hang` |
 | COV 值按 `[3]` 解析；不校验 subscriber id；退订不清 `_cov`；部分失败不回滚 | `bacnet/cov_subscription_delivers_initial_and_update`、`bacnet/cov_notification_ignores_other_subscriber`、`bacnet/cov_unsubscribe_stops_notifications`、`bacnet/cov_subscribe_failure_rolls_back_partial` |
 
-### 子项目 2：FINS 主站（当前基线）
+### 子项目 2：FINS 主站（该轮结束时基线）
 
 按「纯自研」补齐欧姆龙 FINS 后，`fins/*` 共 36 条：
 
@@ -222,8 +257,8 @@ UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射�
 | **合计** | **36** | |
 
 回环用例都通过真实 `FinsFactory`/`FinsDaq`、`DaqSession` 与 `FinsSlaveServer`
-（TCP 或 UDP，端口取 0 由系统分配）运行。当前全量实测见本文开头：默认 692 passed / 5 skipped，
-`--opcua` 697 passed（工作区含未提交的 4 条 `value_struct/*` 时为 696 / 701）。`contract/drivers_expose_registered_protocols` 的协议数断言随
+（TCP 或 UDP，端口取 0 由系统分配）运行。该轮结束时全量实测：默认 692 passed / 5 skipped，
+`--opcua` 697 passed。`contract/drivers_expose_registered_protocols` 的协议数断言随
 `fins` 注册从 10 改为 11。
 
 关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：

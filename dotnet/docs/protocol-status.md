@@ -60,9 +60,9 @@
 - **三菱 MC 3E 已落主站**（Q/L 系列 3E 二进制帧），字/位软元件批量读写 + `D:n.bit` 位寻址，
   黄金帧与主站↔内置从站回环验证；只有 TCP、只有 3E 变体，无 UDP/4E、`.bit` 写是
   读-改-写非原子（见 §2.5）。
-- **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected + UCMM），符号标签与
-  PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读；不做 Class 1 I/O 与分片读写
-  （见 §2.6）。
+- **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
+  标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
+  UDT 结构体与在线变量树、`.acd` 离线解析；不做 Class 1 I/O 与 CIP Security（见 §2.6）。
 - **FINS 已落主站**（欧姆龙 CS/CJ/CP 系列，本地网络 + 内存区读写）：同一份 `fins` 协议
   按 `transport` 走 FINS/TCP 或 FINS/UDP，0101/0102 字/位读写、连续地址合并成窗；
   不做跨网络层路由与 CMND 等其它命令族（见 §2.7）。
@@ -265,16 +265,21 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 ## 2.6 EtherNet/IP + CIP（罗克韦尔/AB）主站
 
 `protocol: "ethernet-ip-cip"` 表示网关作为主站，走 EtherNet/IP 封装 + CIP 显式报文。
-只做 **Class 3 unconnected（SendRRData）+ UCMM**；不做 Class 1 I/O 连接、不做 Connected
-传输——这与本项目「按周期轮询取数」的主路径一致：CIP 显式信息由驱动按设备周期发起，
-不需要 Class 1 的订阅推送。UCMM 这一路是**本项目约定**的 UDP 裸 CIP（默认端口 2222，
+默认 **Class 3 unconnected（SendRRData）**；设备标签 `transport: "connected"` 时改为
+**connected（ForwardOpen/LargeForwardOpen + SendUnitData）**，但仍是按设备周期发起的显式
+信息轮询，不做 Class 1 I/O 的订阅推送。UCMM 这一路是**本项目约定**的 UDP 裸 CIP（默认端口 2222，
 无 24 字节封装头、无会话），只由驱动的 `SendUcmmAsync` 暴露，不参与周期采集。
 
 | 能力 | 实现情况 |
 |---|---|
-| 封装 | 24 字节头（小端）；命令字 ListIdentity `0x0063` / RegisterSession `0x0065` / UnRegister `0x0066` / SendRRData `0x006F` / SendUnitData `0x0070`（后者留给 Class 1，本版不发）；RegisterSession 回读 handle |
-| 承载 | SendRRData（Null 地址项 `0x0000` + Unconnected 数据项 `0x00B2`）+ UCMM（UDP 裸 CIP 报文，无 24B 头、无会话）。口径按 pycomm3 钉死，`0x00B1` 是错的 |
-| 报文路由 | ReadTag `0x4C` / WriteTag `0x4D`；GetAttributesAll `0x01`（探活读 Identity）/ GetAttributesSingle `0x0E`（对象属性） |
+| 封装 | 24 字节头（小端）；命令字 ListIdentity `0x0063` / RegisterSession `0x0065` / UnRegister `0x0066` / SendRRData `0x006F` / SendUnitData `0x0070`（`transport=connected` 时承载显式报文）；RegisterSession 回读 handle |
+| 承载 | unconnected：SendRRData（Null 地址项 `0x0000` + Unconnected 数据项 `0x00B2`）；connected：ForwardOpen/LargeForwardOpen 协商 O→T 连接后走 SendUnitData；以及 UCMM（UDP 裸 CIP 报文，无 24B 头、无会话）。口径按 pycomm3 钉死，`0x00B1` 是错的 |
+| 连接传输 | `transport=connected` 先 ForwardOpen `0x54`（标准 500B）、设备支持时 LargeForwardOpen `0x5B`（大包）；大包被拒（status `0x08`）自动回退标准 ForwardOpen。SendUnitData 序号按协商出的起始值自增，断线重连后回到新连接的起始序号（`eip/connected_sequence_resync_after_reconnect`） |
+| 报文路由 | ReadTag `0x4C` / WriteTag `0x4D` / ReadTagFragmented `0x52` / WriteTagFragmented `0x53` / ReadModifyWrite `0x4E`；MultipleService `0x0A`；GetAttributesAll `0x01`（探活读 Identity）/ GetAttributesSingle `0x0E`（对象属性）/ GetInstanceAttributeList `0x55`（模板与变量枚举） |
+| 批量与分片 | 多标签读打进 MultipleService，按协商包预算切批、同标签的重复点位合并；回包 `0x06` partial transfer 时降级单读，仍不足再分片。超过 500 元素走分片读写，不再按 `address_error` 拒绝 |
+| 位寻址与位写 | 符号标签 `Tag.0` / `Tag.32`（末尾纯数字段为位号 0..255，`Tag.DN` 这类助记位名仍是普通符号段）；位读回 `typeCode BOOL + 1 字节`；位写走 ReadModifyWrite，andMask/orMask 只置目标位、保留其余位（`eip/bit_write_uses_masked_write`） |
+| UDT 结构体 | 结构体点位用 `DataType.None` 声明；读回 `0x02A0 + u16 句柄` 后按句柄取模板 `0x6C`（`0x55` 属性列表）再按成员偏移解码成 `ValueStruct`，写回按 `typeCode + 元素数 + 句柄 + 成员字节` 组帧（`eip/struct_round_trips_over_tcp`） |
+| 变量树与离线工程 | `EipCipBrowser` 在线枚举 Symbol Object `0x6B` 的 `0x55` 属性列表（含 ExternalAccess）并建父子树、给身份短名；离线解析 Studio 5000 `.acd`（zip 内 tag XML 树）（`eip/browse_online_tree_and_describe`、`acd/*`） |
 | 类型标记 | `DataType` ↔ CIP 类型码（BOOL `C1` / SINT `C2` / INT `C3` / DINT `C4` / LINT `C5` / USINT `C6` / UINT `C7` / UDINT `C8` / ULINT `C9` / REAL `CA` / LREAL `CB` / STRING `D0`；STRING 只映射到类型码、不参与解码）；解码复用 `ValueCodec` 的四态与数组字节序（每元素小端 = `DCBA`），不写第二份 |
 | 类型校验 | 按**回包里的 CIP 类型码**与 `CodeFor(DataType)` 比，不按 `DataType` 成员比：本项目的 40 值枚举里 `Int32`/`Int`、`UInt16`/`Ushort` 是同一 CIP 类型的别名，按成员比会把合法点位全判错。回包宽度还必须**恰好**等于 `元素数 × 宽度`——属性回包不带类型码，宽度是唯一的交叉校验 |
 | 地址（两方言） | ControlLogix/CompactLogix 符号标签（`Motor1.Run`、`Speed[3]`）；PLC-5/SLC 500 文件地址（`N7:0`、`F8:1`、`T4:2.ACC`）。设备标签 `dialect` 指定 `symbolic`/`file`/`auto`；`auto` 下「有冒号」判文件方言，其余符号方言。对象属性用显式前缀 `object:<class>:<instance>:<attribute>`，与方言无关 |
@@ -284,13 +289,11 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 | 会话 | `OnAsync` Register Session + GetAttributesAll(Identity) 探活；断线后下一次读自动重连并重 Register（handle 可能变）。**不依赖 `TcpClient.Connected`** |
 | 对象属性 | 只读：`GetAttributesSingle` 回包不带类型码，类型由点位声明决定。写对象属性（SetAttributeSingle）不支持 |
 
-**明确不支持（v1）**：Class 1 I/O 连接与 RPI 周期采样、Connected 传输、结构体/定长字符串
-（含 CIP STRING 与 `product_name` 这类字符串域）、多维数组、事件/报警订阅、Logix 的 `Slot`
-背板路由、写对象属性；单次读写超过 `MaxReadElements`/`MaxWriteElements`（500）的元素数按
-`address_error` 拒绝——**不做分片读写，也不静默截断**。另外 8 位有符号 `SINT`（`C2`）没有
-对应的标量类型（`byte` 走的是 USINT `C6`），读到它按 `address_error` 拒绝并点名 SINT，
-不会硬塞进 16 位类型里。每加一项都是另一套会话/连接模型，v1 先把「显式轮询标签读 + 写」
-这条主路径做扎实。
+**明确不支持**：Class 1 I/O 连接与 RPI 周期采样、CIP Security、多维数组、事件/报警订阅、
+写对象属性，以及标量 CIP STRING 解码（`D0` 只映射类型码；结构体内的 STRING 成员由 UDT
+模板按长度解码）。8 位有符号 `SINT`（`C2`）没有对应的标量类型（`byte` 走 USINT `C6`），
+读到它按 `address_error` 拒绝并点名 SINT，不会硬塞进 16 位类型里。结构体点位必须以
+`DataType.None` 声明，并直接走 `EipCipDaq` 的读写取 `ValueStruct`（`DaqSession` 不能承载结构值）。
 
 证据：`eip/address_symbolic_parses`、`eip/address_file_parses`、`eip/address_detect_dialect`、
 `eip/address_rejects_garbage`、`eip/encap_header_golden`、`eip/register_session_golden`、
@@ -305,10 +308,27 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 `eip/read_mixed_dialects`、`eip/write_then_read_back`、`eip/write_bit_tag`、
 `eip/unknown_tag_is_address_error`、`eip/bad_targets_never_reach_the_wire`、`eip/ucmm_read_path`、
 `eip/silent_slave_times_out`、`eip/reconnect_after_peer_closes`、
-`eip/devices_do_not_share_a_session`。
+`eip/devices_do_not_share_a_session`；补齐轮（连接/批量/结构体/变量树/离线）
+`eip/forward_open_golden`、`eip/forward_open_parses_response`、`eip/forward_open_rejects_oversized_size`、
+`eip/large_forward_open_golden`、`eip/send_unit_data_golden`、`eip/unit_data_sequence_roundtrip`、
+`eip/connected_transport_round_trips`、`eip/connected_large_packet_falls_back`、
+`eip/connected_sequence_resync_after_reconnect`、`eip/multiple_service_golden`、
+`eip/multiple_service_parses_each_status`、`eip/multiple_service_rejects_truncated`、
+`eip/masked_write_golden`、`eip/port_segment_golden`、`eip/slot_port_segment_golden`、
+`eip/symbolic_bit_segment`、`eip/symbolic_mnemonic_bit_stays_symbol`、
+`eip/read_tag_fragmented_golden`、`eip/write_tag_fragmented_golden`、`eip/batch_read_splits_and_merges`、
+`eip/struct_template_parses_members`、`eip/struct_decode_scalars_by_offset`、
+`eip/struct_decode_bool_bit_and_array`、`eip/struct_encode_roundtrip_is_byte_exact`、
+`eip/struct_encode_rejects_unknown_member`、`eip/struct_handle_resolve_three_levels`、
+`eip/struct_handle_resolve_fails_loudly`、`eip/struct_round_trips_over_tcp`、
+`eip/symbol_attribute_list_parses`、`eip/symbol_external_access_maps`、
+`eip/symbol_tree_builds_parents`、`eip/symbol_tree_lazy_children`、`eip/symbol_crc_reverse_lookup`、
+`eip/get_instance_attribute_list_golden`、`eip/identity_short_description_fallback`、
+`eip/browse_online_tree_and_describe`、`eip/slave_*`（9 条）、`acd/*`（5 条）、`value_struct/*`（5 条）。
 
 **从站只在进程内**：`Uic.Sim.EipCip` 是回环自测用的 TCP + UDP 从站（标准 47 字节 Identity、
-ReadTag/WriteTag/GetAttributes、会话句柄校验），**没有接进 `uic sim`**——所以
+ReadTag/WriteTag、MultipleService、分片读写、ReadModifyWrite、模板与符号列表、ForwardOpen/
+LargeForwardOpen + SendUnitData、会话句柄校验），**没有接进 `uic sim`**——所以
 `examples/eip-cip-loopback.json` 目前是「字段齐全、能过 check」的示例，直接跑需要自备一台
 CIP 从站或按该示例起进程内从站。
 

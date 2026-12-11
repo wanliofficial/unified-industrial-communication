@@ -361,8 +361,10 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 ### EtherNet/IP + CIP 通道（主站）
 
 `protocol: "ethernet-ip-cip"` 表示网关作为主站，走 EtherNet/IP 封装 + CIP 显式报文。
-`transport` 取 `tcp`，`port` 填 **44818**（EtherNet/IP 显式信息端口）。UDP 2222 只用于
-UCMM 裸 CIP 报文（本项目约定，见下文）。
+**通道**的 `transport` 取 `tcp`，`port` 填 **44818**（EtherNet/IP 显式信息端口）；`udpPort`
+只用于 UCMM 裸 CIP 报文（本项目约定，见下文）。**设备标签**里的 `transport` 是另一件事：
+它在 `unconnected`（默认，SendRRData）与 `connected`（ForwardOpen + SendUnitData）之间选
+CIP 显式信息的承载方式——两者都仍是轮询，不是 Class 1 I/O 订阅。
 
 ```json
 {
@@ -386,6 +388,9 @@ UCMM 裸 CIP 报文（本项目约定，见下文）。
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `dialect` | `auto` | `symbolic` / `file` / `auto`；决定 `addressName` 交给哪个解析器 |
+| `transport` | `unconnected` | `unconnected`（SendRRData）或 `connected`（ForwardOpen/LargeForwardOpen + SendUnitData）；非法值按 `address` 拒绝 |
+| `slot` | `0` | 背板槽号 0..255；`connected` 时用 Port Segment 经背板到该槽，0 = 本地控制器 |
+| `largePacket` | `false` | `connected` 时先协商 LargeForwardOpen（4000B）；设备拒绝（status `0x08`）自动回退标准 500B；`unconnected` 下不生效 |
 | `udpPort` | `2222` | UCMM（裸 CIP 报文）目标端口；只影响驱动暴露的 `SendUcmmAsync` 路径，不影响周期采集 |
 
 点位地址 `addressName` 分三类，**具体用哪一类由设备方言与写法决定**：
@@ -395,6 +400,7 @@ UCMM 裸 CIP 报文（本项目约定，见下文）。
 | `Motor1.Run` | symbolic | 控制器标签；点号分段，支持数组下标 `Motor1.Temps[3]` |
 | `N7:0` | file | PLC-5/SLC 500 文件地址：`<文件号>:<元素>[.<成员>]`，如 `F8:1`、`T4:2.ACC` |
 | `object:1:1:3` | 任意 | 对象属性：`object:<class>:<instance>:<attribute>`（十进制的正整数） |
+| `Motor1.Run.0` | symbolic | 位地址：末尾纯数字段是位号（0..255），编码成 BitSegment；`Motor1.Run.DN` 这类助记位名仍是普通符号段 |
 
 `dialect: "auto"`（默认）按形态猜：**有冒号**判文件方言，其余判符号方言。文件数组
 （`N7[3]`）剥掉下标后只剩文件号、与符号标签形态无法可靠区分，因此**必须显式写
@@ -416,20 +422,34 @@ UCMM 裸 CIP 报文（本项目约定，见下文）。
 
 **数组**：元素数可以写在地址里（`Motor1.Temps[3]`），也可以写在点位 `count`（`count: 3`），
 两者等价；**两处都写且不相等**即自相矛盾，驱动在发帧前报 `address_error` 并点名 `count`。
-单次读/写超过 500 个元素会按 `address_error` 拒绝——v1 不做分片读写，也不静默截断。
+超过 500 个元素自动走分片读/写（ReadTagFragmented/WriteTagFragmented），不再拒绝。
+
+**批量读**：一次 `ReadAsync` 里的多个标签会打进一条 MultipleService（按协商包预算切批、
+同一标签的重复点位只读一次），逐项状态各自落质量；从站回 `0x06` partial transfer 时降级
+单读、仍不足再分片。
+
+**位写**：`Motor1.Run.0` 这类位地址的写走 ReadModifyWrite（只置目标位、保留其余位，
+不是整字覆盖）。
+
+**UDT 结构体**：结构体点位把 `dataType` 写成 `none`，驱动按回包 `0x02A0` 句柄取模板后
+解码成结构值。结构值直接经 `EipCipDaq.ReadAsync`/`WriteAsync` 取 `ValueStruct`，
+`DaqSession` 不承载结构体（按成员名取值）。
+
+**变量浏览**：`EipCipBrowser` 提供在线 Symbol Object 枚举（`.OnlineTree`）与离线 `.acd`
+解析（`.OfflineTree`），并给身份短名；它是低频诊断动作，不进逐轮采集接口。
 
 **对象属性只读**：`GetAttributesSingle` 的回包不带类型码，类型只能由 `dataType` 声明；
 因此驱动要求回包字节数**恰好等于** `元素数 × 宽度`（`object:1:1:7` 是 32 字节的
 `product_name`，配 `uint16` 会被宽度挡下）。写对象属性（`SetAttributeSingle`）不支持。
 
-**明确不支持**：Class 1 I/O 与 RPI 周期采样、Connected 传输、结构体/定长字符串、
-多维数组、`Slot` 背板路由、写对象属性；8 位有符号 `SINT` 没有对应的 `dataType`
-（8 位无符号用 `byte`，CIP 上是 USINT）。协议细节见
-[protocol-status.md](protocol-status.md) §2.6。
+**明确不支持**：Class 1 I/O 与 RPI 周期采样、CIP Security、多维数组、写对象属性，以及
+标量 CIP STRING 解码；8 位有符号 `SINT` 没有对应的 `dataType`（8 位无符号用 `byte`，
+CIP 上是 USINT）。协议细节见 [protocol-status.md](protocol-status.md) §2.6。
 
-**从站只在进程内**：`Uic.Sim.EipCip` 是回环自测用的 TCP + UDP 从站，**没有接进
-`uic sim`**（与 MC 3E 不同）。`examples/eip-cip-loopback.json` 是按本节写法给出的完整示例，
-能过 `check`；要真跑起来需要自备 CIP 从站，或在测试里按该示例起进程内从站
+**从站只在进程内**：`Uic.Sim.EipCip` 是回环自测用的 TCP + UDP 从站（MultipleService、
+分片、掩码写、模板与符号列表、ForwardOpen + SendUnitData），**没有接进 `uic sim`**
+（与 MC 3E 不同）。`examples/eip-cip-loopback.json` 是按本节写法给出的完整示例，能过
+`check`；要真跑起来需要自备 CIP 从站，或在测试里按该示例起进程内从站
 （见 `tests/Uic.Tests/EipCip/EipCipLoopbackTests.cs`）。
 
 ### FINS 通道（主站）
