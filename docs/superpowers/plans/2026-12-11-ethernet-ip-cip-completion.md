@@ -239,8 +239,8 @@ eip/identity_short_description_fallback
 ```
 
 - 0x55 回包：`u16 count` + 每项 `u16 typeCode + u16 instanceId + u16 nameLen + name` + `u16 externalAccess`；断言 `CipSymbolNode.FullName/Name/InstanceId/TypeCode/Access`，属性集 `{1,2,3,5,6,8,10}` 的解析对缺失属性容错（缺 10 → `Unknown`，不抛）。
-- `ParseExternalAccess`：`0=None / 1=ReadOnly / 2=ReadWrite`，其它值 `Unknown`（不得把未知当 ReadWrite）。
-- `CipSymbolTree.Add`：`A.B.C` 自动建 `A`、`A.B` 父节点并保持 `Loaded` 语义；`ChildrenOf("A")` 返回 `B`；重复 Add 抛 `DriverException`（不静默覆盖）。
+- `ParseExternalAccess`：`0=ReadWrite / 2=ReadOnly / 3=None`，`1/255/其它=Unknown`（不得把未知猜成 ReadWrite/ReadOnly）。
+- `CipSymbolTree.Add`：`A.B.C` 自动建 `A`、`A.B` 占位父节点（`Loaded=false`）；真实父节点后到会替换占位并迁移子节点；重复 Add 用后到节点替换（同一父下不出现两份）。
 - CRC 反查：`CipSymbolRegistry.Register(node)` 后 `TryResolveByCrc/TryResolveByName` 命中；`Clear()` 后不命中。
 - `CipIdentity.ShortDescription`：已知 vendor/device type 返回友好名；未知 code 回退 `"Vendor 0x…"`/`"Device 0x…"` 风格且不抛。
 
