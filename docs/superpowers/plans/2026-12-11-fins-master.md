@@ -205,7 +205,7 @@ Expected: 0101/0102 golden 与响应校验测试通过。
 46494E530000000C000000000000000000000000
 ```
 
-fixture 回 command `0x00000001`、allocated client node `0xC8`、server node `0x21`；普通 FINS frame 用 command `0x00000002` 封装并要求 response command `0x00000003`。
+fixture 回 command `0x00000001`、allocated client node `0xC8`、server node `0x21`；普通 FINS frame 请求与响应都用 command `0x00000002` 封装，`0x00000003` 只表示 Frame Send Error Notification（error code 非 0，无 FINS payload）。
 
 - [ ] **Step 2: 实现无 I/O 的 TCP frame codec**
 
@@ -389,7 +389,7 @@ TCP partial-read 测试对握手 request frame 分两次 `NetworkStream.WriteAsy
 
 - [ ] **Step 2: 实现双 transport server**
 
-`FinsSlaveServer.Start(port, model)` 在 loopback 同一数字端口分别启动 `FinsTcpSlaveServer` 与 `FinsUdpSlaveServer`；`port=0` 时先绑定 TCP 获取实际端口，再让 UDP 绑定同一端口。TCP adapter 要求先接 node-address command 0、回 command 1（server node 取 `model.NodeAddress`），再接 command 2 FINS frame 并回 command 3；UDP adapter 每个 datagram 直接交给 handler（response source node 同样取 model）。Aggregate 的 `Port` 返回两种 transport 共用的端口；Shutdown 取消 accept/receive 并 await 所有 client tasks。
+`FinsSlaveServer.Start(port, model)` 在 loopback 同一数字端口分别启动 `FinsTcpSlaveServer` 与 `FinsUdpSlaveServer`；`port=0` 时先绑定 TCP 获取实际端口，再让 UDP 绑定同一端口。TCP adapter 要求先接 node-address command 0、回 command 1（server node 取 `model.NodeAddress`），再接 command 2 FINS frame 并用 command 2 回 FINS response（解析失败时回 command 3 error notification）；UDP adapter 每个 datagram 直接交给 handler（response source node 同样取 model）。Aggregate 的 `Port` 返回两种 transport 共用的端口；Shutdown 取消 accept/receive 并 await 所有 client tasks。
 
 - [ ] **Step 3: 跑 slave TCP/UDP tests 转绿**
 
