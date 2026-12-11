@@ -61,6 +61,7 @@ CipBatchCodecTests.Register(tests);
 ValueStructTests.Register(tests);
 CipStructCodecTests.Register(tests);
 CipSymbolTreeTests.Register(tests);
+AcdArchiveTests.Register(tests);
 CipMessageTests.Register(tests);
 EipDriverTests.Register(tests);
         EipSlaveTests.Register(tests);
