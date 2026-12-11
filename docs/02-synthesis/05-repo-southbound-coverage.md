@@ -289,3 +289,5 @@
 4. 以 `internal/driver/` 的 43 个注册驱动为基线判定“已支持/未支持”。
 
 原始产物：`/tmp/opencode/dir_result.json`、`scan_result.json`、`scan_targets.txt`、`scan_missing.txt`、`repos.txt`。
+
+> **补充视角（2026-12-12）**：商业网关 [ThingsGateway](https://runtime.thingsgateway.cn/docs/)「PLC 与控制器」章节的逐条对照见 `06-thingsgateway-plc-coverage.md`，及两份协议深研 `thingsgateway-plc-deepdive-rockwell.md` / `thingsgateway-plc-deepdive-lsge-yokogawa.md`。其中把 DF1/PCCC 标为「有公开一手规范、可重开评估」（见 `06` §4）。
