@@ -56,6 +56,7 @@ McLoopbackTests.Register(tests);
 McSimModeTests.Register(tests);
 EipAddressTests.Register(tests);
 EipCodecTests.Register(tests);
+EipConnectionCodecTests.Register(tests);
 CipMessageTests.Register(tests);
 EipDriverTests.Register(tests);
         EipSlaveTests.Register(tests);
