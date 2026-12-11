@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Uic.Codec.Fins;
 using Uic.Driver;
 
@@ -20,6 +21,9 @@ internal static class FinsCodecTests
     private const string ReadBitRequest = "800002002100000A007B0101300064030001";
     private const string WriteWordRequest = "800002002100000A007B01028200640000011234";
 
+    private const string TcpNodeAddressRequest = "46494E530000000C000000000000000000000000";
+    private const string TcpNodeAddressResponse = "46494E53000000100000000100000000000000C800000021";
+
     public static void Register(List<TestCase> tests)
     {
         tests.Add(new TestCase("fins/read_word_request_frame_udp", ReadWordRequestFrame));
@@ -28,6 +32,9 @@ internal static class FinsCodecTests
         tests.Add(new TestCase("fins/response_checks_sid_command_and_length", ResponseChecksSidCommandAndLength));
         tests.Add(new TestCase("fins/request_guards_reject_bad_count_and_data", RequestGuardsRejectBadCountAndData));
         tests.Add(new TestCase("fins/end_codes_map_to_error_kinds", EndCodesMapToErrorKinds));
+        tests.Add(new TestCase("fins/tcp_node_address_send_frame", TcpNodeAddressSendFrame));
+        tests.Add(new TestCase("fins/tcp_node_address_send_response_allocates_nodes", TcpNodeAddressSendResponseAllocatesNodes));
+        tests.Add(new TestCase("fins/tcp_frame_validates_length_and_command", TcpFrameValidatesLengthAndCommand));
     }
 
     private static Task ReadWordRequestFrame(TestContext t)
@@ -169,6 +176,113 @@ internal static class FinsCodecTests
         t.Contains(FinsEndCode.Describe(0x1101), "area", "0x1101 names the area code");
         t.Contains(FinsEndCode.Describe(0x2002), "protect", "0x2002 names protection");
         t.Contains(FinsEndCode.Describe(0x0401), "0x0401", "unknown codes keep the raw value");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TcpNodeAddressSendFrame(TestContext t)
+    {
+        var auto = FinsTcpFrame.BuildNodeAddressSend(clientNode: 0);
+        t.Equal(TcpNodeAddressRequest, Convert.ToHexString(auto), "auto-assigned node request");
+        t.Equal(20, auto.Length, "node request frame length");
+
+        // 固定节点时 payload 里的 4 字节大端值随之改变，length 字段不变。
+        var fixedNode = FinsTcpFrame.BuildNodeAddressSend(0x0A);
+        t.Equal("46494E530000000C00000000000000000000000A", Convert.ToHexString(fixedNode),
+            "fixed node request");
+
+        var envelope = FinsTcpFrame.Build(
+            FinsTcpFrame.CommandFrameSend, 0, new byte[] { 0x01, 0x02, 0x03 });
+        t.Equal("46494E530000000B0000000200000000010203", Convert.ToHexString(envelope),
+            "length counts everything after the magic/length prefix");
+
+        var tooBig = t.Throws<DriverException>(
+            () => FinsTcpFrame.BuildNodeAddressSend(255), "node above 254");
+        t.Equal(ErrorKind.Address, tooBig.Kind, "invalid node is an address error");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TcpNodeAddressSendResponseAllocatesNodes(TestContext t)
+    {
+        var response = FinsTcpFrame.BuildNodeAddressResponse(clientNode: 0xC8, serverNode: 0x21);
+        t.Equal(TcpNodeAddressResponse, Convert.ToHexString(response), "allocated node response");
+        t.Equal(24, response.Length, "node response frame length");
+
+        var (client, server) = FinsTcpFrame.ParseNodeAddressResponse(response);
+        t.Equal(0xC8u, client, "allocated client node");
+        t.Equal(0x21u, server, "server node");
+
+        var packet = FinsTcpFrame.Parse(response);
+        t.Equal(FinsTcpFrame.CommandNodeAddressSendServer, packet.Command, "node response command");
+        t.Equal(0u, packet.ErrorCode, "node response has no error");
+        t.Equal(8, packet.Payload.Length, "node response payload is two node addresses");
+
+        // 节点响应必须是 command 1：普通 frame send 即使带 8 字节载荷也不能当节点响应。
+        var wrongCommand = FinsTcpFrame.Build(FinsTcpFrame.CommandFrameSend, 0, new byte[8]);
+        var wrongCommandEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.ParseNodeAddressResponse(wrongCommand),
+            "frame send is not a node response");
+        t.Equal(ErrorKind.Protocol, wrongCommandEx.Kind, "wrong node-response command is a protocol error");
+
+        var failed = FinsTcpFrame.Build(
+            FinsTcpFrame.CommandNodeAddressSendServer, 0x00000001, new byte[8]);
+        var failedEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.ParseNodeAddressResponse(failed), "a node error response is rejected");
+        t.Equal(ErrorKind.Protocol, failedEx.Kind, "node error is a protocol error");
+
+        var shortPayload = FinsTcpFrame.Build(
+            FinsTcpFrame.CommandNodeAddressSendServer, 0, new byte[4]);
+        var shortEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.ParseNodeAddressResponse(shortPayload),
+            "a 4-byte node response cannot carry both nodes");
+        t.Equal(ErrorKind.Protocol, shortEx.Kind, "short node payload is a protocol error");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TcpFrameValidatesLengthAndCommand(TestContext t)
+    {
+        var fins = FinsMessage.BuildMemoryAreaRead(
+            Sid, TargetNode, SourceNode, FinsAddress.From(AddressText.Parse("DM:100")), count: 1);
+        var frame = FinsTcpFrame.Build(FinsTcpFrame.CommandFrameSend, 0, fins);
+
+        var packet = FinsTcpFrame.Parse(frame);
+        t.Equal(FinsTcpFrame.CommandFrameSend, packet.Command, "frame send command");
+        t.Equal(0u, packet.ErrorCode, "normal frame has no error");
+        t.Equal(ReadWordRequest, Convert.ToHexString(packet.Payload), "payload is the verbatim FINS frame");
+
+        // Frame Send Error Notification：command 3、非 0 error、没有 FINS payload。
+        var notification = FinsTcpFrame.Build(
+            FinsTcpFrame.CommandFrameSendError, 0x00000001, ReadOnlySpan<byte>.Empty);
+        var notified = FinsTcpFrame.Parse(notification);
+        t.Equal(FinsTcpFrame.CommandFrameSendError, notified.Command, "error notification command");
+        t.Equal(1u, notified.ErrorCode, "error notification keeps the error code");
+        t.Equal(0, notified.Payload.Length, "error notification carries no FINS payload");
+
+        var tooShort = frame[..15].ToArray();
+        var shortEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.Parse(tooShort), "15 bytes is below the 16-byte header");
+        t.Equal(ErrorKind.Protocol, shortEx.Kind, "short frame is a protocol error");
+
+        var badMagic = (byte[])frame.Clone();
+        badMagic[0] = (byte)'X';
+        var magicEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.Parse(badMagic), "magic must be FINS");
+        t.Equal(ErrorKind.Protocol, magicEx.Kind, "bad magic is a protocol error");
+
+        // length 字段必须等于 magic+length 之后实际字节数（含 command/error）。
+        var small = (byte[])frame.Clone();
+        BinaryPrimitives.WriteUInt32BigEndian(small.AsSpan(4), (uint)(small.Length - 16));
+        var smallEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.Parse(small), "payload-only length is wrong");
+        t.Equal(ErrorKind.Protocol, smallEx.Kind, "undersized length is a protocol error");
+
+        var large = (byte[])frame.Clone();
+        BinaryPrimitives.WriteUInt32BigEndian(large.AsSpan(4), (uint)(large.Length - 7));
+        var largeEx = t.Throws<DriverException>(
+            () => FinsTcpFrame.Parse(large), "declared length above the frame is wrong");
+        t.Equal(ErrorKind.Protocol, largeEx.Kind, "oversized length is a protocol error");
 
         return Task.CompletedTask;
     }
