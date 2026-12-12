@@ -50,6 +50,12 @@ public sealed record CliOptions
     /// </summary>
     public int SimAdsPort { get; init; } = 48898;
 
+    /// <summary>
+    /// sim 模式内置 IEC 60870-5-104 从站端口。默认 2404 就是 104 的 IANA 注册端口；
+    /// 仿真时若与本机网关或另一仿真实例冲突，用 <c>--iec104-port</c> 换一个即可。
+    /// </summary>
+    public int SimIec104Port { get; init; } = 2404;
+
     public bool Verbose { get; init; }
 
     public const string Usage = """
@@ -57,7 +63,7 @@ public sealed record CliOptions
 
         用法:
           uic run   [--config <file>] [--data <dir>] [--listen <host:port>] [--web <dir>] [-v]
-          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--fins-port <fins-port>] [--ads-port <ads-port>] [--data <dir>] [--listen <host:port>] [-v]
+          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--fins-port <fins-port>] [--ads-port <ads-port>] [--iec104-port <iec104-port>] [--data <dir>] [--listen <host:port>] [-v]
           uic check [--config <file>]
           uic secret keygen [--out <file>]          # 生成 32 字节密封密钥（0600）
           uic secret seal [--key-file <file>]       # 从 stdin 读明文，输出 enc:v1:...
@@ -77,6 +83,7 @@ public sealed record CliOptions
           --mc-port <n>     sim 模式内置 MC 3E 从站端口，默认 15000
           --fins-port <n>   sim 模式内置 FINS 从站端口（TCP 与 UDP 共用），默认 9601
           --ads-port <n>    sim 模式内置 ADS/AMS 从站端口，默认 48898
+          --iec104-port <n> sim 模式内置 IEC 60870-5-104 从站端口，默认 2404
           --out <file>      keygen 的密钥输出路径；缺省时打印到 stdout
           --key-file <file> seal 使用的密钥文件（缺省读 UIC_SECRET_KEY / UIC_SECRET_KEY_FILE）
           --user <id>       user 子命令要操作的账号
@@ -107,6 +114,7 @@ public sealed record CliOptions
         var mcPort = 15000;
         var finsPort = 9601;
         var adsPort = 48898;
+        var iec104Port = 2404;
         var verbose = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -205,6 +213,10 @@ public sealed record CliOptions
                     adsPort = int.TryParse(Next(args, ref i, arg), out var ap) ? ap : adsPort;
                     break;
 
+                case "--iec104-port":
+                    iec104Port = int.TryParse(Next(args, ref i, arg), out var ip) ? ip : iec104Port;
+                    break;
+
                 default:
                     if (arg.StartsWith("--config=", StringComparison.Ordinal)) config = arg["--config=".Length..];
                     else if (arg.StartsWith("--data=", StringComparison.Ordinal)) data = arg["--data=".Length..];
@@ -223,6 +235,8 @@ public sealed record CliOptions
                         finsPort = int.TryParse(arg["--fins-port=".Length..], out var fp2) ? fp2 : finsPort;
                     else if (arg.StartsWith("--ads-port=", StringComparison.Ordinal))
                         adsPort = int.TryParse(arg["--ads-port=".Length..], out var ap2) ? ap2 : adsPort;
+                    else if (arg.StartsWith("--iec104-port=", StringComparison.Ordinal))
+                        iec104Port = int.TryParse(arg["--iec104-port=".Length..], out var ip2) ? ip2 : iec104Port;
 
                     // 拼错的子命令或选项必须立刻失败。
                     // 静默忽略的后果是 `uic simm` 被当成 `uic run` 起了一个网关：
@@ -250,6 +264,7 @@ public sealed record CliOptions
             SimMcPort = mcPort,
             SimFinsPort = finsPort,
             SimAdsPort = adsPort,
+            SimIec104Port = iec104Port,
             Verbose = verbose,
         };
     }

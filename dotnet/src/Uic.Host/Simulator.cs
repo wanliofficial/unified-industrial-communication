@@ -4,11 +4,13 @@ using System.Net;
 using Microsoft.Extensions.Logging;
 using Uic.Codec.Bacnet;
 using Uic.Codec.Fins;
+using Uic.Codec.Iec104;
 using Uic.Codec.Mitsubishi;
 using Uic.Domain;
 using Uic.Driver;
 using Uic.Sim.Bacnet;
 using Uic.Sim.Fins;
+using Uic.Sim.Iec104;
 using Uic.Sim.Mitsubishi;
 using Uic.Sim.Modbus;
 using Uic.Sim.S7;
@@ -18,17 +20,19 @@ namespace Uic.Host;
 
 /// <summary>
 /// 内置模拟现场：Modbus TCP 从站 + S7 从站 + BACnet/IP 从站 + MC 3E 从站 +
-/// FINS（TCP/UDP）从站 + ADS/AMS 从站 + 数据泵。
+/// FINS（TCP/UDP）从站 + ADS/AMS 从站 + IEC 60870-5-104 从站 + 数据泵。
 ///
 /// 它的价值在于「一条命令就能看到完整链路」——主站连的是真实网络、走的是真实
 /// 协议帧、经真实编解码，只是对端换成了同进程的内存模型。比任何 mock 都更接近现场。
 ///
-/// 五种从站同时起：Modbus、S7、BACnet、MC 3E 与 FINS 的地址模型互不相同（寄存器序号 /
-/// 字节偏移 / 对象+属性 / 软元件 / 内存区+字位），合成一个模型只会让各边的点位互相迁就。
-/// 分开五套内存更诚实。
+/// 七种从站同时起：Modbus、S7、BACnet、MC 3E、FINS、ADS 与 IEC 104 的地址模型互不相同
+/// （寄存器序号 / 字节偏移 / 对象+属性 / 软元件 / 内存区+字位 / 符号 / IOA），合成一个模型
+/// 只会让各边的点位互相迁就。分开七套内存更诚实。
 ///
 /// FINS 一个模型同时服务 TCP 与 UDP：两种传输在 FINS 里只差最外层封装，内存区语义
 /// 完全一致；分成两套反而会让「同一份示例配置走两条链路」读到不同的值。
+/// IEC 104 同样一模型一端口：APDU 直接承载于 TCP，与前面那些「分帧+握手」的协议不是一类，
+/// 但它的价值同样是「一条命令看到完整闭环」——示例配置一条通道指向它，开箱即可读到。
 /// </summary>
 public sealed class Simulator : IAsyncDisposable
 {
@@ -38,6 +42,7 @@ public sealed class Simulator : IAsyncDisposable
     private readonly McSlaveModel _mcModel;
     private readonly FinsSlaveModel _finsModel;
     private readonly AdsSlaveModel _adsModel;
+    private readonly Iec104SlaveModel _iec104Model;
     private readonly object _gate = new();
     private readonly ModbusTcpSlaveServer _server;
     private readonly S7TcpSlaveServer _s7Server;
@@ -45,6 +50,7 @@ public sealed class Simulator : IAsyncDisposable
     private readonly McTcpSlaveServer _mcServer;
     private readonly FinsSlaveServer _finsServer;
     private readonly AdsSlaveServer _adsServer;
+    private readonly Iec104SlaveServer _iec104Server;
     private readonly CancellationTokenSource _cts = new();
     private readonly ILogger _log;
     private readonly TimeSpan _period;
@@ -54,7 +60,7 @@ public sealed class Simulator : IAsyncDisposable
 
     public Simulator(
         int port, int s7Port, int bacnetPort, int mcPort, int finsPort, ILogger log,
-        TimeSpan? period = null, int adsPort = 0)
+        TimeSpan? period = null, int adsPort = 0, int iec104Port = 0)
     {
         _log = log;
         _period = period ?? TimeSpan.FromSeconds(1);
@@ -64,6 +70,7 @@ public sealed class Simulator : IAsyncDisposable
         _mcModel = new McSlaveModel();
         _finsModel = new FinsSlaveModel();
         _adsModel = new AdsSlaveModel();
+        _iec104Model = new Iec104SlaveModel();
 
         Seed();
         SeedS7();
@@ -71,6 +78,7 @@ public sealed class Simulator : IAsyncDisposable
         SeedMc();
         SeedFins();
         SeedAds();
+        SeedIec104();
 
         _server = new ModbusTcpSlaveServer(IPAddress.Loopback, port, _model, _gate);
         _s7Server = new S7TcpSlaveServer(IPAddress.Loopback, s7Port, _s7Model);
@@ -78,11 +86,13 @@ public sealed class Simulator : IAsyncDisposable
         _mcServer = new McTcpSlaveServer(IPAddress.Loopback, mcPort, _mcModel);
         _finsServer = FinsSlaveServer.Start(finsPort, _finsModel);
         _adsServer = new AdsSlaveServer(IPAddress.Loopback, adsPort, _adsModel);
+        _iec104Server = Iec104SlaveServer.Start(iec104Port, _iec104Model);
         Port = port;
         S7Port = s7Port;
         BacnetPort = _bacnetServer.Port;
         FinsPort = _finsServer.Port;
         AdsPort = adsPort;
+        Iec104Port = _iec104Server.Port;
     }
 
     public int Port { get; }
@@ -104,12 +114,19 @@ public sealed class Simulator : IAsyncDisposable
 
     /// <summary>ADS/AMS 从站的实际监听端口；构造时传 0 时由系统分配，<see cref="Start"/> 后才是真实值。</summary>
     public int AdsPort { get; private set; }
+
+    /// <summary>
+    /// IEC 60870-5-104 从站的实际监听端口。构造时传 0 时由系统分配，<see cref="Start"/> 后
+    /// 才是真实值——用例靠它把示例配置的 104 通道指到从站上。
+    /// </summary>
+    public int Iec104Port { get; private set; }
     public ModbusSlaveModel Model => _model;
     public S7SlaveModel S7Model => _s7Model;
     public BacnetSlaveModel BacnetModel => _bacnetModel;
     public McSlaveModel McModel => _mcModel;
     public FinsSlaveModel FinsModel => _finsModel;
     public AdsSlaveModel AdsModel => _adsModel;
+    public Iec104SlaveModel Iec104Model => _iec104Model;
 
     public void Start()
     {
@@ -119,6 +136,8 @@ public sealed class Simulator : IAsyncDisposable
         McPort = _mcServer.Port;
         _adsServer.Start();
         AdsPort = _adsServer.Port;
+        _iec104Server.Start();
+        Iec104Port = _iec104Server.Port;
         _pump = Task.Run(() => PumpAsync(_cts.Token));
         _log.LogInformation("modbus slave listening on 127.0.0.1:{Port}", Port);
         _log.LogInformation("s7 slave listening on 127.0.0.1:{Port}", S7Port);
@@ -126,6 +145,7 @@ public sealed class Simulator : IAsyncDisposable
         _log.LogInformation("mc 3e slave listening on 127.0.0.1:{Port}", McPort);
         _log.LogInformation("fins slave listening on 127.0.0.1:{Port} (tcp+udp)", FinsPort);
         _log.LogInformation("ads slave listening on 127.0.0.1:{Port} (ams/tcp)", AdsPort);
+        _log.LogInformation("iec 104 slave listening on 127.0.0.1:{Port} (iec104)", Iec104Port);
     }
 
     private void Seed()
@@ -213,6 +233,20 @@ public sealed class Simulator : IAsyncDisposable
     }
 
     /// <summary>
+    /// IEC 60870-5-104 的演示内存：IOA 1 是运行状态（单点 M_SP_NA_1）、IOA 2 是温度
+    /// （短浮点 M_ME_NC_1）、IOA 3 是计数（短浮点承载原始 UInt32）、IOA 4 是压力。
+    /// 与 DemoConfig 的 iec104-1 设备点位一一对应（addressName=<c>1:IOA</c>）。
+    /// 温度/压力/计数走同一条正弦脉搏，与前面六条链路同源。
+    /// </summary>
+    private void SeedIec104()
+    {
+        _iec104Model.SeedSinglePoint(1, on: false);
+        _iec104Model.SeedMeasuredFloat(2, 55.5f);
+        _iec104Model.SeedMeasuredUInt32(3, 0);
+        _iec104Model.SeedMeasuredFloat(4, 101.25f);
+    }
+
+    /// <summary>
     /// ADS 的演示符号：温度/压力是 Float32、计数是 UInt32、运行状态是 BOOL。
     /// 与 DemoConfig 的 ads-1 点位一一对应。值按 PLC 原生小端存放，主站用 DCBA 还原。
     /// </summary>
@@ -241,6 +275,15 @@ public sealed class Simulator : IAsyncDisposable
         _adsModel.SeedFloat("MAIN.Pressure", (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45)));
         _adsModel.SeedUInt32("MAIN.Counter", (uint)_counter);
         _adsModel.SeedBool("MAIN.Running", _counter % 20 < 3);
+    }
+
+    /// <summary>IEC 104 侧同一份脉搏：七条链路读到的温度/压力/计数必须同源。</summary>
+    private void PumpIec104(double t)
+    {
+        _iec104Model.SeedSinglePoint(1, _counter % 20 < 3);
+        _iec104Model.SeedMeasuredFloat(2, (float)(55.5 + 30 * Math.Sin(2 * Math.PI * t / 30)));
+        _iec104Model.SeedMeasuredUInt32(3, (uint)_counter);
+        _iec104Model.SeedMeasuredFloat(4, (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45)));
     }
 
     /// <summary>按区名 + 字地址（可选位）构造 FINS 地址，省掉每处 PointAddress 中转。</summary>
@@ -292,6 +335,9 @@ public sealed class Simulator : IAsyncDisposable
 
                 // ADS 侧同样跟这条脉搏：六条链路读到的温度必须同源。
                 PumpAds(t);
+
+                // IEC 104 侧同样跟这条脉搏：七条链路读到的温度必须同源。
+                PumpIec104(t);
             }
 
             try { await Task.Delay(period, ct).ConfigureAwait(false); }
@@ -379,6 +425,7 @@ public sealed class Simulator : IAsyncDisposable
         await _mcServer.DisposeAsync().ConfigureAwait(false);
         await _finsServer.DisposeAsync().ConfigureAwait(false);
         await _adsServer.DisposeAsync().ConfigureAwait(false);
+        await _iec104Server.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
     }
 }

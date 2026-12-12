@@ -90,6 +90,8 @@ Iec104BasicsTests.Register(tests);
 Iec104LoopbackTests.Register(tests);
 Iec104ReadTests.Register(tests);
 Iec104WriteTests.Register(tests);
+Iec104SlaveTests.Register(tests);
+Iec104SimModeTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);

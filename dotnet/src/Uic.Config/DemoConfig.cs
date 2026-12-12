@@ -17,6 +17,7 @@ public static class DemoConfig
     /// <paramref name="enableLocalMc"/> 为 true 时启用指向本机 15000 的 MC 3E 设备，
     /// <param name="enableLocalFins"/> 为 true 时启用指向本机 9601 的 FINS 设备（TCP 与 UDP 各一条），
     /// <paramref name="enableLocalAds"/> 为 true 时启用指向本机 48898 的 ADS/AMS 设备，
+    /// <paramref name="enableLocalIec104"/> 为 true 时启用指向本机 2404 的 IEC 60870-5-104 设备，
     /// 供 <c>uic sim</c> 使用：模拟从站与采集主站跑在同一个进程里，开箱即可看到完整闭环。
     /// </summary>
     public static ConfigDocument Build(
@@ -31,11 +32,13 @@ public static class DemoConfig
         bool enableLocalFins = false,
         int finsPort = 9601,
         bool enableLocalAds = false,
-        int adsPort = 48898) => new()
+        int adsPort = 48898,
+        bool enableLocalIec104 = false,
+        int iec104Port = 2404) => new()
     {
         SchemaVersion = 1,
         Site = "demo-site",
-        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 / BACnet / MC 3E / FINS 设备",
+        Description = "开箱即用的示例配置：一台虚拟设备 + 本机 Modbus TCP / S7 / BACnet / MC 3E / FINS / ADS / IEC 104 设备",
         Channels = new List<Channel>
         {
             new()
@@ -130,6 +133,19 @@ public static class DemoConfig
                 Transport = "tcp",
                 Host = "127.0.0.1",
                 Port = adsPort,
+                Timeout = TimeSpan.FromSeconds(2),
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                MaxConcurrency = 1,
+            },
+            new()
+            {
+                Id = "iec104-tcp-1",
+                Name = "本机 IEC 60870-5-104",
+                // IEC 104 的 APDU 直接承载于 TCP（0x68+长度自定界），没有 TPKT/COTP。
+                Protocol = "iec104",
+                Transport = "tcp",
+                Host = "127.0.0.1",
+                Port = iec104Port,
                 Timeout = TimeSpan.FromSeconds(2),
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 MaxConcurrency = 1,
@@ -540,6 +556,58 @@ public static class DemoConfig
                         // BOOL 在 ADS 里按 2 字节对齐存放，解码只看非零。
                         AddressName = "MAIN.Running",
                         DataType = DataType.Bool,
+                    },
+                },
+            },
+            new()
+            {
+                Id = "iec104-1",
+                Name = "本机 IEC 104 从站",
+                ChannelId = "iec104-tcp-1",
+                Enabled = enableLocalIec104,
+                Interval = TimeSpan.FromMilliseconds(500),
+                UnitId = 1,
+                Timeout = TimeSpan.FromSeconds(2),
+                FailureThreshold = 3,
+                RecoverInterval = TimeSpan.FromSeconds(10),
+                // 每点一个 IOA，地址写成 ca:ioa（CA=1）。IEC 104 无位寻址，值字节序为
+                // Mode 1（小端在前），驱动侧映射到 DataFormat.DCBA 交给 ValueCodec。
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "iec104-running",
+                        Name = "运行状态",
+                        // 单点 M_SP_NA_1（type 1），值在 SIQ 的 bit0。
+                        AddressName = "1:1",
+                        DataType = DataType.Bool,
+                    },
+                    new()
+                    {
+                        Id = "iec104-temp",
+                        Name = "温度",
+                        // 短浮点 M_ME_NC_1（type 13），float32 小端 + QDS。
+                        AddressName = "1:2",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.DCBA,
+                        Unit = "°C",
+                    },
+                    new()
+                    {
+                        Id = "iec104-counter",
+                        Name = "计数",
+                        // 同样承载在 type 13 的 4 字节体里，按 UInt32 解出原始计数。
+                        AddressName = "1:3",
+                        DataType = DataType.UInt32,
+                        ByteOrder = DataFormat.DCBA,
+                    },
+                    new()
+                    {
+                        Id = "iec104-pressure",
+                        Name = "压力",
+                        AddressName = "1:4",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.DCBA,
                     },
                 },
             },

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Uic.Codec.Iec104;
@@ -6,7 +5,8 @@ using Uic.Codec.Iec104;
 namespace Uic.Sim.Iec104;
 
 /// <summary>
-/// IEC 104 从站 TCP 适配器（最小实现）：回环测试需要的 STARTDT/STOPDT/TESTFR 与总召唤快照。
+/// IEC 104 从站 TCP 适配器：分帧 / 序号 / 写回 / 断开。协议语义全在
+/// <see cref="Iec104SlaveHandler"/> 纯函数里，本类只把字节交给它、再把响应序列写回 TCP。
 ///
 /// APDU 直接承载于 TCP 字节流，按「起始字节 0x68 + 1 字节长度」自定界，**没有 TPKT/COTP**；
 /// 每条连接按顺序读帧，分片写会被拼回，不做「一次 read 等于一帧」的假设。
@@ -76,10 +76,33 @@ public sealed class Iec104SlaveServer : IAsyncDisposable
             client.NoDelay = true;
             Interlocked.Increment(ref _connections);
             var stream = client.GetStream();
+            var handler = new Iec104SlaveHandler(_model);
 
             // 每条连接一套独立的 N(S)/N(R)：重连后序号归零，不继承上一条连接的计数。
             var sendSeq = 0;
             var recvSeq = 0;
+
+            async Task<bool> WriteResponseAsync(Iec104SlaveResponse response)
+            {
+                switch (response.Kind)
+                {
+                    case Iec104SlaveResponseKind.UFrame:
+                        return await WriteApduAsync(Iec104Apci.UFrame(response.Function), null)
+                            .ConfigureAwait(false);
+
+                    case Iec104SlaveResponseKind.SFrame:
+                        // 确认「我收到的 I 帧数」：recvSeq 已是「下一个期望的 I 帧」。
+                        return await WriteApduAsync(Iec104Apci.SFrame(recvSeq), null)
+                            .ConfigureAwait(false);
+
+                    default:
+                        var control = Iec104Apci.IFrame(sendSeq, recvSeq);
+                        sendSeq = Iec104Apci.NormalizeSequence(sendSeq + 1);
+                        var ok = await WriteApduAsync(control, response.Asdu).ConfigureAwait(false);
+                        if (ok) Interlocked.Increment(ref _model.SentIFrameCount);
+                        return ok;
+                }
+            }
 
             async Task<bool> WriteApduAsync(byte[] control, byte[]? asdu)
             {
@@ -93,84 +116,6 @@ public sealed class Iec104SlaveServer : IAsyncDisposable
                 {
                     return false;
                 }
-            }
-
-            async Task<bool> WriteUAsync(byte function) =>
-                await WriteApduAsync(Iec104Apci.UFrame(function), null).ConfigureAwait(false);
-
-            async Task<bool> WriteIAsync(byte[] asdu)
-            {
-                var control = Iec104Apci.IFrame(sendSeq, recvSeq);
-                sendSeq = Iec104Apci.NormalizeSequence(sendSeq + 1);
-                var ok = await WriteApduAsync(control, asdu).ConfigureAwait(false);
-                if (ok) Interlocked.Increment(ref _model.SentIFrameCount);
-                return ok;
-            }
-
-            async Task<bool> WriteSAsync() =>
-                await WriteApduAsync(Iec104Apci.SFrame(recvSeq), null).ConfigureAwait(false);
-
-            async Task<bool> RespondToInterrogationAsync(Iec104AsduMessage request)
-            {
-                var ca = request.CommonAddress;
-                var requestObject = request.Objects[0];
-                var qoi = requestObject.InformationElements.Length > 0
-                    ? requestObject.InformationElements[0]
-                    : Iec104Constants.InterrogationStation;
-
-                // 激活确认：TypeID 100，COT=7，回显请求的 IOA 与 QOI。
-                var confirmation = Iec104Asdu.Build(
-                    Iec104Constants.TypeInterrogation, Iec104Constants.CotActivationCon, ca, sq: false,
-                    new[] { new Iec104Object(requestObject.InformationObjectAddress, new[] { qoi }) });
-                if (!await WriteIAsync(confirmation).ConfigureAwait(false)) return false;
-
-                foreach (var (ioa, point) in _model.Snapshot())
-                {
-                    var asdu = Iec104Asdu.Build(
-                        point.TypeId, Iec104Constants.CotInterrogatedByStation, ca, sq: false,
-                        new[] { new Iec104Object(ioa, point.Info) });
-                    if (!await WriteIAsync(asdu).ConfigureAwait(false)) return false;
-                }
-
-                // 「无更多数据」结束标记。
-                return await WriteSAsync().ConfigureAwait(false);
-            }
-
-            async Task<bool> RespondToCommandAsync(Iec104AsduMessage request)
-            {
-                var ca = request.CommonAddress;
-                var requestObject = request.Objects[0];
-                var ioa = requestObject.InformationObjectAddress;
-
-                // 故障注入：下一条命令回否定确认（COT=7 激活确认 + P/N=1）。
-                if (_model.RejectNextCommand)
-                {
-                    _model.RejectNextCommand = false;
-                    var rejected = Iec104Asdu.Build(
-                        request.TypeId,
-                        (byte)(Iec104Constants.CotActivationCon | Iec104Types.NegativeBit),
-                        ca, sq: false, new[] { new Iec104Object(ioa, requestObject.InformationElements) });
-                    return await WriteIAsync(rejected).ConfigureAwait(false);
-                }
-
-                // 应用命令到过程值；时钟同步本期只确认、不校正。
-                switch (request.TypeId)
-                {
-                    case Iec104Constants.TypeSingleCommand:
-                        _model.ApplySingleCommand(
-                            ioa, (requestObject.InformationElements[0] & Iec104Constants.SingleCommandOn) != 0);
-                        break;
-                    case Iec104Constants.TypeSetpointFloat:
-                        _model.ApplySetpointFloat(ioa, BitConverter.UInt32BitsToSingle(
-                            BinaryPrimitives.ReadUInt32LittleEndian(requestObject.InformationElements)));
-                        break;
-                }
-
-                // 激活确认：回显 TypeID + IOA + 信息体，COT=7（P/N=0）。
-                var confirmation = Iec104Asdu.Build(
-                    request.TypeId, Iec104Constants.CotActivationCon, ca, sq: false,
-                    new[] { new Iec104Object(ioa, requestObject.InformationElements) });
-                return await WriteIAsync(confirmation).ConfigureAwait(false);
             }
 
             while (!ct.IsCancellationRequested)
@@ -191,56 +136,34 @@ public sealed class Iec104SlaveServer : IAsyncDisposable
                     return;
                 }
 
+                // 收 I 帧则把 recvSeq 推进到「下一个期望的 I 帧」；S 帧直接更新 recvSeq；
+                // U 帧不动序号。写响应时据此确认。
                 switch (apci.Format)
                 {
-                    case Iec104Apci.Format.U:
-                        if (apci.UFunction == Iec104Constants.StartDtAct)
-                        {
-                            Interlocked.Increment(ref _model.StartDtCount);
-                            if (!await WriteUAsync(Iec104Constants.StartDtCon).ConfigureAwait(false)) return;
-                        }
-                        else if (apci.UFunction == Iec104Constants.StopDtAct)
-                        {
-                            if (!await WriteUAsync(Iec104Constants.StopDtCon).ConfigureAwait(false)) return;
-                        }
-                        else if (apci.UFunction == Iec104Constants.TestFrAct)
-                        {
-                            if (!await WriteUAsync(Iec104Constants.TestFrCon).ConfigureAwait(false)) return;
-                        }
+                    case Iec104Apci.Format.I:
+                        recvSeq = Iec104Apci.NormalizeSequence(apci.SendSequence + 1);
                         break;
-
                     case Iec104Apci.Format.S:
                         Volatile.Write(ref _model.LastAckReceiveSequence, apci.ReceiveSequence);
                         recvSeq = apci.ReceiveSequence;
                         break;
+                }
 
-                    case Iec104Apci.Format.I:
-                        recvSeq = Iec104Apci.NormalizeSequence(apci.SendSequence + 1);
-                        Iec104AsduMessage message;
-                        try
-                        {
-                            message = Iec104Asdu.Parse(asdu.Span);
-                        }
-                        catch (Exception)
-                        {
-                            return;
-                        }
+                // 协议语义（STARTDT/STOPDT/TESTFR/总召唤/命令/时钟同步）全在纯函数里；
+                // 服务器只负责分帧、序号与写回。
+                IReadOnlyList<Iec104SlaveResponse> responses;
+                try
+                {
+                    responses = handler.Handle(apci, asdu.Span);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
 
-                        if (message.TypeId == Iec104Constants.TypeInterrogation)
-                        {
-                            Interlocked.Increment(ref _model.InterrogationCount);
-                            if (!await RespondToInterrogationAsync(message).ConfigureAwait(false)) return;
-                        }
-                        else if (message.TypeId is Iec104Constants.TypeSingleCommand
-                                     or Iec104Constants.TypeSetpointFloat
-                                     or Iec104Constants.TypeClockSync)
-                        {
-                            if (message.TypeId is Iec104Constants.TypeSingleCommand
-                                or Iec104Constants.TypeSetpointFloat)
-                                Interlocked.Increment(ref _model.ReceivedCommandCount);
-                            if (!await RespondToCommandAsync(message).ConfigureAwait(false)) return;
-                        }
-                        break;
+                foreach (var response in responses)
+                {
+                    if (!await WriteResponseAsync(response).ConfigureAwait(false)) return;
                 }
 
                 // 故障注入：回完本条请求主动断开，驱动必须重连并重做 STARTDT。

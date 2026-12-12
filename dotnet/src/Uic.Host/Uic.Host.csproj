@@ -26,6 +26,7 @@
     <ProjectReference Include="..\Uic.Sim.Mitsubishi\Uic.Sim.Mitsubishi.csproj" />
     <ProjectReference Include="..\Uic.Sim.Fins\Uic.Sim.Fins.csproj" />
     <ProjectReference Include="..\Uic.Sim.Ads\Uic.Sim.Ads.csproj" />
+    <ProjectReference Include="..\Uic.Sim.Iec104\Uic.Sim.Iec104.csproj" />
     <ProjectReference Include="..\Uic.Driver.Virtual\Uic.Driver.Virtual.csproj" />
     <ProjectReference Include="..\Uic.Engine\Uic.Engine.csproj" />
     <ProjectReference Include="..\Uic.Config\Uic.Config.csproj" />

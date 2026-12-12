@@ -47,6 +47,9 @@ public sealed class Iec104SlaveModel
 
     public int PointCount => _points.Count;
 
+    /// <summary>该 IOA 是否已在从站内存在（命令写用它判「未知对象地址」）。</summary>
+    public bool HasPoint(int ioa) => _points.ContainsKey(ioa);
+
     /// <summary>单点信息（M_SP_NA_1，type 1）：SIQ = 质量位 | SPI。</summary>
     public void SeedSinglePoint(int ioa, bool on, byte quality = 0) =>
         _points[ioa] = new Iec104SlavePoint(
@@ -67,6 +70,19 @@ public sealed class Iec104SlaveModel
     {
         var info = new byte[5];
         BinaryPrimitives.WriteUInt32LittleEndian(info, BitConverter.SingleToUInt32Bits(value));
+        info[4] = (byte)(quality & 0xF0);
+        _points[ioa] = new Iec104SlavePoint(Iec104Constants.TypeMeasuredFloat, info);
+    }
+
+    /// <summary>
+    /// 短浮点槽里承载一个原始 UInt32（type 13）：4 字节小端 + QDS。
+    /// 用于「计数值用 32 位整数读」的演示点位——线上仍是 type 13 的 4 字节体，
+    /// 驱动按 <c>DataType.UInt32</c> 解出的是这 4 字节本身，而不是 float 位型。
+    /// </summary>
+    public void SeedMeasuredUInt32(int ioa, uint value, byte quality = 0)
+    {
+        var info = new byte[5];
+        BinaryPrimitives.WriteUInt32LittleEndian(info, value);
         info[4] = (byte)(quality & 0xF0);
         _points[ioa] = new Iec104SlavePoint(Iec104Constants.TypeMeasuredFloat, info);
     }
@@ -119,6 +135,19 @@ public sealed class Iec104SlaveModel
         }
 
         value = 0f;
+        return false;
+    }
+
+    /// <summary>取短浮点槽里的原始 UInt32（回读确认用）。</summary>
+    public bool TryGetMeasuredUInt32(int ioa, out uint value)
+    {
+        if (_points.TryGetValue(ioa, out var point) && point.TypeId == Iec104Constants.TypeMeasuredFloat)
+        {
+            value = BinaryPrimitives.ReadUInt32LittleEndian(point.Info);
+            return true;
+        }
+
+        value = 0;
         return false;
     }
 
