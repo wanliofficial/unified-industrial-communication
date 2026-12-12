@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"uic/internal/driver"
@@ -12,11 +13,11 @@ import (
 	"uic/internal/model"
 )
 
-// uic finsread 是一个极小的 FINS/TCP 主站自检命令。
+// uic finsread 是一个极小的 FINS 主站自检命令（TCP / UDP）。
 //
 // 与 mbread/mcread 同理由：现场最缺的是「不装任何第三方软件就能自证链路
-// 通」的手段。FINS 还要多一步节点号协商，这一步出问题时普通 ping/telnet
-// 看不出来；一行命令把「能连上」和「能读到数」分开验证。
+// 通」的手段。FINS 还要多一步节点号协商（仅 TCP），这一步出问题时普通
+// ping/telnet 看不出来；一行命令把「能连上」和「能读到数」分开验证。
 //
 // 边界：只做单次内存区读写，不做轮询、不切换 PLC 运行模式。
 func finsreadCmd(args []string) {
@@ -26,20 +27,30 @@ func finsreadCmd(args []string) {
 	offset := fs.Int("offset", 0, "字地址（CIO0.3 的 offset 是 0）")
 	bit := fs.Int("bit", -1, "位号 0..15；>=0 时读写单个位")
 	qty := fs.Int("qty", 1, "读取字数（位访问时忽略）")
-	node := fs.Int("node", 0, "目标节点号；0 = 使用握手协商值")
+	node := fs.Int("node", 0, "目标节点号；TCP 下 0 = 使用握手协商值，UDP 下必须显式给")
+	udp := fs.Bool("udp", false, "使用 FINS/UDP 承载（默认 TCP）")
+	sa1 := fs.Int("sa1", 0, "UDP 下的源节点号，通常 0（由 PLC 按 IP 反查）")
 	write := fs.String("write", "", "写入值：字为十进制/0x 十六进制；位为 on|off|1|0")
 	timeout := fs.Duration("timeout", 3*time.Second, "单次事务超时")
 	fs.Parse(args)
 
+	kind := "tcp"
+	if *udp {
+		kind = "udp"
+	}
+	dev := model.Device{ID: "selfcheck", ChannelID: "ch-fins", UnitID: *node,
+		Interval: model.Duration(time.Second), Enabled: true}
+	if *udp {
+		dev.Labels = map[string]string{"sa1": strconv.Itoa(*sa1)}
+	}
 	ch := model.Channel{
 		ID: "ch-fins", Protocol: "fins",
-		Transport: model.Transport{Kind: "tcp", Address: *addr},
+		Transport: model.Transport{Kind: kind, Address: *addr},
 		Timeout:   model.Duration(*timeout),
 	}
 	c, err := finsdrv.New().Open(context.Background(), driver.OpenConfig{
 		Channel: ch,
-		Device: model.Device{ID: "selfcheck", ChannelID: ch.ID, UnitID: *node,
-			Interval: model.Duration(time.Second), Enabled: true},
+		Device:  dev,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "连接失败: %v\n", err)

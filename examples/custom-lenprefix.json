@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "site": "custom-lenprefix-lab",
+  "server": {
+    "listen": "127.0.0.1:8090",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-custom-lenprefix",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-custom",
+      "protocol": "custom",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:9000"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sensor02",
+      "name": "私有协议传感器（应答带长度前缀）",
+      "channel": "ch-custom",
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": {
+        "readTemplate": "AA 01 {addr} {count} {crc16}",
+        "writeTemplate": "AA 02 {addr} {data} {crc16}",
+        "addrWidth": "2",
+        "countWidth": "2",
+        "numEndian": "be",
+        "responseSkip": "4",
+        "responseLengthAt": "2",
+        "responseLengthWidth": "2",
+        "responseLengthEndian": "be",
+        "responseLengthBias": "2",
+        "responseTrailer": "2",
+        "writeResponse": "0"
+      },
+      "points": [
+        {
+          "id": "temp",
+          "name": "温度（int16，偏移 0）",
+          "address": { "kind": "register", "area": "data", "offset": 0, "length": 2, "bit": -1 },
+          "dataType": "int16",
+          "byteOrder": "ABCD",
+          "unit": "degC",
+          "enabled": true
+        },
+        {
+          "id": "hum",
+          "name": "湿度（uint16，偏移 2）",
+          "address": { "kind": "register", "area": "data", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "uint16",
+          "byteOrder": "ABCD",
+          "unit": "%RH",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

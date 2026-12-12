@@ -70,6 +70,9 @@ func (d *Driver) Meta() driver.Meta {
 				Placeholder: "192.168.1.10:5000", Scope: "channel"},
 			{Name: "concurrency", Label: "并发上限", Type: "int", Default: 2, Scope: "channel",
 				Help: "多数 PLC 的 3E 帧并发能力有限；建议 1..2"},
+			{Name: "labels.frame", Label: "帧类型", Type: "enum", Default: "3e", Scope: "device",
+				Enum: []string{"3e", "4e", "ascii"},
+				Help: "3e=QnA 兼容二进制（默认）；4e=带串行号的多网络二进制；ascii=十六进制文本。1E 帧不支持（缺一手手册）"},
 		},
 		PointFields: []driver.ConfigField{
 			{Name: "address.area", Label: "软元件", Type: "enum", Required: true,
@@ -82,7 +85,7 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.bit", Label: "位号", Type: "int", Default: -1, Scope: "point",
 				Help: "仅字软元件上的 bool 点位：0..15（0 = LSB）"},
 		},
-		Description: "三菱 MC 3E 帧（二进制，TCP 5000），支持 D/W/R/ZR/M/X/Y/B 等常用软元件",
+		Description: "三菱 MC 协议（3E/4E 二进制与 3E ASCII，TCP 5000），支持 D/W/R/ZR/M/X/Y/B 等常用软元件",
 	}
 }
 
@@ -91,23 +94,33 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 	t := cfg.Channel.Transport
 	if t.Kind != "tcp" {
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
-			fmt.Sprintf("mc-3e requires tcp transport, got %q", t.Kind), false, nil)
+			fmt.Sprintf("mc requires tcp transport, got %q", t.Kind), false, nil)
 	}
 	if t.Address == "" {
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
 			"transport.address required (host:port)", false, nil)
+	}
+	// 帧类型是**设备级**配置：同一台 PLC 上 3E 与 4E 是互斥的，混用会让
+	// 副头部对不上而整条链路协议错。因此在 Open 期解析一次，之后不再变。
+	frame, err := mccodec.ParseFrame(cfg.Device.Labels["frame"])
+	if err != nil {
+		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID, err.Error(), false, err)
 	}
 	stream, err := d.dial(ctx, t.Address, cfg.Channel.EffectiveTimeout())
 	if err != nil {
 		return nil, driver.E(driver.ErrDisconnected, "dial", cfg.Device.ID,
 			fmt.Sprintf("connect %s failed", t.Address), true, err)
 	}
-	return &conn{cfg: cfg, tr: &framing{stream: stream}}, nil
+	return &conn{cfg: cfg, frame: frame, tr: &framing{stream: stream, frame: frame}}, nil
 }
 
 type conn struct {
-	cfg driver.OpenConfig
-	tr  *framing
+	cfg   driver.OpenConfig
+	frame mccodec.Frame
+	// serial 是 4E 的串行号。按契约同一 Conn 不会被并发调用，因此不需要
+	// 原子操作；递增而不是固定值，是为了让「迟到的上一轮应答」能被识别。
+	serial uint16
+	tr     *framing
 	// wmu 只保护「读整字 → 改位 → 写整字」这类复合写入，避免两次写入
 	// 交错后互相覆盖。按契约同一 Conn 不会被并发调用，这里仍加锁：错误
 	// 使用方式下宁可慢一点，也不要静默丢位。
@@ -115,7 +128,7 @@ type conn struct {
 }
 
 func (c *conn) Probe(ctx context.Context) error {
-	// 读一个 D0：只要是合法的 3E 从站就一定会应答。
+	// 读一个 D0：只要是合法从站（3E/4E/ASCII 任一帧）都一定会应答。
 	_, err := c.read(ctx, "d", 0, 1, false)
 	return err
 }
@@ -314,7 +327,8 @@ func (c *conn) read(ctx context.Context, area string, head, points int, bit bool
 		return nil, driver.E(driver.ErrAddress, "read", c.cfg.Device.ID,
 			fmt.Sprintf("unknown MC device %q", area), false, nil)
 	}
-	req, err := mccodec.BuildRead(dev.Code, head, points, bit)
+	c.serial++
+	req, err := mccodec.BuildReadFrame(c.frame, c.serial, dev.Code, head, points, bit)
 	if err != nil {
 		return nil, driver.E(driver.ErrAddress, "read", c.cfg.Device.ID, err.Error(), false, err)
 	}
@@ -322,7 +336,7 @@ func (c *conn) read(ctx context.Context, area string, head, points int, bit bool
 	if err != nil {
 		return nil, err
 	}
-	return mccodec.ParseResponse(resp)
+	return mccodec.ParseResponseFrame(c.frame, bit, resp)
 }
 
 func spanRange(span driver.ReadSpan, bit bool) (int, int) {
@@ -633,16 +647,17 @@ func checkRange(dt model.DataType, v float64) error {
 }
 
 func (c *conn) write(ctx context.Context, dev mccodec.Device, head, points int, bit bool, data []byte, req driver.WriteRequest) (driver.WriteResult, error) {
-	frame, err := mccodec.BuildWrite(dev.Code, head, points, bit, data)
+	c.serial++
+	pkt, err := mccodec.BuildWriteFrame(c.frame, c.serial, dev.Code, head, points, bit, data)
 	if err != nil {
 		err = driver.E(driver.ErrAddress, "write", c.cfg.Device.ID, err.Error(), false, err)
 		return writeFail(req, err), err
 	}
-	resp, err := c.tr.RoundTrip(ctx, frame)
+	resp, err := c.tr.RoundTrip(ctx, pkt)
 	if err != nil {
 		return writeFail(req, err), err
 	}
-	if _, err := mccodec.ParseResponse(resp); err != nil {
+	if _, err := mccodec.ParseResponseFrame(c.frame, bit, resp); err != nil {
 		return writeFail(req, err), err
 	}
 	return driver.WriteResult{PointID: req.PointID, OK: true, Quality: model.QualityGood}, nil
@@ -717,9 +732,18 @@ func writeFail(req driver.WriteRequest, err error) driver.WriteResult {
 
 type framing struct {
 	stream transport.Stream
+	frame  mccodec.Frame
 }
 
-// RoundTrip 写一个 3E 请求，按响应头里的数据长度读满整帧。
+// RoundTrip 写一条请求，按响应头里的长度读满整帧。
+//
+// 三种帧的头长与长度字段位置不同，必须分开处理：
+//   - 3E 二进制：头 9 字节，长度在 [7:9]，单位字节；
+//   - 4E 二进制：头 13 字节（多出串行号+固定值），长度在 [11:13]，单位字节；
+//   - 3E ASCII ：头 18 **字符**，长度在 [14:18]（十六进制文本），单位字符。
+//
+// 把 ASCII 的长度当成字节数是这里最容易犯的错：18 字符的头按 9 字节读，
+// 会读进半条数据段，之后每次事务都错位半个字符。
 func (f *framing) RoundTrip(ctx context.Context, req []byte) ([]byte, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		if s, ok := f.stream.(transport.DeadlineSetter); ok {
@@ -729,20 +753,62 @@ func (f *framing) RoundTrip(ctx context.Context, req []byte) ([]byte, error) {
 	if err := f.stream.Write(req); err != nil {
 		return nil, classifyNetErr("write", err)
 	}
-	head, err := f.stream.ReadFull(9)
+	if f.frame == mccodec.FrameASCII {
+		return f.roundTripASCII(req)
+	}
+	return f.roundTripBinary(req)
+}
+
+func (f *framing) roundTripASCII(req []byte) ([]byte, error) {
+	const headerLen = 18
+	head, err := f.stream.ReadFull(headerLen)
 	if err != nil {
 		return nil, classifyNetErr("read-header", err)
 	}
-	if binary.LittleEndian.Uint16(head[0:]) != mccodec.SubheaderResponse {
+	if string(head[0:4]) != "D000" {
+		// 副头部不对说明流已错位。ASCII 帧的定界全靠头里的长度，因此仍按
+		// 它把滞留数据读掉再报错，避免下一次事务从半条报文开始解析。
+		if n, perr := hexUint(head[14:18]); perr == nil && n >= 4 && n <= 4096 {
+			_, _ = f.stream.ReadFull(n)
+		}
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("bad MC ASCII subheader %q", head[0:4]), false, nil)
+	}
+	dataLen, err := hexUint(head[14:18])
+	if err != nil {
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("invalid MC ASCII data length %q", head[14:18]), false, err)
+	}
+	if dataLen < 4 || dataLen > 4096 {
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("invalid MC ASCII data length %d", dataLen), false, nil)
+	}
+	body, err := f.stream.ReadFull(dataLen)
+	if err != nil {
+		return nil, classifyNetErr("read-body", err)
+	}
+	return append(head, body...), nil
+}
+
+func (f *framing) roundTripBinary(req []byte) ([]byte, error) {
+	headerLen, lenAt, wantSub := 9, 7, uint16(mccodec.SubheaderResponse)
+	if f.frame == mccodec.Frame4E {
+		headerLen, lenAt, wantSub = 13, 11, uint16(mccodec.Subheader4EResponse)
+	}
+	head, err := f.stream.ReadFull(headerLen)
+	if err != nil {
+		return nil, classifyNetErr("read-header", err)
+	}
+	if binary.LittleEndian.Uint16(head[0:]) != wantSub {
 		// 副头部不对说明这条不是本次事务的应答（上一个请求的迟到应答、别的主站
 		// 的报文、或流已经错位）。必须按长度把它的体读掉再报错，否则残留体会
 		// 留在 TCP 流里，下一次请求把体当头部读，整条流从此错位——而协议错
 		// 不是链路级失败，上层不会重连，于是后续每个点位都莫名其妙地协议错。
-		f.drainBody(int(binary.LittleEndian.Uint16(head[7:])))
+		f.drainBody(int(binary.LittleEndian.Uint16(head[lenAt:])))
 		return nil, driver.E(driver.ErrProtocol, "read", "",
 			fmt.Sprintf("bad MC subheader % x", head[0:2]), false, nil)
 	}
-	dataLen := int(binary.LittleEndian.Uint16(head[7:]))
+	dataLen := int(binary.LittleEndian.Uint16(head[lenAt:]))
 	if dataLen < 2 || dataLen > 4096 {
 		return nil, driver.E(driver.ErrProtocol, "read", "",
 			fmt.Sprintf("invalid MC data length %d", dataLen), false, nil)
@@ -751,7 +817,39 @@ func (f *framing) RoundTrip(ctx context.Context, req []byte) ([]byte, error) {
 	if err != nil {
 		return nil, classifyNetErr("read-body", err)
 	}
+	// 4E 的串行号必须与请求一致。不一致说明是上一轮的应答：数据本身可能
+	// 完全合法，只是属于别的点位——按位置返回比超时更危险，必须判协议错。
+	if f.frame == mccodec.Frame4E && len(req) >= 4 && len(body) >= 0 {
+		sent := binary.LittleEndian.Uint16(req[2:4])
+		got := binary.LittleEndian.Uint16(head[2:4])
+		if sent != got {
+			return nil, driver.E(driver.ErrProtocol, "read", "",
+				fmt.Sprintf("MC 4E serial mismatch: sent %d, got %d", sent, got), false, nil)
+		}
+	}
 	return append(head, body...), nil
+}
+
+// hexUint 解析 ASCII 长度字段（无前缀十六进制文本）。
+func hexUint(b []byte) (int, error) {
+	v := 0
+	if len(b) == 0 {
+		return 0, fmt.Errorf("empty")
+	}
+	for _, c := range b {
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v += int(c - '0')
+		case c >= 'a' && c <= 'f':
+			v += int(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v += int(c-'A') + 10
+		default:
+			return 0, fmt.Errorf("not hex: %q", c)
+		}
+	}
+	return v, nil
 }
 
 func (f *framing) Close() error { return f.stream.Close() }

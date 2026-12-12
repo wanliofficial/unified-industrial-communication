@@ -10,7 +10,6 @@ package mc
 
 import (
 	"encoding/binary"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -56,6 +55,17 @@ func (s *Server) SetWord(area string, index int, v uint16) {
 	defer s.mu.Unlock()
 	buf := ensureWord(s.word, normalizeArea(area), index+1)
 	buf[index] = v
+}
+
+// Word 读取一个字软元件的当前值（测试/演示用）。
+func (s *Server) Word(area string, index int) uint16 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	buf, ok := s.word[normalizeArea(area)]
+	if !ok || index < 0 || index >= len(buf) {
+		return 0
+	}
+	return buf[index]
 }
 
 // SetBit 预置一个位软元件。
@@ -116,7 +126,7 @@ func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
 	logger := slog.Default()
 	for {
-		req, err := readFrame(conn)
+		req, err := readRequest(conn)
 		if err != nil {
 			if err != io.EOF {
 				logger.Debug("mc sim read", "err", err)
@@ -130,63 +140,36 @@ func (s *Server) handle(conn net.Conn) {
 	}
 }
 
-// readFrame 读满一个 3E 帧：先读 9 字节头，按数据长度读剩余部分。
-func readFrame(conn net.Conn) ([]byte, error) {
-	head := make([]byte, 9)
-	if _, err := io.ReadFull(conn, head); err != nil {
-		return nil, err
-	}
-	dataLen := int(binary.LittleEndian.Uint16(head[7:]))
-	if dataLen < 2 || dataLen > 4096 {
-		return nil, fmt.Errorf("mc sim: invalid data length %d", dataLen)
-	}
-	body := make([]byte, dataLen)
-	if _, err := io.ReadFull(conn, body); err != nil {
-		return nil, err
-	}
-	return append(head, body...), nil
-}
-
-// respond 处理一个请求帧并返回响应帧。
-func (s *Server) respond(req []byte) []byte {
-	if len(req) < 21 {
-		return mccodec.BuildResponse(0xC059, nil) // 命令格式错误
-	}
-	command := binary.LittleEndian.Uint16(req[11:])
-	sub := binary.LittleEndian.Uint16(req[13:])
-	code := req[15]
-	head := mccodec.Uint24(req[16:])
-	points := int(binary.LittleEndian.Uint16(req[19:]))
-	data := req[21:]
-
-	dev, ok := mccodec.ByCode(code)
+// respond 处理一个请求并返回**同帧**应答。
+func (s *Server) respond(r request) []byte {
+	dev, ok := mccodec.ByCode(r.code)
 	if !ok {
-		return mccodec.BuildResponse(0xC056, nil) // 设备不支持
+		return buildResponse(r, 0xC056, nil) // 设备不支持
 	}
-
-	if command == mccodec.CommandRead {
-		return s.handleRead(dev, head, points, sub)
+	if r.cmd == mccodec.CommandRead {
+		return s.handleRead(r, dev)
 	}
-	if command == mccodec.CommandWrite {
-		return s.handleWrite(dev, head, points, sub, data)
+	if r.cmd == mccodec.CommandWrite {
+		return s.handleWrite(r, dev)
 	}
-	return mccodec.BuildResponse(0xC050, nil) // 命令不支持
+	return buildResponse(r, 0xC050, nil) // 命令不支持
 }
 
-func (s *Server) handleRead(dev mccodec.Device, head, points int, sub uint16) []byte {
+func (s *Server) handleRead(r request, dev mccodec.Device) []byte {
+	head, points := r.head, r.points
 	limit := 7168
 	if !dev.Bit {
 		limit = 960
 	}
 	if head < 0 || points <= 0 || head+points > limit {
-		return mccodec.BuildResponse(0xC054, nil) // 起始+点数越界
+		return buildResponse(r, 0xC054, nil) // 起始+点数越界
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if dev.Bit {
 		buf := ensureBit(s.bit, dev.AreaKey(), head+points)
 		bits := buf[head : head+points]
-		return mccodec.BuildResponse(0x0000, mccodec.PackBits(bits))
+		return buildResponse(r, 0x0000, mccodec.PackBits(bits))
 	}
 	buf := ensureWord(s.word, dev.AreaKey(), head+points)
 	words := buf[head : head+points]
@@ -194,34 +177,35 @@ func (s *Server) handleRead(dev mccodec.Device, head, points int, sub uint16) []
 	for i, w := range words {
 		mccodec.PutWord(out[i*2:], w)
 	}
-	return mccodec.BuildResponse(0x0000, out)
+	return buildResponse(r, 0x0000, out)
 }
 
-func (s *Server) handleWrite(dev mccodec.Device, head, points int, sub uint16, data []byte) []byte {
+func (s *Server) handleWrite(r request, dev mccodec.Device) []byte {
+	head, points, sub, data := r.head, r.points, r.sub, r.data
 	limit := 7168
 	if !dev.Bit {
 		limit = 960
 	}
 	if head < 0 || points <= 0 || head+points > limit {
-		return mccodec.BuildResponse(0xC054, nil)
+		return buildResponse(r, 0xC054, nil)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if dev.Bit {
 		if sub != mccodec.SubcommandBit || len(data) != (points+7)/8 {
-			return mccodec.BuildResponse(0xC058, nil)
+			return buildResponse(r, 0xC058, nil)
 		}
 		buf := ensureBit(s.bit, dev.AreaKey(), head+points)
 		bits := mccodec.UnpackBits(data, points)
 		copy(buf[head:head+points], bits)
-		return mccodec.BuildResponse(0x0000, nil)
+		return buildResponse(r, 0x0000, nil)
 	}
 	if sub != mccodec.SubcommandWord || len(data) != points*2 {
-		return mccodec.BuildResponse(0xC058, nil)
+		return buildResponse(r, 0xC058, nil)
 	}
 	buf := ensureWord(s.word, dev.AreaKey(), head+points)
 	for i := 0; i < points; i++ {
 		buf[head+i] = binary.LittleEndian.Uint16(data[i*2:])
 	}
-	return mccodec.BuildResponse(0x0000, nil)
+	return buildResponse(r, 0x0000, nil)
 }

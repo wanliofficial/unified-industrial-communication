@@ -366,6 +366,16 @@ func PolicyFor(protocol string) AddressPolicy {
 		}
 	case "mqtt":
 		return AddressPolicy{AllowSymbol: true, AllowSelector: true}
+	case "http":
+		// 取值路径寻址：`data.items[0].value` / `a.b` / 表单键名。
+		//
+		// 为什么不允许 register:offset：HTTP 应答是自描述的 JSON 或 key=value
+		// 文本，没有「第 n 个字节」这种线性结构；点表里写 offset/length 只会
+		// 与应答的实际结构冲突，读出来是一个恰好能解码的错值。
+		//
+		// 为什么不允许 selector：Path 已经承担了「从应答里取哪一段」，再开一个
+		// Selector 就有两种写法做同一件事，配置时必然有人写错一个、调试半天。
+		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
 	case "computed":
 		return AddressPolicy{AllowComputed: true}
 	case "virtual":
@@ -708,6 +718,20 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 瞬时河道水位），所以这里与 M-Bus/DLMS 同类——地址是名字，不是
 		// 算术。规律性强的点位（多站同构点表）由 labels.address 表达站号。
 		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
+	case "custom":
+		// 字节偏移寻址：offset 是设备数据区里的**字节偏移**，length 是字节数。
+		//
+		// 为什么不接受符号地址：配置式原始帧没有「名字」这一层，{addr} 占位符
+		// 渲染出来就是一个整数；写 `weight` 只能靠猜一个映射表，而那正是这类
+		// 私有设备不存在的资料。
+		//
+		// 为什么 Width 用 WidthBytes 而不是 WidthRegisters：应答是按**字节**
+		// 切的，float32 是 4 字节而不是 2 个寄存器。用寄存器宽度推导会让
+		// 「读一个 float32」变成「读 2 字节再解码」，得到的是一个合法但错误的数。
+		//
+		// 区名用 AnyRegisterArea：与 ineasy 同理，本协议帧里只有 {addr}，
+		// 区名不参与寻址，只是一个给人看的标签。
+		return AddressPolicy{Width: WidthBytes, AllowRegister: true, AnyRegisterArea: true}
 	case "toledo":
 		// 读数字段寻址：weight / status / mode / unit / stable / motion /
 		// decimals。每个点位是「当前一帧读数」的一个字段，不是某个寄存器。

@@ -155,58 +155,14 @@ func BuildWrite(code byte, head, points int, bit bool, data []byte) ([]byte, err
 }
 
 func build(code byte, command, head, points int, bit bool, data []byte) ([]byte, error) {
-	if head < 0 || head > maxHeadDevice {
-		return nil, fmt.Errorf("mc: head device %d out of range 0..%#x", head, maxHeadDevice)
-	}
-	limit := maxWordPoints
-	sub := SubcommandWord
-	if bit {
-		limit = maxBitPoints
-		sub = SubcommandBit
-	}
-	if points <= 0 || points > limit {
-		return nil, fmt.Errorf("mc: points %d out of range 1..%d", points, limit)
-	}
-
-	payload := 2 + 2 + 2 + 1 + 3 + 2 + len(data)
-	out := make([]byte, 9+payload)
-	binary.LittleEndian.PutUint16(out[0:], SubheaderRequest)
-	out[2] = 0x00 // 网络号
-	out[3] = 0xFF // PC 号
-	out[4] = 0xFF // 目标模块 IO 号（低）
-	out[5] = 0x03 // 目标模块 IO 号（高）
-	out[6] = 0x00 // 目标站号
-	binary.LittleEndian.PutUint16(out[7:], uint16(payload))
-	binary.LittleEndian.PutUint16(out[9:], DefaultTimer)
-	binary.LittleEndian.PutUint16(out[11:], uint16(command))
-	binary.LittleEndian.PutUint16(out[13:], uint16(sub))
-	out[15] = code
-	putUint24(out[16:], head)
-	binary.LittleEndian.PutUint16(out[19:], uint16(points))
-	copy(out[21:], data)
-	return out, nil
+	// 3E 是默认帧；4E/ASCII 的差异全在 frame.go 里，这里只做委派，
+	// 避免同一套范围校验在两条路径上各写一遍后漂移。
+	return buildFrame(Frame3E, 0, command, code, head, points, bit, data)
 }
 
 // ParseResponse 校验响应帧并返回数据区。结束代码非零时返回 *EndCodeError。
 func ParseResponse(raw []byte) ([]byte, error) {
-	if len(raw) < 11 {
-		return nil, fmt.Errorf("mc: response too short (%d bytes)", len(raw))
-	}
-	if binary.LittleEndian.Uint16(raw[0:]) != SubheaderResponse {
-		return nil, fmt.Errorf("mc: bad response subheader % x", raw[0:2])
-	}
-	dataLen := int(binary.LittleEndian.Uint16(raw[7:]))
-	if dataLen < 2 {
-		return nil, fmt.Errorf("mc: response data length %d < 2", dataLen)
-	}
-	if want := 9 + dataLen; len(raw) != want {
-		return nil, fmt.Errorf("mc: response length %d, header says %d", len(raw), want)
-	}
-	code := binary.LittleEndian.Uint16(raw[9:])
-	if code != 0 {
-		return nil, &EndCodeError{Code: code}
-	}
-	return raw[11:], nil
+	return ParseResponseFrame(Frame3E, false, raw)
 }
 
 // EndCodeError 是 PLC 返回的非零结束代码。
@@ -282,17 +238,7 @@ var endCodes = map[uint16]string{
 
 // BuildResponse 构造响应帧（供内置从站使用）。
 func BuildResponse(endCode uint16, data []byte) []byte {
-	out := make([]byte, 11+len(data))
-	binary.LittleEndian.PutUint16(out[0:], SubheaderResponse)
-	out[2] = 0x00
-	out[3] = 0xFF
-	out[4] = 0xFF
-	out[5] = 0x03
-	out[6] = 0x00
-	binary.LittleEndian.PutUint16(out[7:], uint16(2+len(data)))
-	binary.LittleEndian.PutUint16(out[9:], endCode)
-	copy(out[11:], data)
-	return out
+	return BuildResponseFrame(Frame3E, 0, false, endCode, data)
 }
 
 // PackBits 把布尔序列按位打包（首点 = 第一个字节的 bit0）。

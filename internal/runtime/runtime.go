@@ -45,6 +45,7 @@ import (
 	cjt188drv "uic/internal/driver/cjt188"
 	coapdrv "uic/internal/driver/coap"
 	"uic/internal/driver/computed"
+	customdrv "uic/internal/driver/custom"
 	deltadrv "uic/internal/driver/delta"
 	dlmsdrv "uic/internal/driver/dlms"
 	dlt645drv "uic/internal/driver/dlt645"
@@ -53,6 +54,7 @@ import (
 	facondrv "uic/internal/driver/facon"
 	finsdrv "uic/internal/driver/fins"
 	hostlinkdrv "uic/internal/driver/hostlink"
+	httpdrv "uic/internal/driver/http"
 	iec101drv "uic/internal/driver/iec101"
 	"uic/internal/driver/iec104"
 	iec61850drv "uic/internal/driver/iec61850"
@@ -336,6 +338,8 @@ func RegisterBuiltins() error {
 			megmeetdrv.New(),
 			yaskawadrv.New(),
 			abbdrv.New(),
+			customdrv.New(),
+			httpdrv.New(),
 			pcccserial.New(), pccctcp.New(),
 		} {
 			if err := driver.Register(d); err != nil {

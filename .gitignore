@@ -17,6 +17,7 @@ target/
 *.tmp
 *.swp
 *.bak
+*.orig
 *.DS_Store
 *.idea/
 *.vscode/

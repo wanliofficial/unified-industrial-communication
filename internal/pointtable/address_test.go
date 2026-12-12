@@ -30,8 +30,8 @@ func TestParseAddressRegister(t *testing.T) {
 		{"mqtt selector", "plant/line1#data.temp", model.TypeFloat32, "mqtt", "plant/line1#data.temp"},
 		{"symbol index", "Kitchen.Temp[3]", model.TypeFloat64, "opcua", "Kitchen.Temp[3]"},
 		{"computed", "expr:line-a:power / line-a:rate", model.TypeFloat64, "computed", "expr:line-a:power / line-a:rate"},
-		{"file", "file:1/0:5", model.TypeFloat64, "custom", "file:1/0:5"},
-		{"object", "analogInput:1.presentValue", model.TypeFloat32, "custom", "analogInput:1.presentValue"},
+		{"file", "file:1/0:5", model.TypeFloat64, "vendor-x", "file:1/0:5"},
+		{"object", "analogInput:1.presentValue", model.TypeFloat32, "vendor-x", "analogInput:1.presentValue"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,8 +76,8 @@ func TestParseAddressRejects(t *testing.T) {
 		{"s7 db zero", "db0:0:2", model.TypeUint16, "s7", "db"},
 		{"empty expr", "expr:  ", model.TypeFloat64, "computed", "empty"},
 		{"empty selector", "plant/x#", model.TypeFloat32, "mqtt", "empty"},
-		{"bad file", "file:1/0", model.TypeFloat64, "custom", "file:"},
-		{"unknown width", "holding:0", model.TypeFloat32, "custom", "length is required"},
+		{"bad file", "file:1/0", model.TypeFloat64, "vendor-x", "file:"},
+		{"unknown width", "holding:0", model.TypeFloat32, "vendor-x", "length is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +103,12 @@ func TestAddressPolicyStatic(t *testing.T) {
 	}
 	if p := PolicyFor("opcua"); p.AllowRegister || !p.AllowSymbol {
 		t.Fatalf("opcua = %+v", p)
+	}
+	if p := PolicyFor("custom"); !p.AllowRegister || p.AllowSymbol || p.Width != WidthBytes || !p.AnyRegisterArea {
+		t.Fatalf("custom = %+v", p)
+	}
+	if p := PolicyFor("http"); p.AllowRegister || !p.AllowSymbol || p.AllowSelector {
+		t.Fatalf("http = %+v", p)
 	}
 	if p := PolicyFor("snmp"); p.AllowRegister || !p.AllowSymbol || p.AllowSelector {
 		t.Fatalf("snmp = %+v", p)

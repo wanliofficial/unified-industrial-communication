@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "site": "http-lab",
+  "server": {
+    "listen": "127.0.0.1:8090",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-http",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-http",
+      "protocol": "http",
+      "transport": {
+        "kind": "tcp",
+        "address": "http://127.0.0.1:8080"
+      },
+      "timeout": "5s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "gateway01",
+      "name": "自研网关状态接口（JSON）",
+      "channel": "ch-http",
+      "interval": "5s",
+      "enabled": true,
+      "labels": {
+        "path": "/api/v1/status",
+        "format": "json",
+        "method": "GET",
+        "headers": "Authorization: Bearer REPLACE_ME"
+      },
+      "points": [
+        {
+          "id": "temp",
+          "name": "温度",
+          "address": { "kind": "symbol", "path": "data.env.temp" },
+          "dataType": "float32",
+          "unit": "degC",
+          "enabled": true
+        },
+        {
+          "id": "hum",
+          "name": "湿度",
+          "address": { "kind": "symbol", "path": "data.env.hum" },
+          "dataType": "float32",
+          "unit": "%RH",
+          "enabled": true
+        },
+        {
+          "id": "line1",
+          "name": "1 号线产量（数组第 0 项）",
+          "address": { "kind": "symbol", "path": "data.lines[0].count" },
+          "dataType": "uint32",
+          "enabled": true
+        },
+        {
+          "id": "running",
+          "name": "运行中",
+          "address": { "kind": "symbol", "path": "data.running" },
+          "dataType": "bool",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "meter01",
+      "name": "老式 CGI 表计（key=value 文本）",
+      "channel": "ch-http",
+      "interval": "10s",
+      "enabled": true,
+      "labels": {
+        "path": "/cgi-bin/read.cgi?dev=1",
+        "format": "form"
+      },
+      "points": [
+        {
+          "id": "voltage",
+          "name": "电压",
+          "address": { "kind": "symbol", "path": "U" },
+          "dataType": "float32",
+          "unit": "V",
+          "enabled": true
+        },
+        {
+          "id": "energy",
+          "name": "总有功电能",
+          "address": { "kind": "symbol", "path": "Ep" },
+          "dataType": "float64",
+          "unit": "kWh",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

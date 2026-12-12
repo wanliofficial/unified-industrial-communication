@@ -34,10 +34,10 @@ cmd/ + internal/            可运行的最小骨架（不是伪代码，能采�
 
 ### 1.2 它不是什么
 
-- 不是协议库大杂烩。当前实现了 40+ 个驱动（Modbus TCP / RTU / ASCII 主站、S7、OPC UA、MQTT 南向订阅、
+- 不是协议库大杂烩。当前实现了 40+ 个驱动（Modbus TCP / RTU / ASCII 主站（承载含 TCP/UDP）、S7、OPC UA、MQTT 南向订阅、
   MC 3E、FINS、Host Link FINS、EtherNet/IP CIP、BACnet/IP、BACnet MS/TP、IEC 60870-5-104、IEC 60870-5-101、Mewtocol、FATEK FACON、KEYENCE KV 上位链路、DNP3、CoAP、KNXnet/IP、IEC 61850（MMS）、DL/T 645、
   CJ/T 188、M-Bus（EN 13757）、DLMS/COSEM（IEC 62056）、SL 651（水文监测数据通信规约）、Toledo（METTLER TOLEDO 连续输出）、SNMP v1/v2c/v3、ADS/AMS、SECS/GEM、MTConnect、ABB RWS（只读状态核心）、库卡 KUKA（骨架，缺一手来源）、安川 MEMOBUS（配置式 profile，非真机验证、不标 ✅）、计算点、virtual），外加
-  Modbus 从站（TCP / RTU / ASCII）、二十八个内置模拟从站/Broker（Modbus TCP、S7、MC 3E、FINS、Host Link FINS、CIP、BACnet/IP、BACnet MS/TP、
+  Modbus 从站（TCP / RTU / ASCII）、二十八个内置模拟从站/Broker（Modbus TCP/UDP、S7、MC 3E、FINS、Host Link FINS、CIP、BACnet/IP、BACnet MS/TP、
   IEC 104、IEC 101、Mewtocol、FATEK FACON、KEYENCE KV、DNP3、CoAP、KNXnet/IP、IEC 61850、DL/T 645、CJ/T 188、M-Bus、DLMS、SL 651、Toledo、SNMP v1/v2c、ADS/AMS、HSMS/SECS-II、MTConnect Agent、MQTT）与一个内置 OPC UA 服务端、一个零依赖报警引擎与一个有界历史采样日志；其余协议在
   `04-protocol-catalog.md` 里按工作量排了三波，没有假装已经支持。
   注意 MQTT 出现了两次且**互不相干**：北向是「网关把数据发出去」（sink），南向是「网关订阅别人发来的数据」（driver）。
@@ -1611,13 +1611,13 @@ obs  ← 所有包（不依赖任何内部包）
 | `internal/codec/s7` | S7 纯函数编解码（TPKT/COTP/S7 PDU、块目录/属性/上传、长度单位换算） | 请求按字节、响应按位/字节的差异收敛在一处；ACK/ACK_DATA 为 12 字节头、Job/UserData 为 10 字节；ListAll 的数据区是 `0A 00 0000`；块长度是 5 位十进制 ASCII | 85.4% |
 | `internal/codec/opcua` | OPC UA 纯函数编解码（UACP HEL/ACK、安全报文、NodeId、Variant、读/写/浏览 + 订阅/发布/确认） | 分块响应显式报错；数组长度上界必查；BCD 等无对应类型显式报错；未知通知类型跳过而不是判故障 | 86.1%（含 driver/opcua 与 opcuaserver 交叉覆盖） |
 | `internal/transport` | 字节流抽象 + TCP + 串口（termios） | 写满、读满或超时、关闭幂等；协议层 deadline 不得被兜底值覆盖 | 80.3% |
-| `internal/driver/modbus` | Modbus TCP + RTU + ASCII 主站 | 事务号递增；异常码分类（05 Acknowledge / 06 Busy 归可重试的临时故障，与 04 设备故障同档；01/02/03/08 不可重试）；部分失败不吞好样本；同串口事务串行；分帧类型参与端口冲突判定；写路径数值越界/带小数/float32 溢出在发报文前拒绝（`codec/value.Encode` 收口范围校验，归 `ErrAddress` 不计熔断，旧实现 `40000` 写 int16 静默变 `-25536`） | 82.7% |
+| `internal/driver/modbus` | Modbus TCP + RTU + ASCII 主站（承载含 TCP/UDP；RTU/ASCII over UDP 为非标准现场形态） | 事务号递增；异常码分类（05 Acknowledge / 06 Busy 归可重试的临时故障，与 04 设备故障同档；01/02/03/08 不可重试）；部分失败不吞好样本；同串口事务串行；分帧类型参与端口冲突判定；写路径数值越界/带小数/float32 溢出在发报文前拒绝（`codec/value.Encode` 收口范围校验，归 `ErrAddress` 不计熔断，旧实现 `40000` 写 int16 静默变 `-25536`） | 82.7% |
 | `internal/driver/s7` | S7（S7comm）主站；块服务走独立一次性 `Session` | COTP/Setup 握手不可省；按协商 PDU 与 20 项上限切块；逐项返回码映射质量码；顶层 ACK 错误直接判协议错；块上传以 `param[1]` 判最后一片，失败也补 End 释放 PLC 会话 | 78.1% |
 | `internal/driver/opcua` | OPC UA 二进制主站（None/None + 匿名）；可选订阅推送 | 三层状态（TCP/通道/会话）分开判断；按 RequestId 过滤迟到响应；节点越界判坏不截断；订阅走独立第二条连接，Read 优先本地表、失效即回退真读；重连先关旧连接（不泄漏 fd/会话） | 76% |
 | `internal/driver/mqtt` | MQTT 南向（订阅取数）：把推送型协议适配成拉取契约 | `Read` 无网络交互，只读本地最新值表；质量码只反映新鲜度（good/stale/bad 三档）；一条消息都没有不算断链，安静到一个窗口且 PING 失败才判链；客户端 `Ping` 的等待者用 `chan error` 携带结论——链路在 PINGREQ 在飞期间断开时，并发的 Ping 也必须报失败而非误报成功 | 77.4% |
 | `internal/driver/computed` | 计算点：表达式驱动，无物理链路 | 同设备依赖在一次 `Read` 内按拓扑序闭合；输入不可用则不计算、质量取最差并指名输入；整数越界判坏不截断；窗口聚合的数据来自只读 `OpenConfig.History`，缺失时显式失败；求值失败的错误归 `ErrProtocol` 而非 `ErrInternal`（计算点无物理链路，bad 永远来自表达式/输入，不是内部 bug） | 92.7% |
 | `internal/driver/virtual` | 虚拟设备（波形 + 故障注入） | 故障按「第 n 次请求」精确注入一次；Probe/Read/Write 三个入口共享同一请求序列，`disconnect` 也遵守 `faultAt`（`faultAt<=0` 时从不断连，`>0` 时第 n 次请求起断），避免 `disconnect+faultAt>0` 成为永远建不起链、跑不到恢复的死配置 | 98.6% |
-| `internal/sim/modbus` | 内置 Modbus TCP 从站 | 复用同一份 codec，避免主从语义漂移 | 87.2% |
+| `internal/sim/modbus` | 内置 Modbus TCP/UDP 从站（MBAP/RTU/ASCII over UDP） | 复用同一份 codec，避免主从语义漂移 | 87.2% |
 | `internal/sim/s7` | 内置 S7 从站（内存 DB/M/I/Q 区；块目录/属性/上传） | 与主站共用 codec/s7；输入区只读；位写保邻位；DB 块内容直接从内存区域反向暴露，与读点位看到同一份数据；上传会话按连接隔离，End 后立即失效 | 80% |
 | `internal/opcuaserver` | 可复用的 OPC UA 服务端内核（地址空间、订阅/发布、标准节点） | 与主站共用 codec/opcua；未激活会话拒绝读写；Variant 类型必须与节点 DataType 一致；Publish 在独立 goroutine，响应按 RequestId 乱序返回；`NewSimulator` 提供演示地址空间 | 82.2% |
 | `internal/northbound/opcua` | OPC UA 北向：点位表 → 地址空间 | 一点一变量；质量码映射到 `DataValue.Status`；写入过 `Runtime.Write`（设备 actor + 幂等）；配置变更按指纹重建，抢不到端口回退上一份配置 | 82.4% |

@@ -1,4 +1,4 @@
-// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / release / driverpkg / version。
+// Command uic 是单一可执行入口：run（默认）/ sim / mbread / mcread / customread / custominfer / httpread / finsread / hostlinkread / enipread / bacread / iec104read / iec101read / dnp3read / coapread / knxread / uaread / s7blocks / s7upload / instantiate / import / token / makepkg / upgrade / release / driverpkg / version。
 //
 //	uic -config config.json            # 前台运行
 //	uic run -config config.json        # 同上
@@ -87,6 +87,7 @@ import (
 	bacnetmstpsim "uic/internal/sim/bacnetmstp"
 	cjt188sim "uic/internal/sim/cjt188"
 	coapsim "uic/internal/sim/coap"
+	customsim "uic/internal/sim/custom"
 	dlmssim "uic/internal/sim/dlms"
 	dlt645sim "uic/internal/sim/dlt645"
 	dnp3sim "uic/internal/sim/dnp3"
@@ -94,6 +95,7 @@ import (
 	faconsim "uic/internal/sim/facon"
 	finsim "uic/internal/sim/fins"
 	hlsim "uic/internal/sim/hostlink"
+	httpsim "uic/internal/sim/http"
 	iec101sim "uic/internal/sim/iec101"
 	iec104sim "uic/internal/sim/iec104"
 	iecsim "uic/internal/sim/iec61850"
@@ -205,6 +207,9 @@ var commands = map[string]func([]string){
 	"sim":                simCmd,
 	"mbread":             mbreadCmd,
 	"mcread":             mcreadCmd,
+	"customread":         customreadCmd,
+	"custominfer":        custominferCmd,
+	"httpread":           httpreadCmd,
 	"abbread":            abbreadCmd,
 	"finsread":           finsreadCmd,
 	"enipread":           enipreadCmd,
@@ -266,6 +271,18 @@ const usageText = `uic — 统一工业通信网关
   uic mbread -addr 127.0.0.1:1502 -area holding -offset 5 -write 777
   uic mcread -addr 127.0.0.1:5000 -area d -offset 100 -qty 2
   uic mcread -addr 127.0.0.1:5000 -area m -offset 0 -qty 16 -write on
+  uic customread -addr 127.0.0.1:9000 -read '01 03 {addr} {count} {crc16}' -skip 3 -offset 0 -length 2
+  uic customread -addr 127.0.0.1:9000 -read 'AA 01 {addr} {count} {crc16}' -raw
+  uic custominfer -file captures.txt          # 从抓包推断 responseSkip/长度字段/尾部校验
+  uic custominfer -frame 'aa 01 00 02 12 34 45 db' -frame 'aa 01 00 04 12 34 56 78 9a bc'
+  uic customread -addr 127.0.0.1:9000 -read 'AA 01 {addr} {count} {crc16}' -skip 4 \
+                  -len-at 2 -len-bias 2 -trailer 2 -offset 0 -length 2 -type int16
+                    # 变长：应答头第 2 字节起是 2 字节长度，长度只数数据字节（bias=2）
+  uic httpread -addr http://127.0.0.1:8080 -path /api/status -field data.temp,data.hum
+  uic httpread -addr http://127.0.0.1:8080 -path /api/status -raw
+  uic sim -protocol custom -listen 127.0.0.1:19000   # 内置「私有协议」演示从站（示例帧）
+  uic sim -protocol custom -len-prefix -listen 127.0.0.1:19000  # 同上，应答带长度前缀
+  uic sim -protocol http -listen 127.0.0.1:19001     # 内置 HTTP 演示接口（JSON + CGI 两种形状）
   uic abbread -addr 127.0.0.1:15023 [-probe|-points rw/panel/ctrlstate]   # ABB RWS 自检（配 uic sim -protocol abb-rws）
   uic finsread -addr 127.0.0.1:9600 -area dm -offset 100 -qty 2
   uic finsread -addr 127.0.0.1:9600 -area cio -offset 10 -bit 3 -write on
@@ -852,8 +869,12 @@ func simCmd(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:15020", "监听地址")
 	size := fs.Int("size", 1024, "寄存器数量")
-	proto := fs.String("protocol", "modbus", "从站协议：modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo")
+	proto := fs.String("protocol", "modbus", "从站协议：modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo | custom | http")
 	pdu := fs.Int("pdu", 480, "S7 协商 PDU 长度（240/480/960）")
+	// FINS 专用（只在 -protocol fins 时生效）
+	finsUDP := fs.Bool("udp", false, "FINS：使用 UDP 承载（默认 TCP）")
+	// custom 专用（只在 -protocol custom 时生效）
+	customLenPrefix := fs.Bool("len-prefix", false, "custom：应答带 2 字节长度前缀（AA 01 {len} {data} {crc16}）")
 	busAddr := fs.Int("busAddr", 1, "M-Bus：虚拟表计的主地址 0..250")
 	// SECS 专用（只在 -protocol secs 时生效）
 	secsRejectWrites := fs.Bool("reject-writes", false,
@@ -888,7 +909,7 @@ func simCmd(args []string) {
 		simMC(*addr)
 		return
 	case "fins":
-		simFINS(*addr)
+		simFINS(*addr, *finsUDP)
 		return
 	case "enip":
 		simENIP(*addr)
@@ -943,6 +964,12 @@ func simCmd(args []string) {
 		return
 	case "toledo":
 		simToledo(*addr)
+		return
+	case "custom":
+		simCustom(*addr, *customLenPrefix)
+		return
+	case "http":
+		simHTTP(*addr)
 		return
 	case "snmp":
 		simSNMP(*addr, snmpsim.Options{
@@ -1076,11 +1103,31 @@ func simMC(addr string) {
 // simFINS 启动内置 FINS/TCP 从站。初始值与 examples/fins.json 对应，
 // 便于 `./uic sim -protocol fins -listen 127.0.0.1:9600 &` 之后直接跑
 // `./uic -config examples/fins.json` 观察链路。
-func simFINS(addr string) {
-	srv, err := finsim.NewServer(addr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "启动 FINS 从站失败: %v\n", err)
-		os.Exit(1)
+// finsSlave 收窄 TCP/UDP 两种 FINS 从站的公共面：初始值与自增循环对
+// 信封无感，只有监听方式不同。
+type finsSlave interface {
+	Addr() string
+	SetWord(area string, index int, v uint16)
+	SetBit(area string, word, bit int, v bool)
+	Close() error
+}
+
+func simFINS(addr string, udp bool) {
+	var srv finsSlave
+	if udp {
+		s, err := finsim.NewUDPServer(addr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "启动 FINS/UDP 从站失败: %v\n", err)
+			os.Exit(1)
+		}
+		srv = s
+	} else {
+		s, err := finsim.NewServer(addr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "启动 FINS 从站失败: %v\n", err)
+			os.Exit(1)
+		}
+		srv = s
 	}
 	srv.SetWord("dm", 0, 1234)
 	srv.SetWord("dm", 1, 5678)
@@ -1092,7 +1139,11 @@ func simFINS(addr string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Printf("fins/tcp slave listening on %s\n", srv.Addr())
+	kind := "fins/tcp"
+	if udp {
+		kind = "fins/udp"
+	}
+	fmt.Printf("%s slave listening on %s\n", kind, srv.Addr())
 	fmt.Println("  DM0=1234  DM1=5678  DM2..3=float32(48.0, low word first)  CIO0.0=true")
 	fmt.Println("  DM10 每秒自增，可用于观察 SSE")
 	fmt.Println("  Ctrl+C 停止")
@@ -1834,6 +1885,76 @@ func simToledo(addr string) {
 	fmt.Println("  Ctrl+C 停止")
 	fmt.Printf("  自检：   uic toledoread -addr %s -probe\n", srv.Addr())
 	fmt.Printf("          uic toledoread -addr %s -points weight,status,stable\n", srv.Addr())
+
+	<-ctx.Done()
+	_ = srv.Close()
+	slog.Info("sim_stopped")
+}
+
+// simCustom 启动一台演示用的「私有协议」设备。
+//
+// 它实现的是 examples/custom.json 里那份示例帧，不是任何厂商规范——
+// `custom` 驱动的意义就是「协议由用户用模板定义」，所以这里没有规范可循。
+func simCustom(addr string, lenPrefix bool) {
+	var srv *customsim.Server
+	var err error
+	if lenPrefix {
+		srv, err = customsim.NewLengthPrefixedServer(addr)
+	} else {
+		srv, err = customsim.NewServer(addr)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动自定义从站失败: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = srv.Close() }()
+	srv.Set(0, 0x00, 0x19) // 25（int16 温度）
+	srv.Set(2, 0x00, 0x3C) // 60（uint16 湿度）
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("custom slave listening on %s\n", srv.Addr())
+	fmt.Println("  请求：读 AA 01 {addr:2} {count:2} {crc16}   写 AA 02 {addr:2} {data:2} {crc16}")
+	if lenPrefix {
+		fmt.Println("  应答：AA 01 {len:2 BE} {data:len} {crc16}（长度只数数据字节，不含尾部 CRC）")
+	} else {
+		fmt.Println("  应答：AA 01 00 {count} {data} {crc16}（定长，长度由请求决定）")
+	}
+	fmt.Println("  写命令不应答")
+	fmt.Println("  内存：offset 0 = 25（int16）  offset 2 = 60（uint16）  offset 4 = 可写")
+	fmt.Println("  注意：这不是任何厂商规范，只是 examples/custom.json 的演示对端")
+	fmt.Println("  Ctrl+C 停止")
+	if lenPrefix {
+		fmt.Printf("  自检：   uic customread -addr %s -read 'AA 01 {addr} {count} {crc16}' -skip 4 -len-at 2 -len-bias 2 -trailer 2 -offset 0 -length 2 -type int16\n", srv.Addr())
+	} else {
+		fmt.Printf("  自检：   uic customread -addr %s -read 'AA 01 {addr} {count} {crc16}' -skip 4 -trailer 2 -offset 0 -length 2 -type int16\n", srv.Addr())
+	}
+
+	<-ctx.Done()
+	_ = srv.Close()
+	slog.Info("sim_stopped")
+}
+
+// simHTTP 启动一台演示用的 HTTP 接口（自研网关形状的 JSON + 老式 CGI 形状的
+// key=value），对应 examples/http.json。
+func simHTTP(addr string) {
+	srv, err := httpsim.NewServer(addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动 HTTP 演示服务失败: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("http demo service listening on %s\n", srv.URL())
+	fmt.Println(`  GET  /api/v1/status   → {"data":{"env":{...},"lines":[...],"running":true}}`)
+	fmt.Println("  GET  /cgi-bin/read.cgi → U=220.0&Ep=12345.678&status=ok")
+	fmt.Println(`  POST /api/v1/write    → {"value":N}`)
+	fmt.Println("  Ctrl+C 停止")
+	fmt.Printf("  自检：   uic httpread -addr %s -path /api/v1/status -field data.env.temp,data.env.hum\n", srv.URL())
 
 	<-ctx.Done()
 	_ = srv.Close()

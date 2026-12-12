@@ -1,0 +1,17 @@
+# 示例抓包：长度前缀应答 + CRC-16/MODBUS
+#
+# 这三帧是 `uic sim -protocol custom -len-prefix` 真实回出来的字节，格式为：
+#   AA 01 {len:2 BE} {data:len} {crc16:2 LE}
+#
+# 用法：
+#   uic custominfer -file examples/captures/custom-lenprefix.txt
+#
+# 预期结论：偏移 2 起 2 字节（be）是长度字段，且「长度值 = 帧长 - 6」；
+# 尾部 2 字节是 CRC-16/MODBUS（le）。
+# 换算成配置时：responseSkip=4 → responseLengthBias = 6 - 4 = 2。
+# 这就是 examples/custom-lenprefix.json 里那组值的来历。
+#
+# 注意：文件里的 # 注释与空行会被跳过，其余每行是一帧。
+AA 01 00 02 00 19 45 DB
+AA 01 00 04 00 19 00 3C FA DA
+AA 01 00 08 00 19 00 3C 00 00 00 00 44 23

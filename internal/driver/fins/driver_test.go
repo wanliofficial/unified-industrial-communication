@@ -294,10 +294,15 @@ func TestSIDMismatch(t *testing.T) {
 	}
 }
 
-func TestOpenRejectsNonTCP(t *testing.T) {
+// TestOpenRejectsSerial 固定住「FINS 只有以太网信封」这条边界。
+//
+// 早先这里断言 udp 被拒；UDP 落地后该断言反过来成了回归——它会把新支持
+// 的传输当成非法配置。边界仍在（串口 FINS 是 Host Link 的事），只是对象
+// 换成了 serial。
+func TestOpenRejectsSerial(t *testing.T) {
 	d := New()
 	_, err := d.Open(context.Background(), driver.OpenConfig{
-		Channel: model.Channel{ID: "ch", Protocol: "fins", Transport: model.Transport{Kind: "udp", Address: "x"}},
+		Channel: model.Channel{ID: "ch", Protocol: "fins", Transport: model.Transport{Kind: "serial", Address: "x"}},
 		Device:  model.Device{ID: "plc", ChannelID: "ch"},
 	})
 	if err == nil || driver.KindOf(err) != driver.ErrUnsupported {

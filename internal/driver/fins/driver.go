@@ -36,30 +36,39 @@ import (
 // Dialer 允许测试注入内存链路。
 type Dialer func(ctx context.Context, addr string, timeout time.Duration) (transport.Stream, error)
 
-// Driver 是 FINS/TCP 主站驱动。
+// Driver 是 FINS 主站驱动（TCP / UDP 两种以太网信封）。
 type Driver struct {
-	dial Dialer
+	dial    Dialer
+	udpDial DatagramDialer
 }
 
-// New 返回使用真实 TCP 的驱动。
+// New 返回使用真实 TCP/UDP 的驱动。
 func New() *Driver {
-	return &Driver{dial: func(ctx context.Context, addr string, timeout time.Duration) (transport.Stream, error) {
-		return transport.DialTCP(ctx, addr, timeout)
-	}}
+	return &Driver{
+		dial: func(ctx context.Context, addr string, timeout time.Duration) (transport.Stream, error) {
+			return transport.DialTCP(ctx, addr, timeout)
+		},
+		udpDial: func(ctx context.Context, addr string, timeout time.Duration) (transport.Datagram, error) {
+			return transport.DialUDP(ctx, addr, timeout)
+		},
+	}
 }
 
-// NewWithDialer 返回注入链路的驱动（测试用）。
+// NewWithDialer 返回注入 TCP 链路的驱动（测试用）。
 func NewWithDialer(d Dialer) *Driver { return &Driver{dial: d} }
+
+// NewWithUDPDialer 返回注入 UDP 报文通道的驱动（测试用）。
+func NewWithUDPDialer(d DatagramDialer) *Driver { return &Driver{udpDial: d} }
 
 // Meta 声明 FINS 能力。
 func (d *Driver) Meta() driver.Meta {
 	return driver.Meta{
 		ID:           "fins",
-		Name:         "Omron FINS/TCP",
-		Version:      "0.1.0",
+		Name:         "Omron FINS（TCP/UDP）",
+		Version:      "0.2.0",
 		SDKVersion:   driver.SDKVersion,
 		Roles:        []driver.Role{driver.RoleMaster},
-		Transports:   []string{"tcp"},
+		Transports:   []string{"tcp", "udp"},
 		AddressKinds: []model.AddressKind{model.AddressRegister},
 		Capabilities: driver.Capabilities{
 			Read:        driver.CapSupported,
@@ -78,7 +87,9 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "concurrency", Label: "并发上限", Type: "int", Default: 1, Scope: "channel",
 				Help: "FINS/TCP 是单连接一问一答；建议 1"},
 			{Name: "device.unitId", Label: "目标节点号", Type: "int", Default: 0, Scope: "device",
-				Help: "0 表示使用节点号协商返回的 PLC 节点"},
+				Help: "TCP：0 表示使用节点号协商返回的 PLC 节点；UDP：没有协商，必须填 PLC 的节点号（0 只作兜底，多数机型会回 0x0301）"},
+			{Name: "labels.sa1", Label: "源节点号（UDP）", Type: "int", Default: 0, Scope: "device",
+				Help: "仅 UDP 生效：本机在 FINS 网内的节点号，通常 0（由 PLC 按 IP 反查）"},
 		},
 		PointFields: []driver.ConfigField{
 			{Name: "address.area", Label: "内存区", Type: "enum", Required: true,
@@ -91,16 +102,16 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.bit", Label: "位号", Type: "int", Default: -1, Scope: "point",
 				Help: "bool 点位必填：0..15（0 = LSB）"},
 		},
-		Description: "欧姆龙 FINS/TCP（端口 9600），支持 CIO/WR/HR/AR/DM/EM 内存区的字/位读写",
+		Description: "欧姆龙 FINS 主站（TCP 9600 / UDP 9600），支持 CIO/WR/HR/AR/DM/EM 内存区的字/位读写",
 	}
 }
 
-// Open 建立 TCP 链路并完成节点号协商。
+// Open 建立链路：TCP 走节点号协商，UDP 直接发帧（无协商）。
 func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, error) {
 	t := cfg.Channel.Transport
-	if t.Kind != "tcp" {
+	if t.Kind != "tcp" && t.Kind != "udp" {
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
-			fmt.Sprintf("fins requires tcp transport, got %q", t.Kind), false, nil)
+			fmt.Sprintf("fins requires tcp or udp transport, got %q", t.Kind), false, nil)
 	}
 	addr := strings.TrimSpace(t.Address)
 	if addr == "" {
@@ -108,7 +119,14 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 			"transport.address required (host[:port])", false, nil)
 	}
 	if !strings.Contains(addr, ":") {
-		addr += ":" + finscodec.DefaultPort
+		if t.Kind == "udp" {
+			addr += ":" + defaultUDPPort
+		} else {
+			addr += ":" + finscodec.DefaultPort
+		}
+	}
+	if t.Kind == "udp" {
+		return d.openUDP(ctx, cfg, addr)
 	}
 	stream, err := d.dial(ctx, addr, cfg.Channel.EffectiveTimeout())
 	if err != nil {
