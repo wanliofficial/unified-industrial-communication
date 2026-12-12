@@ -1248,7 +1248,7 @@ git commit -m "feat(modbus): 声明 udp 传输并验证错配报文丢弃语义"
 - Modify: `cmd/uic/mbread.go:28-105`
 - Test: 无单测；用内置从站做端到端验证（见 Step 5）
 
-- [ ] **Step 1: 改 flag 说明与 `openBus`**
+- [x] **Step 1: 改 flag 说明与 `openBus`**
 
 把 `tr` 的帮助改为：
 
@@ -1270,7 +1270,7 @@ git commit -m "feat(modbus): 声明 udp 传输并验证错配报文丢弃语义"
 
 需要在 `mbread.go` 顶部 import 增加 `"context"`（若未 import）。
 
-- [ ] **Step 2: 实现 `udpBus`**
+- [x] **Step 2: 实现 `udpBus`**
 
 追加到 `mbread.go`（`tcpBus` 之后）：
 
@@ -1323,12 +1323,12 @@ func (b *udpBus) Do(unit int, pdu []byte) ([]byte, error) {
 func (b *udpBus) Close() error { return b.conn.Close() }
 ```
 
-- [ ] **Step 3: 构建**
+- [x] **Step 3: 构建**
 
 Run: `go build ./cmd/uic`
 Expected: 无输出（成功）。
 
-- [ ] **Step 4: 端到端验证（先起 UDP 从站）**
+- [x] **Step 4: 端到端验证（先起 UDP 从站）**
 
 先确保 Task 8 的 `-transport` 已实现；若尚未实现，可临时用一段 Go 测试代替，或直接跳过本步、在 Task 8 之后补跑。命令形态：
 
@@ -1341,7 +1341,7 @@ uic mbread -transport udp -addr 127.0.0.1:15020 -area holding -offset 0 -qty 1
 
 Expected: 打印 `holding[0] = 1234`。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add cmd/uic/mbread.go

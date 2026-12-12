@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -26,8 +27,8 @@ import (
 // 边界：只做单次读写，不做轮询、不做重试、不解析设备型号。
 func mbreadCmd(args []string) {
 	fs := flag.NewFlagSet("mbread", flag.ExitOnError)
-	tr := fs.String("transport", "tcp", "传输：tcp | rtu | ascii")
-	addr := fs.String("addr", "127.0.0.1:1502", "从站地址 host:port（tcp）")
+	tr := fs.String("transport", "tcp", "传输：tcp | udp | rtu | ascii")
+	addr := fs.String("addr", "127.0.0.1:1502", "从站地址 host:port（tcp/udp）")
 	port := fs.String("port", "", "串口设备路径，如 /dev/ttyUSB0（rtu/ascii）")
 	baud := fs.Int("baud", 9600, "波特率（rtu/ascii）")
 	dataBits := fs.Int("dataBits", 8, "数据位 5..8（rtu/ascii）")
@@ -82,6 +83,13 @@ func openBus(kind, addr, port string, serial transport.SerialConfig, timeout tim
 		}
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 		return &tcpBus{conn: conn, timeout: timeout}, nil
+	case "udp":
+		conn, err := transport.DialUDP(context.Background(), addr, timeout)
+		if err != nil {
+			return nil, fmt.Errorf("连接 %s 失败: %w", addr, err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		return &udpBus{conn: conn, timeout: timeout}, nil
 	case "rtu", "ascii":
 		if port == "" {
 			return nil, fmt.Errorf("%s 传输需要 -port 指定串口设备", kind)
@@ -96,7 +104,7 @@ func openBus(kind, addr, port string, serial transport.SerialConfig, timeout tim
 		}
 		return b, nil
 	}
-	return nil, fmt.Errorf("未知传输 %q（tcp|rtu|ascii）", kind)
+	return nil, fmt.Errorf("未知传输 %q（tcp|udp|rtu|ascii）", kind)
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +148,53 @@ func (b *tcpBus) Do(unit int, pdu []byte) ([]byte, error) {
 }
 
 func (b *tcpBus) Close() error { return b.conn.Close() }
+
+// ---------------------------------------------------------------------------
+// UDP（MBAP）
+// ---------------------------------------------------------------------------
+
+// udpBus 用 connected UDP 套接字发 MBAP 请求。
+//
+// 与 tcpBus 的差别只有读法：一次 Read 取一条完整报文，事务号/unit 不匹配
+// 就丢弃并继续等，绝不跨报文拼接。命令行工具同样遵守这条纪律——在 CLI
+// 里「差不多能跑」的解析，到了运行时会被同一张网卡上的迟到报文打回原形。
+type udpBus struct {
+	conn    transport.Datagram
+	tx      uint16
+	timeout time.Duration
+}
+
+func (b *udpBus) Do(unit int, pdu []byte) ([]byte, error) {
+	b.tx++
+	tx := b.tx
+	_ = b.conn.SetDeadline(time.Now().Add(b.timeout))
+	frame := mb.BuildTCP(mb.Frame{Transaction: tx, Unit: uint8(unit), PDU: pdu})
+	if err := b.conn.Write(frame); err != nil {
+		return nil, fmt.Errorf("发送: %w", err)
+	}
+	for discarded := 0; ; discarded++ {
+		pkt, err := b.conn.Read()
+		if err != nil {
+			return nil, fmt.Errorf("读取响应: %w", err)
+		}
+		f, err := mb.ParseTCP(pkt)
+		if err != nil {
+			return nil, fmt.Errorf("解析响应: %w", err)
+		}
+		if f.Transaction != tx || f.Unit != uint8(unit) {
+			if discarded >= 64 {
+				return nil, fmt.Errorf("连续 %d 条报文与请求不匹配", discarded+1)
+			}
+			continue
+		}
+		if len(f.PDU) >= 2 && f.PDU[0]&0x80 != 0 {
+			return f.PDU, fmt.Errorf("从站异常码 0x%02X（%s）", f.PDU[1], exceptionText(f.PDU[1]))
+		}
+		return f.PDU, nil
+	}
+}
+
+func (b *udpBus) Close() error { return b.conn.Close() }
 
 // ---------------------------------------------------------------------------
 // 串口（RTU / ASCII）
@@ -421,5 +476,6 @@ func exceptionText(code byte) string {
 // 实现 Do」在编译期就失败，而不是在运行时得到一个空指针。
 var (
 	_ mbBus = (*tcpBus)(nil)
+	_ mbBus = (*udpBus)(nil)
 	_ mbBus = (*serialBus)(nil)
 )
