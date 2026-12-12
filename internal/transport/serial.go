@@ -15,6 +15,15 @@ import (
 // 专属结构，宁可让配置在启动时报错，也不要让现场以为设备连上了。
 var ErrSerialUnsupported = errors.New("transport: serial not supported on this platform")
 
+// RTSController 表示该串口流可以翻转 RTS modem 线（RS-485 半双工方向控制）。
+//
+// 单独抽成接口而不是放进 Stream：并非所有流都有 modem 线（TCP、pty、
+// 部分 USB 适配器），让调用方用类型断言判断能力，比在 Stream 里塞一个
+// 「不支持时返回 nil」的方法更能暴露误配。
+type RTSController interface {
+	SetRTS(on bool) error
+}
+
 // SerialConfig 是串口参数。零值字段由 OpenSerial 填默认值。
 type SerialConfig struct {
 	Port     string // /dev/ttyS0、/dev/ttyUSB0、COM3

@@ -240,6 +240,12 @@ func rtsBit(lines int, on bool) int {
 	return lines &^ tiocmRTS
 }
 
+// SetRTS 翻转 RTS modem 线，供 DF1 等半双工协议做 RS-485 方向控制。
+//
+// 这是 setRTS 的导出包装：serialport.Ref 通过接口断言调用它，从而无需
+// 暴露具体的 serialStream 类型。
+func (s *serialStream) SetRTS(on bool) error { return s.setRTS(on) }
+
 func (s *serialStream) Write(p []byte) error {
 	f, err := s.file()
 	if err != nil {

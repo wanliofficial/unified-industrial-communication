@@ -17,6 +17,7 @@
 package serialport
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -135,6 +136,19 @@ func (r *Ref) Drain() error {
 		return f.Drain()
 	}
 	return nil
+}
+
+// ErrNoModemControl 表示底层串口不支持 modem 控制线（pty / 部分适配器）。
+// rtscts 方向控制依赖它；拿不到时必须显式失败，而不是静默不翻转方向，
+// 否则现场看到的是「读得到但总线冲突、随机乱码」。
+var ErrNoModemControl = errors.New("serialport: modem control lines not supported by this port")
+
+// SetRTS 翻转 RTS modem 线（RS-485 半双工方向控制）。
+func (r *Ref) SetRTS(on bool) error {
+	if c, ok := r.port.st.(transport.RTSController); ok {
+		return c.SetRTS(on)
+	}
+	return ErrNoModemControl
 }
 
 // Lock 取得总线事务锁。调用方必须保证配对 Unlock，且临界区内不做与本次
