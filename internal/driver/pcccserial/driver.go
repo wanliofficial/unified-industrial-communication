@@ -46,7 +46,7 @@ func (d *Driver) Meta() driver.Meta {
 			BitAccess: driver.CapSupported, StructTypes: driver.CapUnsupported,
 		},
 		ConfigFields: []driver.ConfigField{
-			{Name: "transport.address", Label: "串口", Type: "string", Required: true,
+			{Name: "transport.port", Label: "串口", Type: "string", Required: true,
 				Placeholder: "/dev/ttyUSB0", Scope: "channel"},
 			{Name: "transport.baud", Label: "波特率", Type: "int", Default: 19200, Scope: "channel"},
 			{Name: "transport.parity", Label: "校验位", Type: "enum", Default: "none",
@@ -83,13 +83,19 @@ func (d *Driver) Open(ctx context.Context, cfg driver.OpenConfig) (driver.Conn, 
 		return nil, err
 	}
 	serialCfg := transport.SerialConfig{
-		Port:        cfg.Channel.Transport.Address,
+		Port:        cfg.Channel.Transport.Port,
 		Baud:        cfg.Channel.Transport.Baud,
+		DataBits:    cfg.Channel.Transport.DataBits,
 		Parity:      cfg.Channel.Transport.Parity,
+		StopBits:    cfg.Channel.Transport.StopBits,
 		FlowControl: opt.flowControl,
 	}
 	if serialCfg.Baud == 0 {
 		serialCfg.Baud = 19200
+	}
+	serialCfg = serialCfg.Normalized()
+	if err := serialCfg.Validate(); err != nil {
+		return nil, driver.E(driver.ErrUnsupported, "open", dev.ID, err.Error(), false, err)
 	}
 	ref, err := serialport.Acquire("pccc-serial", serialCfg, d.serialOpener)
 	if err != nil {

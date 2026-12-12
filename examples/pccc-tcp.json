@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "site": "pccc-tcp-lab",
+  "server": {
+    "listen": "127.0.0.1:8091",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-pccc-tcp",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-pccc-tcp",
+      "protocol": "pccc-tcp",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:44818"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "slc01",
+      "name": "一号 SLC 500（PCCC over SLC Ethernet，TCP 44818）",
+      "channel": "ch-pccc-tcp",
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "n7_0",
+          "name": "N7:0 整型（int16）",
+          "address": { "kind": "register", "area": "N7", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "int16",
+          "enabled": true
+        },
+        {
+          "id": "n7_2",
+          "name": "N7:2 长整型（int32，占 N7:2..N7:3）",
+          "address": { "kind": "register", "area": "N7", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "int32",
+          "enabled": true
+        },
+        {
+          "id": "n7_4",
+          "name": "N7:4 浮点（float32，可写）",
+          "address": { "kind": "register", "area": "N7", "offset": 4, "length": 2, "bit": -1 },
+          "dataType": "float32",
+          "unit": "degC",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "b3_0_3",
+          "name": "B3:0/3 位（bool）",
+          "address": { "kind": "register", "area": "B3", "offset": 0, "length": 1, "bit": 3 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "t4_acc",
+          "name": "T4:0.ACC 定时器累加值（int16）",
+          "address": { "kind": "register", "area": "T4.ACC", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "int16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

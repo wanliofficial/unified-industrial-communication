@@ -102,7 +102,7 @@ func openFake(t *testing.T, path string, slave *fakeSlave, options string) drive
 	t.Helper()
 	d := newWithOpener(func(cfg transport.SerialConfig) (transport.Stream, error) { return slave, nil })
 	conn, err := d.Open(context.Background(), driver.OpenConfig{
-		Channel: model.Channel{Transport: model.Transport{Address: path, Baud: 19200}},
+		Channel: model.Channel{Transport: model.Transport{Port: path, Baud: 19200}},
 		Device:  model.Device{ID: "d1", UnitID: 1, Labels: map[string]string{"options": options}},
 	})
 	if err != nil {

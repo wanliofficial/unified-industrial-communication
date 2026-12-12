@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "site": "pccc-serial-lab",
+  "server": {
+    "listen": "127.0.0.1:8092",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-pccc-serial",
+    "journal": true,
+    "outboxMaxRecords": 5000,
+    "outboxTtl": "10m"
+  },
+  "logging": {
+    "level": "debug"
+  },
+  "northbound": {
+    "webhook": {
+      "enabled": false,
+      "url": "http://127.0.0.1:9999/ingest",
+      "timeout": "3s"
+    }
+  },
+  "channels": [
+    {
+      "id": "ch-pccc-serial",
+      "protocol": "pccc-serial",
+      "transport": {
+        "kind": "serial",
+        "port": "/dev/ttyUSB0",
+        "baud": 19200,
+        "dataBits": 8,
+        "parity": "none",
+        "stopBits": 1
+      },
+      "concurrency": 1,
+      "timeout": "1s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "slc01",
+      "name": "一号 SLC 500（DF1 半双工，从站 1，多站 modem）",
+      "channel": "ch-pccc-serial",
+      "unitId": 1,
+      "interval": "1s",
+      "timeout": "1s",
+      "enabled": true,
+      "labels": {
+        "options": "checksum=bcc,flowcontrol=rtscts,duplex=half,dst=1,src=0"
+      },
+      "points": [
+        {
+          "id": "n7_0",
+          "name": "N7:0 整型（int16）",
+          "address": { "kind": "register", "area": "N7", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "int16",
+          "enabled": true
+        },
+        {
+          "id": "n7_2",
+          "name": "N7:2 长整型（int32，占 N7:2..N7:3）",
+          "address": { "kind": "register", "area": "N7", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "int32",
+          "enabled": true
+        },
+        {
+          "id": "n7_4",
+          "name": "N7:4 浮点（float32，可写）",
+          "address": { "kind": "register", "area": "N7", "offset": 4, "length": 2, "bit": -1 },
+          "dataType": "float32",
+          "unit": "degC",
+          "writable": true,
+          "enabled": true
+        },
+        {
+          "id": "b3_0_3",
+          "name": "B3:0/3 位（bool，位写暂不支持，仅读）",
+          "address": { "kind": "register", "area": "B3", "offset": 0, "length": 1, "bit": 3 },
+          "dataType": "bool",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "slc02",
+      "name": "二号 SLC 500（同一 DF1 总线，从站 2，全双工）",
+      "channel": "ch-pccc-serial",
+      "unitId": 2,
+      "interval": "1s",
+      "timeout": "1s",
+      "enabled": false,
+      "labels": {
+        "options": "checksum=bcc,flowcontrol=none,duplex=full,dst=2,src=0"
+      },
+      "points": [
+        {
+          "id": "n7_0",
+          "name": "N7:0 整型（int16）",
+          "address": { "kind": "register", "area": "N7", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "int16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}
