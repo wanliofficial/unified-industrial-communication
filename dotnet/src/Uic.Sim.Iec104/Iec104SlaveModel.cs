@@ -39,6 +39,12 @@ public sealed class Iec104SlaveModel
     /// <summary>回完下一条请求后主动断开 TCP 连接（重连用例的故障注入）。</summary>
     public bool CloseAfterNextResponse { get; set; }
 
+    /// <summary>下一条命令回否定确认（P/N=1，COT=47 未知 IOA）。写失败用例的故障注入。</summary>
+    public bool RejectNextCommand { get; set; }
+
+    /// <summary>收到的单点/设定命令（TypeID 45/50）次数。断言「命令不自动重发」。</summary>
+    public int ReceivedCommandCount;
+
     public int PointCount => _points.Count;
 
     /// <summary>单点信息（M_SP_NA_1，type 1）：SIQ = 质量位 | SPI。</summary>
@@ -66,6 +72,55 @@ public sealed class Iec104SlaveModel
     }
 
     public void ClearPoints() => _points.Clear();
+
+    /// <summary>应用单点命令（C_SC_NA_1）：更新 SIQ 的 SPI 值位，保留质量位。</summary>
+    public void ApplySingleCommand(int ioa, bool on)
+    {
+        var quality = _points.TryGetValue(ioa, out var point) && point.TypeId == Iec104Constants.TypeSinglePoint
+            ? (byte)(point.Info[0] & 0xF0)
+            : (byte)0;
+        _points[ioa] = new Iec104SlavePoint(
+            Iec104Constants.TypeSinglePoint,
+            new[] { (byte)(quality | (on ? Iec104Constants.SinglePointValue : 0)) });
+    }
+
+    /// <summary>应用短浮点设定命令（C_SE_NC_1）：更新 float32 值，保留 QDS 质量位。</summary>
+    public void ApplySetpointFloat(int ioa, float value)
+    {
+        var quality = _points.TryGetValue(ioa, out var point) && point.TypeId == Iec104Constants.TypeMeasuredFloat
+            ? point.Info[4]
+            : (byte)0;
+        var info = new byte[5];
+        BinaryPrimitives.WriteUInt32LittleEndian(info, BitConverter.SingleToUInt32Bits(value));
+        info[4] = (byte)(quality & 0xF0);
+        _points[ioa] = new Iec104SlavePoint(Iec104Constants.TypeMeasuredFloat, info);
+    }
+
+    /// <summary>取单点过程值（回读确认用）。</summary>
+    public bool TryGetSinglePoint(int ioa, out bool on)
+    {
+        if (_points.TryGetValue(ioa, out var point) && point.TypeId == Iec104Constants.TypeSinglePoint)
+        {
+            on = Iec104Quality.SinglePointOn(point.Info[0]);
+            return true;
+        }
+
+        on = false;
+        return false;
+    }
+
+    /// <summary>取短浮点过程值（回读确认用）。</summary>
+    public bool TryGetMeasuredFloat(int ioa, out float value)
+    {
+        if (_points.TryGetValue(ioa, out var point) && point.TypeId == Iec104Constants.TypeMeasuredFloat)
+        {
+            value = BitConverter.UInt32BitsToSingle(BinaryPrimitives.ReadUInt32LittleEndian(point.Info));
+            return true;
+        }
+
+        value = 0f;
+        return false;
+    }
 
     /// <summary>按 IOA 升序取快照：总召唤必须按地址顺序回放，乱序会让数组读越界。</summary>
     internal IReadOnlyList<(int Ioa, Iec104SlavePoint Point)> Snapshot() =>

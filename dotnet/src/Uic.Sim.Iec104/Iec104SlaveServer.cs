@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Uic.Codec.Iec104;
@@ -135,6 +136,43 @@ public sealed class Iec104SlaveServer : IAsyncDisposable
                 return await WriteSAsync().ConfigureAwait(false);
             }
 
+            async Task<bool> RespondToCommandAsync(Iec104AsduMessage request)
+            {
+                var ca = request.CommonAddress;
+                var requestObject = request.Objects[0];
+                var ioa = requestObject.InformationObjectAddress;
+
+                // 故障注入：下一条命令回否定确认（COT=7 激活确认 + P/N=1）。
+                if (_model.RejectNextCommand)
+                {
+                    _model.RejectNextCommand = false;
+                    var rejected = Iec104Asdu.Build(
+                        request.TypeId,
+                        (byte)(Iec104Constants.CotActivationCon | Iec104Types.NegativeBit),
+                        ca, sq: false, new[] { new Iec104Object(ioa, requestObject.InformationElements) });
+                    return await WriteIAsync(rejected).ConfigureAwait(false);
+                }
+
+                // 应用命令到过程值；时钟同步本期只确认、不校正。
+                switch (request.TypeId)
+                {
+                    case Iec104Constants.TypeSingleCommand:
+                        _model.ApplySingleCommand(
+                            ioa, (requestObject.InformationElements[0] & Iec104Constants.SingleCommandOn) != 0);
+                        break;
+                    case Iec104Constants.TypeSetpointFloat:
+                        _model.ApplySetpointFloat(ioa, BitConverter.UInt32BitsToSingle(
+                            BinaryPrimitives.ReadUInt32LittleEndian(requestObject.InformationElements)));
+                        break;
+                }
+
+                // 激活确认：回显 TypeID + IOA + 信息体，COT=7（P/N=0）。
+                var confirmation = Iec104Asdu.Build(
+                    request.TypeId, Iec104Constants.CotActivationCon, ca, sq: false,
+                    new[] { new Iec104Object(ioa, requestObject.InformationElements) });
+                return await WriteIAsync(confirmation).ConfigureAwait(false);
+            }
+
             while (!ct.IsCancellationRequested)
             {
                 var frame = await ReadFrameAsync(stream, ct).ConfigureAwait(false);
@@ -192,6 +230,15 @@ public sealed class Iec104SlaveServer : IAsyncDisposable
                         {
                             Interlocked.Increment(ref _model.InterrogationCount);
                             if (!await RespondToInterrogationAsync(message).ConfigureAwait(false)) return;
+                        }
+                        else if (message.TypeId is Iec104Constants.TypeSingleCommand
+                                     or Iec104Constants.TypeSetpointFloat
+                                     or Iec104Constants.TypeClockSync)
+                        {
+                            if (message.TypeId is Iec104Constants.TypeSingleCommand
+                                or Iec104Constants.TypeSetpointFloat)
+                                Interlocked.Increment(ref _model.ReceivedCommandCount);
+                            if (!await RespondToCommandAsync(message).ConfigureAwait(false)) return;
                         }
                         break;
                 }

@@ -441,7 +441,7 @@ public sealed class Iec104Daq : DaqAbstract<Iec104Daq, Iec104Basics>
         _ => 4,
     };
 
-    private static SnetData.AddressValue Good(string id, DataValue value, QualityType quality)
+    private static SnetData.AddressValue Good(string id, DataValue? value, QualityType quality)
         => new(quality, value, null, null) { AddressName = id };
 
     private static SnetData.AddressValue Bad(string id, QualityType quality, string? message)
@@ -464,12 +464,123 @@ public sealed class Iec104Daq : DaqAbstract<Iec104Daq, Iec104Basics>
         return points;
     }
 
-    // ── 写 / 订阅（后续任务实现） ───────────────────────────────────────
+    // ── 写 ──────────────────────────────────────────────────────────────
 
-    public override Task<SnetData.OperateResult> WriteAsync(
+    public override async Task<SnetData.OperateResult> WriteAsync(
         ConcurrentDictionary<string, (object value, SnetEnum.EncodingType? encodingType)> values,
         CancellationToken token = default)
-        => Task.FromResult(SnetData.OperateResult.CreateFailureResult("iec104: 写入尚未实现（后续任务）"));
+    {
+        var result = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
+
+        foreach (var (name, payload) in values)
+        {
+            if (payload.value is not PointWrite write)
+            {
+                result[name] = Bad(name, QualityType.DataTypeError,
+                    "IEC 104 write expects a point write payload");
+                continue;
+            }
+
+            try
+            {
+                await WritePointAsync(write, token).ConfigureAwait(false);
+                result[name] = Good(name, null, QualityType.Normal);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (DriverException ex) when (ex.Kind is ErrorKind.Connection or ErrorKind.Timeout)
+            {
+                // 链路级失败：主动拆流，下一次写/读一定重建会话。命令不自动重发。
+                await CloseStreamAsync().ConfigureAwait(false);
+                result[name] = Bad(name, QualityMap.From(ex.Kind), ex.Message);
+            }
+            catch (DriverException ex)
+            {
+                result[name] = Bad(name, QualityMap.From(ex.Kind), ex.Message);
+            }
+            catch (Exception ex)
+            {
+                result[name] = Bad(name, QualityType.Exception, ex.Message);
+            }
+        }
+
+        return SnetData.OperateResult.CreateSuccessResult("ok", result);
+    }
+
+    /// <summary>
+    /// 发一个控制命令并等激活确认。命令有副作用（合闸/分闸），**不做自动重试**：
+    /// 同一帧重发等于两次命令。成功要求 COT=7 且 P/N=0；否定确认或错误原因一律失败。
+    /// </summary>
+    private async Task WritePointAsync(PointWrite write, CancellationToken token)
+    {
+        var point = write.Point;
+        var address = Iec104Address.From(point.Address);
+        var (typeId, request) = EncodeCommand(address, point.DataType, write.Value);
+
+        await EnsureConnectedAsync(token).ConfigureAwait(false);
+        await SendIFrameAsync(request, token).ConfigureAwait(false);
+        await WaitForCommandConfirmationAsync(typeId, address.InformationObjectAddress, token).ConfigureAwait(false);
+    }
+
+    /// <summary>按点位 DataType 选命令 TypeID 并组帧：Bool→C_SC_NA_1(45)，32 位/浮点→C_SE_NC_1(50)。</summary>
+    private static (byte TypeId, byte[] Request) EncodeCommand(
+        Iec104Address address, DataType type, object? value)
+    {
+        switch (type.ElementType())
+        {
+            case DataType.Bool:
+                var on = value is bool b ? b : Convert.ToDouble(value) != 0;
+                return (Iec104Constants.TypeSingleCommand,
+                    Iec104Asdu.BuildSingleCommand(address.CommonAddress, address.InformationObjectAddress, on));
+
+            case DataType.Int32 or DataType.UInt32 or DataType.Int or DataType.Uint or
+                 DataType.Float or DataType.Single:
+                var setpoint = Convert.ToSingle(value, System.Globalization.CultureInfo.InvariantCulture);
+                return (Iec104Constants.TypeSetpointFloat,
+                    Iec104Asdu.BuildSetpointFloat(address.CommonAddress, address.InformationObjectAddress, setpoint));
+
+            default:
+                throw DriverException.Address(Protocol, "encode",
+                    $"IEC 104 cannot write DataType {type} (only bool and 32-bit/float setpoints are covered)");
+        }
+    }
+
+    /// <summary>读到本条命令的激活确认为止；否定确认（P/N=1）或错误原因抛失败。</summary>
+    private async Task WaitForCommandConfirmationAsync(byte typeId, int ioa, CancellationToken token)
+    {
+        while (true)
+        {
+            var (apci, asdu) = await ReadApduAsync(token).ConfigureAwait(false);
+
+            // S/U 帧（含从站对命令的 S 确认）不是命令激活确认，跳过继续等。
+            if (apci.Format != Iec104Apci.Format.I) continue;
+
+            Iec104AsduMessage message;
+            try
+            {
+                message = Iec104Asdu.Parse(asdu.Span);
+            }
+            catch (DriverException)
+            {
+                // 非本期类型的过程信息（如时钟同步回显）跳过，不当作命令确认。
+                continue;
+            }
+
+            // 只认「同类型 + 同 IOA」的帧：迟到的其它过程信息不参与本条命令的判定。
+            if (message.TypeId != typeId) continue;
+            if (message.Objects.Count == 0 || message.Objects[0].InformationObjectAddress != ioa) continue;
+
+            // COT 已由 Parse 掩到低 6 位；P/N 单独给出。
+            if (message.Cause == Iec104Constants.CotActivationCon && !message.Negative)
+                return;
+
+            throw DriverException.ProtocolError(Protocol, "write",
+                $"IEC 104 command on IOA {ioa} was rejected " +
+                $"(COT={message.Cause}, P/N={(message.Negative ? 1 : 0)})");
+        }
+    }
 
     public override Task<SnetData.OperateResult> SubscribeAsync(
         SnetData.Address address, CancellationToken token = default)
