@@ -93,6 +93,13 @@ func bcc(data []byte) byte {
 	return -sum
 }
 
+// BCCFor 是 bcc 的导出包装，供上层在两个场景复用同一算法：
+//   - 半双工轮询帧 DLE ENQ STN BCC（BCC 覆盖 STN）
+//   - 驱动层需要单独算校验而不整帧封包时
+//
+// 语义与内部 bcc 完全一致（数据字节 8 位和的二进制补码），金帧见 TestBCCGolden。
+func BCCFor(data []byte) byte { return bcc(data) }
+
 // crc16 计算 DF1 CRC-16。
 //
 // 1770-6.5.16 §5-6 给出的多项式为 X^16 + X^15 + X^2 + X^0（0x8005），
