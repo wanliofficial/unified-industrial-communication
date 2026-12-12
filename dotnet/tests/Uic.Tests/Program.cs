@@ -78,6 +78,7 @@ FinsSimModeTests.Register(tests);
 AdsCodecTests.Register(tests);
 AdsCommandsTests.Register(tests);
 AdsSymbolAddressTests.Register(tests);
+AdsBasicsTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);

@@ -54,6 +54,7 @@
     <ProjectReference Include="..\..\src\Uic.Codec.Bacnet\Uic.Codec.Bacnet.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Fins\Uic.Codec.Fins.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Ads\Uic.Codec.Ads.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Driver.Ads\Uic.Driver.Ads.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Fins\Uic.Driver.Fins.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.Fins\Uic.Sim.Fins.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
