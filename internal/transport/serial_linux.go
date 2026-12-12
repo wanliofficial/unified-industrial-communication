@@ -23,6 +23,16 @@ const (
 	tcIFLUSH  = 0      // TCIFLUSH
 	baud46080 = 0x1004 // B460800
 	baud92160 = 0x1005 // B921600
+
+	// modem 控制线 ioctl 与位掩码。以 man 4 tty_ioctls 的 TIOCM_* 为准：
+	// 注意 RTS=0x008、DTR=0x002，二者曾在本项目被写反过。
+	ioTIOCMGET = 0x5415 // TIOCMGET
+	ioTIOCMSET = 0x5418 // TIOCMSET
+	tiocmRTS   = 0x008  // TIOCM_RTS
+	tiocmDTR   = 0x002  // TIOCM_DTR
+	tiocmCTS   = 0x010  // TIOCM_CTS
+	tiocmSTS   = 0x020  // TIOCM_STS（即 DSR）
+	tiocmCD    = 0x040  // TIOCM_CD（即 DCD）
 )
 
 // defaultReadTimeout 是没有显式 deadline 时的兜底读超时。
@@ -129,7 +139,15 @@ func (s *serialStream) apply(cfg SerialConfig) error {
 		}
 		t.Oflag = 0
 		t.Lflag = 0
-		t.Cflag = speed | syscall.CLOCAL | syscall.CREAD
+		t.Cflag = speed | syscall.CREAD
+		// CLOCAL 表示「忽略 modem 控制线」。半双工方向控制（rtscts）需要
+		// 让 modem 线参与，因此清掉 CLOCAL；none/adapter 保持 CLOCAL，
+		// 完全不碰输入 modem 线，与既有 RTU/ASCII 行为一致。
+		// 注意：这里**不**置 CRTSCTS——方向由驱动手动翻 RTS，若让内核也
+		// 按 CTS 自动驱动 RTS，会与手动方向控制打架。
+		if cfg.FlowControl != "rtscts" {
+			t.Cflag |= syscall.CLOCAL
+		}
 
 		switch cfg.DataBits {
 		case 5:
@@ -166,8 +184,60 @@ func (s *serialStream) apply(cfg SerialConfig) error {
 		if errno != 0 {
 			return fmt.Errorf("serial: %s: tcflush: %w", s.path, errno)
 		}
+		// 半双工方向控制：初始把 RTS 拉低（收模式），避免上电即占着总线。
+		if cfg.FlowControl == "rtscts" {
+			var lines int
+			if err := ioctl(fd, ioTIOCMGET, unsafe.Pointer(&lines)); err == nil {
+				lines &^= tiocmRTS
+				_ = ioctl(fd, ioTIOCMSET, unsafe.Pointer(&lines))
+			}
+		}
 		return nil
 	})
+}
+
+// modemLines 读取当前 modem 控制线状态（RTS/CTS/DTR/DSR/DCD）。
+func (s *serialStream) modemLines() (rts, cts, dtr, dsr, dcd bool, err error) {
+	f, e := s.file()
+	if e != nil {
+		return false, false, false, false, false, e
+	}
+	var lines int
+	e = control(f, func(fd uintptr) error {
+		return ioctl(fd, ioTIOCMGET, unsafe.Pointer(&lines))
+	})
+	if e != nil {
+		return false, false, false, false, false, e
+	}
+	return lines&tiocmRTS != 0, lines&tiocmCTS != 0, lines&tiocmDTR != 0,
+		lines&tiocmSTS != 0, lines&tiocmCD != 0, nil
+}
+
+// setRTS 只改 RTS 位，保持其余线位不变（半双工方向控制用）。
+func (s *serialStream) setRTS(on bool) error {
+	f, err := s.file()
+	if err != nil {
+		return err
+	}
+	return control(f, func(fd uintptr) error {
+		var lines int
+		if err := ioctl(fd, ioTIOCMGET, unsafe.Pointer(&lines)); err != nil {
+			return err
+		}
+		lines = rtsBit(lines, on)
+		return ioctl(fd, ioTIOCMSET, unsafe.Pointer(&lines))
+	})
+}
+
+// rtsBit 返回把 RTS 置 on/off 后的线位字，其余位保持不变。
+//
+// 抽成纯函数是为了在没有 modem 线（pty / 部分 USB 适配器）的环境里也能
+// 单测位运算正确性——ioctl 本身只有真硬件能验证。
+func rtsBit(lines int, on bool) int {
+	if on {
+		return lines | tiocmRTS
+	}
+	return lines &^ tiocmRTS
 }
 
 func (s *serialStream) Write(p []byte) error {
