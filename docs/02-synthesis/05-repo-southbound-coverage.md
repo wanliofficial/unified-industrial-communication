@@ -38,7 +38,7 @@
 
 | 协议 | 项目驱动 | 代表仓库（去重后） |
 |---|---|---|
-| Modbus TCP/RTU/ASCII | `modbus-tcp / modbus-rtu / modbus-ascii` | 18354356258/NeoIndustrial、BAtoDA/-3E----PLC、BAtoDA/-Uppercomputer-20200727、LiSuiTech/go_ProFiBus、SmallRob/PLC-CommunTools、ThingsGateway/ThingsGateway |
+| Modbus TCP/RTU/ASCII（`tcp + udp` 传输；RTU/ASCII over UDP 为非标准现场形态） | `modbus-tcp / modbus-rtu / modbus-ascii` | 18354356258/NeoIndustrial、BAtoDA/-3E----PLC、BAtoDA/-Uppercomputer-20200727、LiSuiTech/go_ProFiBus、SmallRob/PLC-CommunTools、ThingsGateway/ThingsGateway |
 | S7comm | `s7` | 18354356258/NeoIndustrial、ThingsGateway/ThingsGateway、Zero_0002/custom-communication-library、agentthink/recipe-flow、anviod/edgeCore、apache/plc4x |
 | EtherNet/IP 显式 | `enip` | 18354356258/NeoIndustrial、EIPStackGroup/OpENer、FlyingEyeOrg/PlcGateway、Observatory-Sciences/omroneip、Zero_0002/custom-communication-library、anviod/edgeCore |
 | OPC UA Client(None/None) | `opcua` | 18354356258/NeoIndustrial、LiSuiTech/go_ProFiBus、SmallRob/PLC-CommunTools、ThingsGateway/ThingsGateway、anviod/edgeCore、apache/plc4x |

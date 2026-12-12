@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "site": "modbus-rtu-udp",
+  "server": { "listen": "127.0.0.1:8082", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-modbus-rtu-udp", "journal": true },
+  "channels": [
+    {
+      "id": "ch-modbus-rtu-udp",
+      "protocol": "modbus-rtu",
+      "transport": { "kind": "udp", "address": "127.0.0.1:15021" },
+      "concurrency": 1,
+      "timeout": "1s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-rtu-udp",
+      "name": "内置 Modbus UDP 从站（RTU over UDP，非标准现场形态）",
+      "channel": "ch-modbus-rtu-udp",
+      "unitId": 1,
+      "interval": "500ms",
+      "timeout": "1s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "reg0",
+          "name": "保持寄存器 0",
+          "address": { "kind": "register", "area": "holding", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

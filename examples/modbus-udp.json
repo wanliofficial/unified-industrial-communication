@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "site": "modbus-udp",
+  "server": { "listen": "127.0.0.1:8081", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-modbus-udp", "journal": true },
+  "channels": [
+    {
+      "id": "ch-modbus-udp",
+      "protocol": "modbus-tcp",
+      "transport": { "kind": "udp", "address": "127.0.0.1:15020" },
+      "concurrency": 1,
+      "timeout": "1s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-udp",
+      "name": "内置 Modbus UDP 从站（MBAP over UDP）",
+      "channel": "ch-modbus-udp",
+      "unitId": 1,
+      "interval": "500ms",
+      "timeout": "1s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "reg0",
+          "name": "保持寄存器 0",
+          "address": { "kind": "register", "area": "holding", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

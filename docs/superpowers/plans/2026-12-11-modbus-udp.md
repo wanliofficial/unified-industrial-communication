@@ -1457,7 +1457,7 @@ git commit -m "feat(uic): sim 支持 modbus UDP 与帧形态选择"
 - Create: `examples/modbus-rtu-udp.json`
 - Modify: `README.md`、`docs/00-README.md`、`docs/02-synthesis/05-repo-southbound-coverage.md`、`CHANGELOG.md`
 
-- [ ] **Step 1: 写两个示例**
+- [x] **Step 1: 写两个示例**
 
 `examples/modbus-udp.json`：
 
@@ -1501,12 +1501,12 @@ git commit -m "feat(uic): sim 支持 modbus UDP 与帧形态选择"
 
 `examples/modbus-rtu-udp.json` 同构，只把 `protocol` 改为 `"modbus-rtu"`、`id`/`site`/`dir` 改为对应值，并在 `channel` 上保留 `transport.address`（UDP 时串口字段不参与）。
 
-- [ ] **Step 2: 跑示例校验**
+- [x] **Step 2: 跑示例校验**
 
 Run: `go test ./internal/runtime/ -run TestExamplesAreValid -v`
 Expected: PASS（两个新示例都能通过）。
 
-- [ ] **Step 3: 文档同步**
+- [x] **Step 3: 文档同步**
 
 - `README.md` 驱动表：Modbus 一行改为 `tcp + udp`，并在备注里写「RTU/ASCII over UDP 为非标准现场形态」。
 - `docs/00-README.md` 驱动清单：`modbus-tcp` / `modbus-rtu` / `modbus-ascii` 的传输列加 `udp`。
@@ -1515,12 +1515,12 @@ Expected: PASS（两个新示例都能通过）。
 
 > `docs/02-synthesis/04-protocol-catalog.md` 有他人未提交 WIP：若必须改，只 `git add -p` 本轮 hunk，禁止整文件提交。
 
-- [ ] **Step 4: 全量检查**
+- [x] **Step 4: 全量检查**
 
 Run: `make check`
 Expected: build + vet + gofmt + race 全部通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add examples/modbus-udp.json examples/modbus-rtu-udp.json docs/02-synthesis/05-repo-southbound-coverage.md
