@@ -75,6 +75,7 @@ FinsBasicsTests.Register(tests);
 FinsSlaveTests.Register(tests);
 FinsLoopbackTests.Register(tests);
 FinsSimModeTests.Register(tests);
+AdsCodecTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);
