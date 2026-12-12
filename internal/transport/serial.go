@@ -22,6 +22,12 @@ type SerialConfig struct {
 	DataBits int    // 默认 8
 	Parity   string // none | even | odd，默认 none
 	StopBits int    // 1 | 2，默认 1
+
+	// FlowControl 是硬件流控 / 半双工方向控制方式，默认 none。
+	// none    ：忽略 modem 线（既有 RTU/ASCII 行为，向后兼容）
+	// rtscts  ：翻转 RTS 做 RS-485 半双工方向控制（DF1 主站用）
+	// adapter ：依赖 USB-RS485 适配器自动方向，不碰 modem 线
+	FlowControl string // none | rtscts | adapter
 }
 
 // Normalized 补齐默认值。
@@ -40,6 +46,9 @@ func (c SerialConfig) Normalized() SerialConfig {
 	}
 	if c.Parity == "" {
 		c.Parity = "none"
+	}
+	if c.FlowControl == "" {
+		c.FlowControl = "none"
 	}
 	return c
 }
@@ -62,6 +71,11 @@ func (c SerialConfig) Validate() error {
 	if c.StopBits != 1 && c.StopBits != 2 {
 		return fmt.Errorf("serial: stopBits %d must be 1 or 2", c.StopBits)
 	}
+	switch c.FlowControl {
+	case "none", "rtscts", "adapter":
+	default:
+		return fmt.Errorf("serial: flowControl %q must be none|rtscts|adapter", c.FlowControl)
+	}
 	switch c.Baud {
 	case 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600:
 	default:
@@ -73,7 +87,7 @@ func (c SerialConfig) Validate() error {
 // String 便于日志与诊断包展示。
 func (c SerialConfig) String() string {
 	c = c.Normalized()
-	return fmt.Sprintf("%s %d/%d/%s/%d", c.Port, c.Baud, c.DataBits, c.Parity, c.StopBits)
+	return fmt.Sprintf("%s %d/%d/%s/%d/%s", c.Port, c.Baud, c.DataBits, c.Parity, c.StopBits, c.FlowControl)
 }
 
 // SerialFromTransport 把通道配置里的 serial 参数转成 SerialConfig。

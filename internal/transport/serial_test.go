@@ -60,3 +60,23 @@ func TestSerialFromTransport(t *testing.T) {
 		t.Fatalf("explicit = %+v", c)
 	}
 }
+
+func TestSerialConfigFlowControlDefaults(t *testing.T) {
+	c := SerialConfig{Port: "/dev/ttyUSB0", Baud: 9600}.Normalized()
+	if c.FlowControl != "none" {
+		t.Fatalf("default flowControl = %q, want none", c.FlowControl)
+	}
+}
+
+func TestSerialConfigFlowControlValidate(t *testing.T) {
+	for _, fc := range []string{"none", "rtscts", "adapter"} {
+		c := SerialConfig{Port: "/dev/ttyUSB0", Baud: 9600, FlowControl: fc}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("flowControl %q: %v", fc, err)
+		}
+	}
+	bad := SerialConfig{Port: "/dev/ttyUSB0", Baud: 9600, FlowControl: "xonxoff"}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("flowControl xonxoff must be rejected")
+	}
+}
