@@ -1976,6 +1976,8 @@ CIP 通用状态在 `codec/enip` 里分类，驱动只做「错误 → 质量码
 | 结构体/数组自动展开 | 需要 Member/Element 段与符号实例 ID 解析；标签名 `.Member` 的编码在不同固件上行为不一致 |
 | 符号列表浏览 | 需要配合 FTP/HTTP 或厂商专有服务，CIP 本身不提供统一接口 |
 
+> **脚注（2026-12-11，ADR-0016）**：上表仍是**采集主路径**的能力边界，`Browse` / `StructTypes` 能力位保持 `CapUnsupported`。本轮新增的包级 `Browse`、结构标签按 Template 句柄**整块读成 bytes**、Identity 设备信息与 `.acd` 离线解析，都是**自检/工程入口**而非采集能力：以 C/D 档 codec 自洽实现，未经真机验证、不标 ✅、不进 conformance 能力位；不修改 `driver.Conn` 接口，生产 Read/Write 行为不变。UDT **成员级寻址**（点表 `Tag.Member` → 改 `model.Address/Value`）牵动点表规划/conformance/示例全链路且缺一手规范，列为后续 ADR，不在本轮范围。详见 `docs/todo.md` §2.4。
+
 `Probe` 用 Get Attributes All（Identity 对象 class 0x01 / instance 0x01）验证链路：
 返回 0x08/0x14 也视为「CIP 层通」——Identity 对象不是必选实现，为此拒绝连接会误伤。
 

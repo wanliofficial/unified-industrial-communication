@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"uic/internal/codec/enip"
 	"uic/internal/driver"
 	enipdrv "uic/internal/driver/enip"
 	"uic/internal/model"
@@ -21,6 +22,8 @@ import (
 // 任何一层错位都表现为「连上了但读不到」，普通 ping/telnet 看不出来。
 //
 // 边界：只做单次标签读写，不做轮询、不做隐式 I/O、不做对象/属性寻址。
+// -info（Identity 设备信息）与 -browse（在线符号表）是实验性自检入口：
+// 帧按 C 档 codec 自洽，未经真机核实，不代表真实设备行为。
 func enipreadCmd(args []string) {
 	fs := flag.NewFlagSet("enipread", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:44818", "PLC 地址 host[:port]，端口默认 44818")
@@ -30,6 +33,9 @@ func enipreadCmd(args []string) {
 	length := fs.Int("length", 0, "bytes 的字节数 / string 的字符容量；数值类型忽略")
 	bit := fs.Int("bit", -1, "bool 点位：-1 表示标签本身是 BOOL；>=0 表示从整数标签取位并 RMW 写回")
 	write := fs.String("write", "", "写入值：bool 为 on|off；字符串/bytes 为文本（bytes 支持 hex:0102）；数值为十进制或 0x 十六进制")
+	info := fs.Bool("info", false, "读取 Identity 设备信息（厂商/产品/版本/序列号/RSLinx 风格描述）；⚠️ 解析未经真机核实")
+	browse := fs.Bool("browse", false, "枚举在线符号表（Symbol Object）；⚠️ 实验性、未经真机核实")
+	program := fs.String("program", "", "-browse 时按程序名过滤（如 Main）；空表示控制器域")
 	timeout := fs.Duration("timeout", 5*time.Second, "单次事务超时")
 	fs.Parse(args)
 
@@ -56,11 +62,39 @@ func enipreadCmd(args []string) {
 		Transport: model.Transport{Kind: "tcp", Address: *addr},
 		Timeout:   model.Duration(*timeout),
 	}
-	c, err := enipdrv.New().Open(context.Background(), driver.OpenConfig{
+	openCfg := driver.OpenConfig{
 		Channel: ch,
 		Device: model.Device{ID: "selfcheck", ChannelID: ch.ID,
 			Interval: model.Duration(time.Second), Enabled: true},
-	})
+	}
+	if *info {
+		id, err := enipdrv.DeviceInfo(context.Background(), openCfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取设备信息失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("厂商 ID: 0x%04X\n产品类型: 0x%04X\n产品代码: 0x%04X\n版本: %d.%d\n状态: 0x%04X\n序列号: %d\n产品名: %s\n描述: %s\n",
+			id.VendorID, id.ProductType, id.ProductCode, id.MajorRev, id.MinorRev,
+			id.Status, id.SerialNumber, id.ProductName, enip.ShortDescription(id))
+		return
+	}
+	if *browse {
+		entries, err := enipdrv.Browse(context.Background(), openCfg, *program)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "枚举符号失败: %v\n", err)
+			os.Exit(1)
+		}
+		if len(entries) == 0 {
+			fmt.Println("（无符号）")
+			return
+		}
+		for _, e := range entries {
+			fmt.Printf("#%d %-40s type=0x%04X ext=%s\n", e.InstanceID, e.Name,
+				e.TypeCode, enip.ExternalAccessText(e.ExternalAccess))
+		}
+		return
+	}
+	c, err := enipdrv.New().Open(context.Background(), openCfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "连接失败: %v\n", err)
 		os.Exit(1)

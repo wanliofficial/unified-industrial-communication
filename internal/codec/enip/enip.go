@@ -61,8 +61,11 @@ const (
 
 // CIP 服务码（只列本平台用到的）。
 const (
-	ServiceMultiple     byte = 0x0A
-	ServiceGetAttrAll   byte = 0x01
+	ServiceMultiple   byte = 0x0A
+	ServiceGetAttrAll byte = 0x01
+	// ServiceGetAttrList 是 Get_Attribute_List（0x55），用于枚举 Symbol Object
+	// 的实例属性（在线标签树）。属性细节按 CIP 通用约定，C 档自洽、未经真机。
+	ServiceGetAttrList  byte = 0x55
 	ServiceGetAttr      byte = 0x0E
 	ServiceSetAttr      byte = 0x10
 	ServiceForwardClose byte = 0x4E
