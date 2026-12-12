@@ -1355,7 +1355,7 @@ git commit -m "feat(uic): mbread 支持 UDP（MBAP）"
 **Files:**
 - Modify: `cmd/uic/main.go:868-1008`
 
-- [ ] **Step 1: 加两个 flag**
+- [x] **Step 1: 加两个 flag**
 
 在 `simCmd` 的 `fs.Parse(args)` 之前加：
 
@@ -1364,7 +1364,7 @@ git commit -m "feat(uic): mbread 支持 UDP（MBAP）"
 	modbusFraming := fs.String("modbus-framing", "mbap", "modbus UDP 帧形态：mbap | rtu | ascii")
 ```
 
-- [ ] **Step 2: 把 modbus 从站的启动改成按 transport 分派**
+- [x] **Step 2: 把 modbus 从站的启动改成按 transport 分派**
 
 把 `case "modbus":` 的 fall-through 逻辑改成显式分支。当前结构是：`switch *proto`
 里 `case "modbus"` 什么都不做（靠 fall-through 落到 switch 之后的
@@ -1424,12 +1424,12 @@ func simModbus(addr string, size int, transport, framing string) {
 
 > 删除 switch 之后原来那段「先 NewServer 再打印」的代码（它现在只在 `simModbus` 里出现一次）。
 
-- [ ] **Step 3: 构建**
+- [x] **Step 3: 构建**
 
 Run: `go build ./cmd/uic`
 Expected: 无输出。
 
-- [ ] **Step 4: 手工验证（可选但推荐）**
+- [x] **Step 4: 手工验证（可选但推荐）**
 
 ```bash
 uic sim -protocol modbus -transport udp -modbus-framing rtu -listen 127.0.0.1:15021
@@ -1439,7 +1439,7 @@ uic mbread -transport udp -addr 127.0.0.1:15021 -area holding -offset 0 -qty 1
 
 Expected: UDP 从站日志显示 `modbus udp slave (rtu)`，mbread 读到 1234。注意：当前 `mbread -transport udp` 固定按 MBAP 解析，RTU-over-UDP 的自检由 Task 3 的回环测试覆盖；若要 CLI 也支持 RTU，需另开 `-modbus-framing`（本轮不做，避免 CLI 与驱动两套解析漂移）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add cmd/uic/mbread.go
