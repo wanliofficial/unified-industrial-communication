@@ -66,11 +66,11 @@ func NewWithSerial(o SerialOpener) *Driver {
 func (d *Driver) Meta() driver.Meta {
 	return driver.Meta{
 		ID:           "modbus-tcp",
-		Name:         "Modbus TCP",
-		Version:      "0.3.0",
+		Name:         "Modbus（TCP/UDP）",
+		Version:      "0.4.0",
 		SDKVersion:   driver.SDKVersion,
 		Roles:        []driver.Role{driver.RoleMaster},
-		Transports:   []string{"tcp"},
+		Transports:   []string{"tcp", "udp"},
 		AddressKinds: []model.AddressKind{model.AddressRegister},
 		Capabilities: driver.Capabilities{
 			Read:        driver.CapSupported,
@@ -98,7 +98,7 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.offset", Label: "偏移", Type: "int", Required: true, Scope: "point"},
 			{Name: "address.bit", Label: "位", Type: "int", Default: -1, Scope: "point"},
 		},
-		Description: "Modbus TCP 主站，支持 FC1/2/3/4/5/6/15/16，寄存器位写优先走 FC22 掩码写",
+		Description: "Modbus 主站（TCP/UDP 502）：MBAP 帧，支持 FC1/2/3/4/5/6/15/16，寄存器位写优先走 FC22 掩码写",
 	}
 }
 
@@ -217,7 +217,7 @@ func (d *Driver) openTransport(ctx context.Context, cfg driver.OpenConfig) (fram
 			"serial transport requires driver modbus-rtu", false, nil)
 	case "":
 		return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
-			"transport.kind required (tcp|serial)", false, nil)
+			"transport.kind required (tcp|udp|serial)", false, nil)
 	}
 	return nil, driver.E(driver.ErrUnsupported, "open", cfg.Device.ID,
 		fmt.Sprintf("modbus does not support transport %q", t.Kind), false, nil)

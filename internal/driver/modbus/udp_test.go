@@ -339,3 +339,19 @@ func TestModbusUDPReadAfterClose(t *testing.T) {
 		t.Fatalf("kind = %q (%v), want disconnected", k, err)
 	}
 }
+
+// 三套 Modbus 驱动都要在 Meta 里声明 udp，否则装配期 checkTransportSupport
+// 会把合法的 UDP 配置当成静态错误拒掉（运行期 openTransport 其实已支持 udp）。
+func TestModbusMetaDeclaresUDP(t *testing.T) {
+	for _, m := range []driver.Meta{New().Meta(), NewRTU().Meta(), NewASCII().Meta()} {
+		found := false
+		for _, tr := range m.Transports {
+			if tr == "udp" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s Transports = %v, want udp", m.ID, m.Transports)
+		}
+	}
+}

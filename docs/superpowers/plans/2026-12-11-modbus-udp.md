@@ -1111,7 +1111,7 @@ git commit -m "feat(modbus): RTU/ASCII over UDP 驱动接入"
 - Modify: `internal/driver/modbus/driver.go:66-95`
 - Test: `internal/driver/modbus/udp_test.go`
 
-- [ ] **Step 1: 写失败测试：声明与丢弃**
+- [x] **Step 1: 写失败测试：声明与丢弃**
 
 追加：
 
@@ -1190,7 +1190,7 @@ func TestModbusUDPReadAfterClose(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 给 UDP 从站加测试钩子**
+- [x] **Step 2: 给 UDP 从站加测试钩子**
 
 在 `internal/sim/modbus/udp.go` 的 `UDPServer` 上加：
 
@@ -1206,12 +1206,12 @@ func (s *UDPServer) SetBeforeReply(f func(req []byte) [][]byte) {
 
 > `SetBeforeReply` 只在测试里用，且一次性生效：`reply()` 取走钩子时持 `s.mu` 并立即清空，之后请求都走正常处理路径。这样 `-race` 下没有读写竞争，测试里也不必在回调内部再调一次 `SetBeforeReply(nil)`（那会在持有 s.mu 的路径上重入）。
 
-- [ ] **Step 3: 跑测试确认失败**
+- [x] **Step 3: 跑测试确认失败**
 
 Run: `go test ./internal/driver/modbus/ -run 'TestModbusMetaDeclaresUDP|TestModbusUDPDiscards' -v`
 Expected: Meta 测试失败（尚无 udp）；丢弃测试失败（`SetBeforeReply` 未定义或行为不对）。
 
-- [ ] **Step 4: 改 `driver.go` 的 `Meta`**
+- [x] **Step 4: 改 `driver.go` 的 `Meta`**
 
 ```go
 		ID:           "modbus-tcp",
@@ -1228,12 +1228,12 @@ Expected: Meta 测试失败（尚无 udp）；丢弃测试失败（`SetBeforeRep
 		Description: "Modbus 主站（TCP/UDP 502）：MBAP 帧，支持 FC1/2/3/4/5/6/15/16/22",
 ```
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `go test ./internal/driver/modbus/ ./internal/sim/modbus/ -v`
 Expected: 全部 PASS（含既有测试）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add internal/driver/modbus/driver.go internal/driver/modbus/udp_test.go internal/sim/modbus/udp.go
