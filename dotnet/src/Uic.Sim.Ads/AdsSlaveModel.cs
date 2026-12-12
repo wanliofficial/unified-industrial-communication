@@ -55,6 +55,25 @@ public sealed class AdsSlaveModel
         _symbols[name] = bytes;
     }
 
+    /// <summary>按 PLC 原生小端存放一个 Float32。</summary>
+    public void SeedFloat(string name, float value)
+    {
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteSingleLittleEndian(bytes, value);
+        _symbols[name] = bytes;
+    }
+
+    public void SeedUInt32(string name, uint value)
+    {
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, value);
+        _symbols[name] = bytes;
+    }
+
+    /// <summary>BOOL 在 ADS 里按 2 字节对齐存放（线上宽度与 Int16 相同）。</summary>
+    public void SeedBool(string name, bool value)
+        => _symbols[name] = new[] { value ? (byte)1 : (byte)0, (byte)0 };
+
     public bool HasSymbol(string name) => _symbols.ContainsKey(name);
 
     public byte[]? ValueOf(string name)

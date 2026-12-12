@@ -44,6 +44,12 @@ public sealed record CliOptions
     /// </summary>
     public int SimFinsPort { get; init; } = 9601;
 
+    /// <summary>
+    /// sim 模式内置 ADS/AMS 从站端口。默认 48898 就是 AMS 标准端口；仿真时若与本机
+    /// TwinCAT 冲突，用 <c>--ads-port</c> 换一个即可。
+    /// </summary>
+    public int SimAdsPort { get; init; } = 48898;
+
     public bool Verbose { get; init; }
 
     public const string Usage = """
@@ -51,7 +57,7 @@ public sealed record CliOptions
 
         用法:
           uic run   [--config <file>] [--data <dir>] [--listen <host:port>] [--web <dir>] [-v]
-          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--fins-port <fins-port>] [--data <dir>] [--listen <host:port>] [-v]
+          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--fins-port <fins-port>] [--ads-port <ads-port>] [--data <dir>] [--listen <host:port>] [-v]
           uic check [--config <file>]
           uic secret keygen [--out <file>]          # 生成 32 字节密封密钥（0600）
           uic secret seal [--key-file <file>]       # 从 stdin 读明文，输出 enc:v1:...
@@ -70,6 +76,7 @@ public sealed record CliOptions
           --bacnet-port <n> sim 模式内置 BACnet/IP 从站端口（UDP），默认 47810
           --mc-port <n>     sim 模式内置 MC 3E 从站端口，默认 15000
           --fins-port <n>   sim 模式内置 FINS 从站端口（TCP 与 UDP 共用），默认 9601
+          --ads-port <n>    sim 模式内置 ADS/AMS 从站端口，默认 48898
           --out <file>      keygen 的密钥输出路径；缺省时打印到 stdout
           --key-file <file> seal 使用的密钥文件（缺省读 UIC_SECRET_KEY / UIC_SECRET_KEY_FILE）
           --user <id>       user 子命令要操作的账号
@@ -99,6 +106,7 @@ public sealed record CliOptions
         var bacnetPort = 47810;
         var mcPort = 15000;
         var finsPort = 9601;
+        var adsPort = 48898;
         var verbose = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -193,6 +201,10 @@ public sealed record CliOptions
                     finsPort = int.TryParse(Next(args, ref i, arg), out var fp) ? fp : finsPort;
                     break;
 
+                case "--ads-port":
+                    adsPort = int.TryParse(Next(args, ref i, arg), out var ap) ? ap : adsPort;
+                    break;
+
                 default:
                     if (arg.StartsWith("--config=", StringComparison.Ordinal)) config = arg["--config=".Length..];
                     else if (arg.StartsWith("--data=", StringComparison.Ordinal)) data = arg["--data=".Length..];
@@ -209,6 +221,8 @@ public sealed record CliOptions
                         mcPort = int.TryParse(arg["--mc-port=".Length..], out var mp2) ? mp2 : mcPort;
                     else if (arg.StartsWith("--fins-port=", StringComparison.Ordinal))
                         finsPort = int.TryParse(arg["--fins-port=".Length..], out var fp2) ? fp2 : finsPort;
+                    else if (arg.StartsWith("--ads-port=", StringComparison.Ordinal))
+                        adsPort = int.TryParse(arg["--ads-port=".Length..], out var ap2) ? ap2 : adsPort;
 
                     // 拼错的子命令或选项必须立刻失败。
                     // 静默忽略的后果是 `uic simm` 被当成 `uic run` 起了一个网关：
@@ -235,6 +249,7 @@ public sealed record CliOptions
             SimBacnetPort = bacnetPort,
             SimMcPort = mcPort,
             SimFinsPort = finsPort,
+            SimAdsPort = adsPort,
             Verbose = verbose,
         };
     }

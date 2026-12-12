@@ -12,12 +12,13 @@ using Uic.Sim.Fins;
 using Uic.Sim.Mitsubishi;
 using Uic.Sim.Modbus;
 using Uic.Sim.S7;
+using Uic.Sim.Ads;
 
 namespace Uic.Host;
 
 /// <summary>
 /// 内置模拟现场：Modbus TCP 从站 + S7 从站 + BACnet/IP 从站 + MC 3E 从站 +
-/// FINS（TCP/UDP）从站 + 数据泵。
+/// FINS（TCP/UDP）从站 + ADS/AMS 从站 + 数据泵。
 ///
 /// 它的价值在于「一条命令就能看到完整链路」——主站连的是真实网络、走的是真实
 /// 协议帧、经真实编解码，只是对端换成了同进程的内存模型。比任何 mock 都更接近现场。
@@ -36,12 +37,14 @@ public sealed class Simulator : IAsyncDisposable
     private readonly BacnetSlaveModel _bacnetModel;
     private readonly McSlaveModel _mcModel;
     private readonly FinsSlaveModel _finsModel;
+    private readonly AdsSlaveModel _adsModel;
     private readonly object _gate = new();
     private readonly ModbusTcpSlaveServer _server;
     private readonly S7TcpSlaveServer _s7Server;
     private readonly BacnetUdpSlaveServer _bacnetServer;
     private readonly McTcpSlaveServer _mcServer;
     private readonly FinsSlaveServer _finsServer;
+    private readonly AdsSlaveServer _adsServer;
     private readonly CancellationTokenSource _cts = new();
     private readonly ILogger _log;
     private readonly TimeSpan _period;
@@ -51,7 +54,7 @@ public sealed class Simulator : IAsyncDisposable
 
     public Simulator(
         int port, int s7Port, int bacnetPort, int mcPort, int finsPort, ILogger log,
-        TimeSpan? period = null)
+        TimeSpan? period = null, int adsPort = 0)
     {
         _log = log;
         _period = period ?? TimeSpan.FromSeconds(1);
@@ -60,22 +63,26 @@ public sealed class Simulator : IAsyncDisposable
         _bacnetModel = new BacnetSlaveModel();
         _mcModel = new McSlaveModel();
         _finsModel = new FinsSlaveModel();
+        _adsModel = new AdsSlaveModel();
 
         Seed();
         SeedS7();
         SeedBacnet();
         SeedMc();
         SeedFins();
+        SeedAds();
 
         _server = new ModbusTcpSlaveServer(IPAddress.Loopback, port, _model, _gate);
         _s7Server = new S7TcpSlaveServer(IPAddress.Loopback, s7Port, _s7Model);
         _bacnetServer = BacnetUdpSlaveServer.Start(_bacnetModel, bacnetPort);
         _mcServer = new McTcpSlaveServer(IPAddress.Loopback, mcPort, _mcModel);
         _finsServer = FinsSlaveServer.Start(finsPort, _finsModel);
+        _adsServer = new AdsSlaveServer(IPAddress.Loopback, adsPort, _adsModel);
         Port = port;
         S7Port = s7Port;
         BacnetPort = _bacnetServer.Port;
         FinsPort = _finsServer.Port;
+        AdsPort = adsPort;
     }
 
     public int Port { get; }
@@ -94,11 +101,15 @@ public sealed class Simulator : IAsyncDisposable
     /// 用例靠它把示例配置指到从站上。
     /// </summary>
     public int McPort { get; private set; }
+
+    /// <summary>ADS/AMS 从站的实际监听端口；构造时传 0 时由系统分配，<see cref="Start"/> 后才是真实值。</summary>
+    public int AdsPort { get; private set; }
     public ModbusSlaveModel Model => _model;
     public S7SlaveModel S7Model => _s7Model;
     public BacnetSlaveModel BacnetModel => _bacnetModel;
     public McSlaveModel McModel => _mcModel;
     public FinsSlaveModel FinsModel => _finsModel;
+    public AdsSlaveModel AdsModel => _adsModel;
 
     public void Start()
     {
@@ -106,12 +117,15 @@ public sealed class Simulator : IAsyncDisposable
         _s7Server.Start();
         _mcServer.Start();
         McPort = _mcServer.Port;
+        _adsServer.Start();
+        AdsPort = _adsServer.Port;
         _pump = Task.Run(() => PumpAsync(_cts.Token));
         _log.LogInformation("modbus slave listening on 127.0.0.1:{Port}", Port);
         _log.LogInformation("s7 slave listening on 127.0.0.1:{Port}", S7Port);
         _log.LogInformation("bacnet/ip slave listening on 127.0.0.1:{Port}/udp", BacnetPort);
         _log.LogInformation("mc 3e slave listening on 127.0.0.1:{Port}", McPort);
         _log.LogInformation("fins slave listening on 127.0.0.1:{Port} (tcp+udp)", FinsPort);
+        _log.LogInformation("ads slave listening on 127.0.0.1:{Port} (ams/tcp)", AdsPort);
     }
 
     private void Seed()
@@ -198,6 +212,18 @@ public sealed class Simulator : IAsyncDisposable
         _finsModel.SeedWord(Fin("DM", 201), 0);
     }
 
+    /// <summary>
+    /// ADS 的演示符号：温度/压力是 Float32、计数是 UInt32、运行状态是 BOOL。
+    /// 与 DemoConfig 的 ads-1 点位一一对应。值按 PLC 原生小端存放，主站用 DCBA 还原。
+    /// </summary>
+    private void SeedAds()
+    {
+        _adsModel.SeedFloat("MAIN.Temp", 55.5f);
+        _adsModel.SeedFloat("MAIN.Pressure", 101.25f);
+        _adsModel.SeedUInt32("MAIN.Counter", 0);
+        _adsModel.SeedBool("MAIN.Running", false);
+    }
+
     private void PumpFins(double t)
     {
         // 温度沿用同一条脉搏，放大 10 倍存进 UInt16：现场 PLC 常把 0.1 °C 当整数传，
@@ -206,6 +232,15 @@ public sealed class Simulator : IAsyncDisposable
         _finsModel.SeedBit(Fin("CIO", 0, bit: 0), _counter % 20 < 3);
         _finsModel.SeedWord(Fin("DM", 200), (ushort)((ulong)_counter >> 16));
         _finsModel.SeedWord(Fin("DM", 201), (ushort)_counter);
+    }
+
+    /// <summary>ADS 侧同一份脉搏：六条链路读到的温度/压力/计数必须同源。</summary>
+    private void PumpAds(double t)
+    {
+        _adsModel.SeedFloat("MAIN.Temp", (float)(55.5 + 30 * Math.Sin(2 * Math.PI * t / 30)));
+        _adsModel.SeedFloat("MAIN.Pressure", (float)(101.25 + 10 * Math.Sin(2 * Math.PI * t / 45)));
+        _adsModel.SeedUInt32("MAIN.Counter", (uint)_counter);
+        _adsModel.SeedBool("MAIN.Running", _counter % 20 < 3);
     }
 
     /// <summary>按区名 + 字地址（可选位）构造 FINS 地址，省掉每处 PointAddress 中转。</summary>
@@ -254,6 +289,9 @@ public sealed class Simulator : IAsyncDisposable
 
                 // FINS 侧同样跟这条脉搏：五条链路读到的温度必须同源。
                 PumpFins(t);
+
+                // ADS 侧同样跟这条脉搏：六条链路读到的温度必须同源。
+                PumpAds(t);
             }
 
             try { await Task.Delay(period, ct).ConfigureAwait(false); }
@@ -340,6 +378,7 @@ public sealed class Simulator : IAsyncDisposable
         await _bacnetServer.DisposeAsync().ConfigureAwait(false);
         await _mcServer.DisposeAsync().ConfigureAwait(false);
         await _finsServer.DisposeAsync().ConfigureAwait(false);
+        await _adsServer.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
     }
 }

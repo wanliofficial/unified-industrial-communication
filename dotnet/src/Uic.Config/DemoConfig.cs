@@ -15,7 +15,8 @@ public static class DemoConfig
     /// <paramref name="enableLocalS7"/> 为 true 时启用指向本机 15102 的 S7 设备，
     /// <paramref name="enableLocalBacnet"/> 为 true 时启用指向本机 47810/UDP 的 BACnet/IP 设备，
     /// <paramref name="enableLocalMc"/> 为 true 时启用指向本机 15000 的 MC 3E 设备，
-    /// <paramref name="enableLocalFins"/> 为 true 时启用指向本机 9601 的 FINS 设备（TCP 与 UDP 各一条），
+    /// <param name="enableLocalFins"/> 为 true 时启用指向本机 9601 的 FINS 设备（TCP 与 UDP 各一条），
+    /// <paramref name="enableLocalAds"/> 为 true 时启用指向本机 48898 的 ADS/AMS 设备，
     /// 供 <c>uic sim</c> 使用：模拟从站与采集主站跑在同一个进程里，开箱即可看到完整闭环。
     /// </summary>
     public static ConfigDocument Build(
@@ -28,7 +29,9 @@ public static class DemoConfig
         bool enableLocalMc = false,
         int mcPort = 15000,
         bool enableLocalFins = false,
-        int finsPort = 9601) => new()
+        int finsPort = 9601,
+        bool enableLocalAds = false,
+        int adsPort = 48898) => new()
     {
         SchemaVersion = 1,
         Site = "demo-site",
@@ -115,6 +118,19 @@ public static class DemoConfig
                 Port = finsPort,
                 Timeout = TimeSpan.FromSeconds(2),
                 // UDP 没有连接：连接超时只用于首条报文前的保底，取与响应超时同量级即可。
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                MaxConcurrency = 1,
+            },
+            new()
+            {
+                Id = "ads-tcp-1",
+                Name = "本机 ADS/AMS",
+                // ADS 走 AMS over TCP：外层 6 字节（reserved + length）+ 32 字节 AMS 头。
+                Protocol = "ads",
+                Transport = "tcp",
+                Host = "127.0.0.1",
+                Port = adsPort,
+                Timeout = TimeSpan.FromSeconds(2),
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 MaxConcurrency = 1,
             },
@@ -466,6 +482,64 @@ public static class DemoConfig
                         AddressName = "DM:200",
                         DataType = DataType.UInt16,
                         Count = 2,
+                    },
+                },
+            },
+            new()
+            {
+                Id = "ads-1",
+                Name = "本机 TwinCAT ADS",
+                ChannelId = "ads-tcp-1",
+                Enabled = enableLocalAds,
+                Interval = TimeSpan.FromMilliseconds(500),
+                UnitId = 1,
+                Timeout = TimeSpan.FromSeconds(2),
+                FailureThreshold = 3,
+                RecoverInterval = TimeSpan.FromSeconds(10),
+                // AMS 两侧 NetId：目标（PLC）与源（本机）。演示配置两端都指向回环地址，
+                // 源端口用 65534 避免落在 TC3 runtime 的 851/852 上。
+                Labels = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["targetNetId"] = "127.0.0.1.1.1",
+                    ["sourceNetId"] = "127.0.0.1.2.2",
+                    ["targetPort"] = "851",
+                    ["sourcePort"] = "65534",
+                },
+                Points = new List<Point>
+                {
+                    new()
+                    {
+                        Id = "ads-temp",
+                        Name = "温度",
+                        // ADS 线上是 PLC 原生小端；值点位用 DCBA（整段反转）交给 ValueCodec。
+                        AddressName = "MAIN.Temp",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.DCBA,
+                        Unit = "°C",
+                    },
+                    new()
+                    {
+                        Id = "ads-pressure",
+                        Name = "压力",
+                        AddressName = "MAIN.Pressure",
+                        DataType = DataType.Float,
+                        ByteOrder = DataFormat.DCBA,
+                    },
+                    new()
+                    {
+                        Id = "ads-counter",
+                        Name = "计数",
+                        AddressName = "MAIN.Counter",
+                        DataType = DataType.UInt32,
+                        ByteOrder = DataFormat.DCBA,
+                    },
+                    new()
+                    {
+                        Id = "ads-running",
+                        Name = "运行状态",
+                        // BOOL 在 ADS 里按 2 字节对齐存放，解码只看非零。
+                        AddressName = "MAIN.Running",
+                        DataType = DataType.Bool,
                     },
                 },
             },

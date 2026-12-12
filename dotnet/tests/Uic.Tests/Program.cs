@@ -81,6 +81,7 @@ AdsSymbolAddressTests.Register(tests);
 AdsBasicsTests.Register(tests);
 AdsDriverTests.Register(tests);
 AdsLoopbackTests.Register(tests);
+AdsSimModeTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);

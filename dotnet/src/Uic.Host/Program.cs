@@ -432,7 +432,7 @@ internal static partial class Program
         ConfigDocument Fallback() =>
             DemoConfig.Build(simulate, cli.SimPort, simulate, cli.SimS7Port,
                 simulate, cli.SimBacnetPort, simulate, cli.SimMcPort,
-                simulate, cli.SimFinsPort);
+                simulate, cli.SimFinsPort, simulate, cli.SimAdsPort);
 
         // 先读一次配置：监听地址、静态目录都来自配置，必须在 Build() 之前确定。
         ConfigDocument bootstrap;
@@ -504,7 +504,7 @@ internal static partial class Program
         {
             simulator = new Simulator(
                 cli.SimPort, cli.SimS7Port, cli.SimBacnetPort, cli.SimMcPort, cli.SimFinsPort,
-                loggerFactory.CreateLogger("uic.sim"));
+                loggerFactory.CreateLogger("uic.sim"), adsPort: cli.SimAdsPort);
             simulator.Start();
         }
 
@@ -619,7 +619,8 @@ internal static partial class Program
             simulate ? cli.SimPort : 0, simulate ? cli.SimS7Port : 0,
             simulate, simulate ? simulator?.BacnetPort ?? cli.SimBacnetPort : 0,
             simulate ? simulator?.McPort ?? cli.SimMcPort : 0,
-            simulate ? simulator?.FinsPort ?? cli.SimFinsPort : 0);
+            simulate ? simulator?.FinsPort ?? cli.SimFinsPort : 0,
+            simulate ? simulator?.AdsPort ?? cli.SimAdsPort : 0);
 
         try
         {
@@ -649,7 +650,8 @@ internal static partial class Program
         bool simulate,
         int simBacnetPort,
         int simMcPort,
-        int simFinsPort)
+        int simFinsPort,
+        int simAdsPort)
     {
         var config = runtime.CurrentConfig;
 
@@ -663,8 +665,9 @@ internal static partial class Program
         {
             log.LogInformation(
                 "simulation mode: embedded slaves on 127.0.0.1 — Modbus TCP {ModbusPort}, " +
-                "S7 {S7Port}, BACnet/IP {BacnetPort}/udp, MC 3E {McPort}, FINS {FinsPort}/tcp+udp",
-                simPort, simS7Port, simBacnetPort, simMcPort, simFinsPort);
+                "S7 {S7Port}, BACnet/IP {BacnetPort}/udp, MC 3E {McPort}, FINS {FinsPort}/tcp+udp, " +
+                "ADS {AdsPort}/tcp",
+                simPort, simS7Port, simBacnetPort, simMcPort, simFinsPort, simAdsPort);
         }
 
         // 首次启动会生成 admin 与一个随机初始口令。口令本身不进日志（日志会被收走），

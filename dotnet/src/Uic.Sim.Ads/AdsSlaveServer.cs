@@ -21,9 +21,14 @@ public sealed class AdsSlaveServer : IAsyncDisposable
     private int _closed;
 
     public AdsSlaveServer(AdsSlaveModel model)
+        : this(IPAddress.Loopback, 0, model)
+    {
+    }
+
+    public AdsSlaveServer(IPAddress address, int port, AdsSlaveModel model)
     {
         Model = model ?? throw new ArgumentNullException(nameof(model));
-        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener = new TcpListener(address, port);
     }
 
     public AdsSlaveModel Model { get; }
