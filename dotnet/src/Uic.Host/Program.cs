@@ -9,6 +9,7 @@ using Uic.Driver.Modbus;
 using Uic.Driver.Bacnet;
 using Uic.Driver.Fins;
 using Uic.Driver.Ads;
+using Uic.Driver.Iec104;
 using Uic.Driver.Mqtt;
 using Uic.Driver.Mitsubishi;
 using Uic.Driver.OpcUa;
@@ -399,6 +400,7 @@ internal static partial class Program
         daqs.Register(new BacnetFactory());
         daqs.Register(new FinsFactory());
         daqs.Register(new AdsFactory());
+        daqs.Register(new Iec104Factory());
         daqs.Register(new OpcUaFactory(dataDir, logs));
         daqs.Register(new MqttFactory(logs));
         return daqs;
