@@ -866,6 +866,9 @@ func simCmd(args []string) {
 	authPass := fs.String("authPassword", "", "SNMP v3 认证口令（≥8 字节；也可用环境变量 UIC_SNMP_AUTH_PASSWORD）")
 	privProto := fs.String("priv", "none", "SNMP v3 加密算法：none|des|aes|aes192|aes256")
 	privPass := fs.String("privPassword", "", "SNMP v3 加密口令（≥8 字节；留空回退到认证口令）")
+	// modbus 专用（只在 -protocol modbus 时生效）
+	transport := fs.String("transport", "tcp", "modbus：tcp | udp")
+	modbusFraming := fs.String("modbus-framing", "mbap", "modbus UDP 帧形态：mbap | rtu | ascii")
 	fs.Parse(args)
 
 	switch *proto {
@@ -959,12 +962,38 @@ func simCmd(args []string) {
 		simMTConnect(*addr)
 		return
 	case "modbus":
+		simModbus(*addr, *size, *transport, *modbusFraming)
+		return
 	default:
 		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
 		os.Exit(2)
 	}
+}
 
-	srv, err := sim.NewServer(*addr, *size)
+func simModbus(addr string, size int, transport, framing string) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if transport == "udp" {
+		srv, err := sim.NewUDPServer(addr, size, framing)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "启动 Modbus UDP 从站失败: %v\n", err)
+			os.Exit(1)
+		}
+		srv.SetHolding(0, 1234, 5678, 42, 7)
+		srv.SetHolding(5, 0)
+		srv.SetCoil(0, true)
+
+		fmt.Printf("modbus udp slave (%s) listening on %s\n", framing, srv.Addr())
+		fmt.Println("  holding[0]=1234  [1]=5678  [2]=42  [3]=7  [5]=writable")
+		fmt.Println("  自检: uic mbread -transport udp -addr", srv.Addr(), "-area holding -offset 0 -qty 1")
+		fmt.Println("  Ctrl+C 停止")
+		<-ctx.Done()
+		_ = srv.Close()
+		return
+	}
+
+	srv, err := sim.NewServer(addr, size)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动模拟从站失败: %v\n", err)
 		os.Exit(1)
@@ -973,9 +1002,6 @@ func simCmd(args []string) {
 	srv.SetHolding(0, 1234, 5678, 42, 7)
 	srv.SetHolding(5, 0)
 	srv.SetCoil(0, true)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	fmt.Printf("modbus tcp slave listening on %s\n", srv.Addr())
 	fmt.Println("  holding[0]=1234  [1]=5678  [2]=42  [3]=7  [5]=writable")
