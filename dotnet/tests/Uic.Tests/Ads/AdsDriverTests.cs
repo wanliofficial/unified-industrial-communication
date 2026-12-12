@@ -21,6 +21,7 @@ internal static class AdsDriverTests
         tests.Add(new TestCase("ads/driver_writes_symbol_with_fake_stream", WritesSymbolWithFakeStream));
         tests.Add(new TestCase("ads/driver_readwrite_command_with_fake_stream", ReadWriteCommandWithFakeStream));
         tests.Add(new TestCase("ads/driver_ignores_wrong_invoke_id", IgnoresWrongInvokeId));
+        tests.Add(new TestCase("ads/driver_rebuilds_handle_on_711", RebuildsHandleOn711));
         tests.Add(new TestCase("ads/driver_probe_read_state", ProbeReadState));
     }
 
@@ -97,6 +98,24 @@ internal static class AdsDriverTests
         var value = daq.ReadSymbolAsync(TempPoint(), t.Ct).GetAwaiter().GetResult();
 
         t.Equal(8d, value.AsNumber(), "the mismatched-invoke response is discarded");
+        return Task.CompletedTask;
+    }
+
+    private static Task RebuildsHandleOn711(TestContext t)
+    {
+        var (daq, fake) = NewDriver();
+        fake.Enqueue((GetHandleResponse(0x1000), null));              // 1: 旧句柄
+        fake.Enqueue((ReadResponse(Array.Empty<byte>(), 0x711), null)); // 2: 读命中 0x711
+        fake.Enqueue((WriteResponse(), null));                        // 3: 释放旧句柄
+        fake.Enqueue((GetHandleResponse(0x2000), null));              // 4: 重取新句柄
+        fake.Enqueue((ReadResponse(Le32(99)), null));                 // 5: 重读
+
+        var value = daq.ReadSymbolAsync(TempPoint(), t.Ct).GetAwaiter().GetResult();
+
+        t.Equal(99d, value.AsNumber(), "the retried read returns the fresh value");
+        t.Equal(5, fake.RequestCount, "read 0x711 → release → re-handle → re-read");
+        t.Equal(AdsConstants.CmdWrite, fake.Requests[2].CommandId, "the stale handle is released via Write");
+        t.Equal(AdsConstants.CmdReadWrite, fake.Requests[3].CommandId, "the handle is re-acquired via ReadWrite");
         return Task.CompletedTask;
     }
 

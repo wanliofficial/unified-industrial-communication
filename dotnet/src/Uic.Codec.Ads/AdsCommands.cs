@@ -73,6 +73,10 @@ public static class AdsCommands
     /// <summary>Read State 请求体（空）。</summary>
     public static byte[] BuildReadStateRequest() => Array.Empty<byte>();
 
+    /// <summary>读取响应体的 Result(4) 字段（不足 4 字节返回 0）。供驱动在解析前判 0x711 自愈。</summary>
+    public static uint ResultOf(ReadOnlySpan<byte> response)
+        => response.Length < 4 ? 0u : BinaryPrimitives.ReadUInt32LittleEndian(response[..4]);
+
     /// <summary>Read 响应：Result + Length + Data；Result!=0 抛对应 DriverException。</summary>
     public static AdsReadResult ParseRead(ReadOnlySpan<byte> response)
     {

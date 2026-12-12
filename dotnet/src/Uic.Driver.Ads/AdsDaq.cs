@@ -219,13 +219,21 @@ public sealed class AdsDaq : DaqAbstract<AdsDaq, AdsBasics>
 
     // ── 单点原语（供 IDaq 循环与测试直接调用） ──────────────────────────
 
-    /// <summary>按符号名读一个点：取句柄 → Read → 解码。</summary>
+    /// <summary>按符号名读一个点：取句柄 → Read → 解码。0x711 时重建句柄并重读一次。</summary>
     internal async Task<DataValue> ReadSymbolAsync(PointRef point, CancellationToken token)
     {
-        var handle = await GetHandleAsync(point.AddressName, token).ConfigureAwait(false);
         var length = ReadLength(point);
-        var body = AdsSymbolAddress.BuildReadByHandle(handle, (uint)length);
-        var response = await ExchangeAsync(AdsConstants.CmdRead, body, "read", token).ConfigureAwait(false);
+        var handle = await GetHandleAsync(point.AddressName, token).ConfigureAwait(false);
+        var response = await ReadByHandleAsync(handle, length, token).ConfigureAwait(false);
+
+        // 0x711：PLC 在线变更导致符号版本失效，旧句柄不可用。释放 → 重取 → 重读一次，
+        // 不在这一轮把点记成坏值。只重试一次：再失败交给上层（句柄/符号配置本身有问题）。
+        if (AdsErrorCode.IsSymbolVersionInvalid(AdsCommands.ResultOf(response)))
+        {
+            handle = await RebuildHandleAsync(point.AddressName, handle, token).ConfigureAwait(false);
+            response = await ReadByHandleAsync(handle, length, token).ConfigureAwait(false);
+        }
+
         var parsed = AdsCommands.ParseRead(response);
         if (parsed.Data.Length < length)
             throw DriverException.ProtocolError(Protocol, "read",
@@ -290,8 +298,12 @@ public sealed class AdsDaq : DaqAbstract<AdsDaq, AdsBasics>
     }
 
     private async Task<uint> GetHandleAsync(string name, CancellationToken token)
+        => await GetHandleAsync(name, force: false, token).ConfigureAwait(false);
+
+    /// <summary>取符号句柄。<paramref name="force"/> 为真时跳过缓存，重新向 PLC 请求。</summary>
+    private async Task<uint> GetHandleAsync(string name, bool force, CancellationToken token)
     {
-        if (_handles.TryGetValue(name, out var cached)) return cached;
+        if (!force && _handles.TryGetValue(name, out var cached)) return cached;
 
         var body = AdsSymbolAddress.BuildGetHandleByName(name);
         var response = await ExchangeAsync(AdsConstants.CmdReadWrite, body, "symhandle", token)
@@ -299,6 +311,36 @@ public sealed class AdsDaq : DaqAbstract<AdsDaq, AdsBasics>
         var handle = AdsSymbolAddress.ParseHandleResponse(response);
         _handles[name] = handle;
         return handle;
+    }
+
+    private Task<byte[]> ReadByHandleAsync(uint handle, int length, CancellationToken token)
+        => ExchangeAsync(
+            AdsConstants.CmdRead,
+            AdsSymbolAddress.BuildReadByHandle(handle, (uint)length),
+            "read",
+            token);
+
+    /// <summary>
+    /// 0x711 自愈：先释放旧句柄（best-effort），再从缓存移除并按名字重取。
+    /// 释放失败不阻断——旧句柄在 PLC 侧本来已失效，重取才是关键动作。
+    /// </summary>
+    private async Task<uint> RebuildHandleAsync(string name, uint stale, CancellationToken token)
+    {
+        _handles.TryRemove(name, out _);
+
+        try
+        {
+            var body = AdsSymbolAddress.BuildReleaseHandle(stale);
+            var response = await ExchangeAsync(AdsConstants.CmdWrite, body, "release", token)
+                .ConfigureAwait(false);
+            AdsCommands.ParseWrite(response);
+        }
+        catch (DriverException)
+        {
+            // 旧句柄释放失败可以忽略：真正的恢复动作是重新取句柄。
+        }
+
+        return await GetHandleAsync(name, force: true, token).ConfigureAwait(false);
     }
 
     /// <summary>
