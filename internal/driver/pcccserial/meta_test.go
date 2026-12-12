@@ -78,7 +78,7 @@ func TestLogicalAddrMapping(t *testing.T) {
 			pccccodec.LogicalAddr{File: 4, FileType: 0x86, Element: 0, SubElement: 2, Bit: -1}},
 	}
 	for i, c := range cases {
-		got, err := logicalAddr(c.addr)
+		got, err := pccccodec.LogicalAddrFromModel(c.addr)
 		if err != nil {
 			t.Fatalf("case %d: %v", i, err)
 		}
@@ -89,7 +89,7 @@ func TestLogicalAddrMapping(t *testing.T) {
 }
 
 func TestLogicalAddrRejectsNonRegister(t *testing.T) {
-	_, err := logicalAddr(model.Address{Kind: model.AddressSymbol, Path: "A"})
+	_, err := pccccodec.LogicalAddrFromModel(model.Address{Kind: model.AddressSymbol, Path: "A"})
 	if err == nil {
 		t.Fatal("non-register address must error")
 	}

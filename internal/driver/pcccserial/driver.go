@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	pccccodec "uic/internal/codec/pccc"
-	"uic/internal/codec/value"
 	"uic/internal/driver"
 	"uic/internal/model"
 	"uic/internal/transport"
@@ -276,7 +275,7 @@ func (c *conn) Read(ctx context.Context, spans []driver.ReadSpan) ([]driver.RawS
 }
 
 func (c *conn) readPoint(ctx context.Context, p driver.PointRef) (driver.RawSample, error) {
-	la, err := logicalAddr(p.Address)
+	la, err := pccccodec.LogicalAddrFromModel(p.Address)
 	if err != nil {
 		e := driver.E(driver.ErrAddress, "read", c.deviceID(), err.Error(), false, err)
 		return failSample(p.ID, e), e
@@ -317,7 +316,7 @@ func (c *conn) readPoint(ctx context.Context, p driver.PointRef) (driver.RawSamp
 		}
 		return driver.RawSample{PointID: p.ID, Value: model.BoolValue(v), Quality: model.QualityGood}, nil
 	}
-	val, err := decodeWords(payload[:need], p.DataType, p.ByteOrder)
+	val, err := pccccodec.DecodeWords(payload[:need], p.DataType, p.ByteOrder)
 	if err != nil {
 		e := driver.E(driver.ErrProtocol, "read", c.deviceID(), err.Error(), false, err)
 		return failSample(p.ID, e), e
@@ -348,7 +347,7 @@ func (c *conn) writeOne(ctx context.Context, req driver.WriteRequest) (driver.Wr
 			"PCCC 位写需读-改-写，暂未实现；请改配整字地址", false, nil)
 		return failWrite(req.PointID, e), e
 	}
-	la, err := logicalAddr(req.Address)
+	la, err := pccccodec.LogicalAddrFromModel(req.Address)
 	if err != nil {
 		e := driver.E(driver.ErrAddress, "write", c.deviceID(), err.Error(), false, err)
 		return failWrite(req.PointID, e), e
@@ -360,7 +359,7 @@ func (c *conn) writeOne(ctx context.Context, req driver.WriteRequest) (driver.Wr
 	if count < 1 {
 		count = 1
 	}
-	dataLE, err := encodeWords(req.Value, req.DataType)
+	dataLE, err := pccccodec.EncodeWords(req.Value, req.DataType)
 	if err != nil {
 		e := driver.E(driver.ErrAddress, "write", c.deviceID(), err.Error(), false, err)
 		return failWrite(req.PointID, e), e
@@ -395,57 +394,6 @@ func (c *conn) Close() error {
 	}
 	c.closed = true
 	return c.ref.Close()
-}
-
-// logicalAddr 把 model.Address 映射为 PCCC 逻辑地址。
-//
-// Area 存「文件字母+文件号」，可带结构子元素：N7 / T4 / T4.ACC / C5.PRE。
-// Offset=元素号；Address.Bit>=0 表示读取该字的第 Bit 位。
-func logicalAddr(a model.Address) (pccccodec.LogicalAddr, error) {
-	if a.Kind != model.AddressRegister {
-		return pccccodec.LogicalAddr{}, fmt.Errorf("PCCC 仅支持 register 地址，得到 %q", a.Kind)
-	}
-	area := strings.TrimSpace(a.Area)
-	if area == "" {
-		return pccccodec.LogicalAddr{}, fmt.Errorf("PCCC 地址缺少 area（如 N7、T4）")
-	}
-	file, sub := area, ""
-	if i := strings.IndexByte(area, '.'); i >= 0 {
-		file, sub = area[:i], area[i+1:]
-	}
-	var s string
-	switch {
-	case sub != "":
-		s = fmt.Sprintf("%s:%d.%s", file, a.Offset, sub)
-	case a.Bit >= 0:
-		s = fmt.Sprintf("%s:%d/%d", file, a.Offset, a.Bit)
-	default:
-		s = fmt.Sprintf("%s:%d", file, a.Offset)
-	}
-	return pccccodec.ParseFileAddr(s)
-}
-
-// decodeWords 把 SLC 小端字序列解释为模型值。PCCC 数据按小端字序在线上
-// 传输，因此反转字节后交给协议无关的 value.Decode（按大端解释）。
-func decodeWords(b []byte, t model.DataType, order model.ByteOrder) (model.Value, error) {
-	return value.Decode(reverse(b), t, order)
-}
-
-// encodeWords 把模型值编码为 SLC 小端字序列。
-func encodeWords(v model.Value, t model.DataType) ([]byte, error) {
-	b, err := value.Encode(v, t, model.OrderABCD)
-	if err != nil {
-		return nil, err
-	}
-	return reverse(b), nil
-}
-
-func reverse(b []byte) []byte {
-	out := make([]byte, len(b))
-	for i := range b {
-		out[len(b)-1-i] = b[i]
-	}
-	return out
 }
 
 func failSample(id string, err error) driver.RawSample {
