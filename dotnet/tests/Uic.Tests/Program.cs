@@ -83,6 +83,7 @@ AdsDriverTests.Register(tests);
 AdsLoopbackTests.Register(tests);
 AdsSimModeTests.Register(tests);
 Iec104FrameTests.Register(tests);
+Iec104AsduTests.Register(tests);
 SerialTests.Register(tests);
 MqttTests.Register(tests);
 MqttDriverTests.Register(tests);
