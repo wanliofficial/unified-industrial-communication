@@ -50,12 +50,12 @@
 
 这是纯重构，**不改变任何外部行为**；现有 `server_test.go` 必须全绿，作为安全网。
 
-- [ ] **Step 1: 先跑一遍现有测试，记录基线**
+- [x] **Step 1: 先跑一遍现有测试，记录基线**
 
 Run: `go test ./internal/sim/modbus/...`
 Expected: `ok`（全部通过）。后续每一步都以此为单位。
 
-- [ ] **Step 2: 新建 `internal/sim/modbus/store.go`，把内存模型与 `handle` 搬进去**
+- [x] **Step 2: 新建 `internal/sim/modbus/store.go`，把内存模型与 `handle` 搬进去**
 
 ```go
 package modbus
@@ -248,7 +248,7 @@ func (s *store) readBits(fc byte, bits []bool, addr, qty int) []byte {
 }
 ```
 
-- [ ] **Step 3: 改 `server.go`，让它持有 `*store`，公共方法改为委托**
+- [x] **Step 3: 改 `server.go`，让它持有 `*store`，公共方法改为委托**
 
 把 `Server` 结构体里的四个切片与 `mu` 换成 `mem *store`：
 
@@ -297,12 +297,12 @@ func (s *Server) Discrete(offset int) bool                 { return s.mem.discre
 
 > 注意：`Coil` 方法如果原文件里没有就补上（测试可能需要）；有就保留一处，避免重复声明。
 
-- [ ] **Step 4: 跑测试确认重构无行为变化**
+- [x] **Step 4: 跑测试确认重构无行为变化**
 
 Run: `go test ./internal/sim/modbus/... ./internal/driver/modbus/...`
 Expected: `ok`，且现有测试一条不改。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/sim/modbus/store.go internal/sim/modbus/server.go
@@ -317,7 +317,7 @@ git commit -m "refactor(sim/modbus): 抽出 TCP/UDP 共用的寄存器模型"
 - Create: `internal/sim/modbus/udp.go`
 - Test: `internal/sim/modbus/udp_test.go`
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 `internal/sim/modbus/udp_test.go`：
 
@@ -429,12 +429,12 @@ func TestUDPServerRejectsUnknownFraming(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `go test ./internal/sim/modbus/ -run TestUDPServer -v`
 Expected: 编译失败 `undefined: NewUDPServer`。
 
-- [ ] **Step 3: 实现 `internal/sim/modbus/udp.go`**
+- [x] **Step 3: 实现 `internal/sim/modbus/udp.go`**
 
 ```go
 package modbus
@@ -622,12 +622,12 @@ func encodeASCIIResponse(unit byte, pdu []byte) []byte { return mbcodec.BuildASC
 
 并把 import 增加 `mbcodec "uic/internal/codec/modbus"`。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `go test ./internal/sim/modbus/ -run TestUDPServer -v`
 Expected: 4 个测试全部 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/sim/modbus/udp.go internal/sim/modbus/udp_test.go
@@ -642,7 +642,7 @@ git commit -m "feat(sim/modbus): 增加 UDP 从站（MBAP/RTU/ASCII）"
 - Create: `internal/driver/modbus/udp.go`
 - Test: `internal/driver/modbus/udp_test.go`
 
-- [ ] **Step 1: 写失败的回环测试**
+- [x] **Step 1: 写失败的回环测试**
 
 `internal/driver/modbus/udp_test.go`：
 
@@ -730,12 +730,12 @@ func TestModbusUDPMBAPReadWrite(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `go test ./internal/driver/modbus/ -run TestModbusUDPMBAP -v`
 Expected: 失败 `modbus does not support transport "udp"`。
 
-- [ ] **Step 3: 写 `internal/driver/modbus/udp.go`**
+- [x] **Step 3: 写 `internal/driver/modbus/udp.go`**
 
 ```go
 package modbus
@@ -937,7 +937,7 @@ func (t *datagramFraming) Close() error {
 }
 ```
 
-- [ ] **Step 4: 在 `driver.go` 加 `openUDP` 与 udp 分支**
+- [x] **Step 4: 在 `driver.go` 加 `openUDP` 与 udp 分支**
 
 在 `openTransport` 前加：
 
@@ -961,12 +961,12 @@ func (d *Driver) openUDP(ctx context.Context, cfg driver.OpenConfig, mode udpFra
 		return d.openUDP(ctx, cfg, udpMBAP)
 ```
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `go test ./internal/driver/modbus/ -run TestModbusUDPMBAP -v`
 Expected: PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add internal/driver/modbus/udp.go internal/driver/modbus/udp_test.go internal/driver/modbus/driver.go
@@ -982,7 +982,7 @@ git commit -m "feat(modbus): MBAP over UDP 分帧与驱动接入"
 - Modify: `internal/driver/modbus/ascii.go:47`、`internal/driver/modbus/ascii.go:62-95`
 - Test: `internal/driver/modbus/udp_test.go`
 
-- [ ] **Step 1: 追加失败测试**
+- [x] **Step 1: 追加失败测试**
 
 在 `udp_test.go` 追加：
 
@@ -1042,12 +1042,12 @@ func TestModbusUDPASCIIReadWrite(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `go test ./internal/driver/modbus/ -run 'TestModbusUDP(RTU|ASCII)' -v`
 Expected: 失败 `modbus-rtu requires serial transport, got "udp"`（ASCII 同理）。
 
-- [ ] **Step 3: 改 `rtu.go` 的 `Meta.Transports` 与 `Open`**
+- [x] **Step 3: 改 `rtu.go` 的 `Meta.Transports` 与 `Open`**
 
 `Meta` 里把 `m.Transports = []string{"serial"}` 改为：
 
@@ -1085,18 +1085,18 @@ Expected: 失败 `modbus-rtu requires serial transport, got "udp"`（ASCII 同�
 	}
 ```
 
-- [ ] **Step 4: 改 `ascii.go` 的 `Meta.Transports` 与 `Open`**
+- [x] **Step 4: 改 `ascii.go` 的 `Meta.Transports` 与 `Open`**
 
 `Meta` 里 `m.Transports = []string{"serial"}` 改为 `[]string{"serial", "udp"}`；`m.Description` 末尾补「UDP 为非标准现场形态」。
 
 `Open` 里把 `if t.Kind != "serial" { ... }` 改成与 RTU 同构的 switch，udp 分支为 `return d.openUDP(ctx, cfg, udpASCII)`。
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `go test ./internal/driver/modbus/ -run 'TestModbusUDP' -v`
 Expected: 三个回环测试全部 PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add internal/driver/modbus/rtu.go internal/driver/modbus/ascii.go internal/driver/modbus/udp_test.go
@@ -1533,12 +1533,12 @@ git commit -m "docs(modbus): 补 UDP 示例与传输矩阵"
 
 ## 验收清单（对应 spec §10.2 / §12）
 
-- [ ] `go test ./internal/driver/modbus/... ./internal/sim/modbus/...` 全绿。
-- [ ] MBAP 事务号错、unit 错 → 丢弃后仍能拿到正确应答（`TestModbusUDPDiscardsMismatchedThenAccepts`）。
-- [ ] RTU CRC 错、功能码错 → 丢弃（回环测试覆盖正常路径；错误路径由 `readMatch` 的 `fatal=false` 保证）。
-- [ ] ASCII LRC 错 → 丢弃。
-- [ ] 连续 65 条垃圾 → `ErrProtocol`，错误文本含丢弃数（`readMatch` 的 `discarded > maxDatagramDiscard`）。
-- [ ] UDP 端口无监听 → `ErrDisconnected`（`classifyNetErr` 兜底）。
-- [ ] Close 后 Read → `ErrDisconnected`（`TestModbusUDPReadAfterClose`）。
-- [ ] `uic -check` 接受 `transport.kind=udp` 的 Modbus 配置（`Meta.Transports` 已声明）。
-- [ ] 现有 TCP/串口测试一条不改、全部通过。
+- [x] `go test ./internal/driver/modbus/... ./internal/sim/modbus/...` 全绿。
+- [x] MBAP 事务号错、unit 错 → 丢弃后仍能拿到正确应答（`TestModbusUDPDiscardsMismatchedThenAccepts`）。
+- [x] RTU CRC 错、功能码错 → 丢弃（回环测试覆盖正常路径；错误路径由 `readMatch` 的 `fatal=false` 保证）。
+- [x] ASCII LRC 错 → 丢弃。
+- [x] 连续 65 条垃圾 → `ErrProtocol`，错误文本含丢弃数（`readMatch` 的 `discarded > maxDatagramDiscard`）。
+- [x] UDP 端口无监听 → `ErrDisconnected`（`classifyNetErr` 兜底）。
+- [x] Close 后 Read → `ErrDisconnected`（`TestModbusUDPReadAfterClose`）。
+- [x] `uic -check` 接受 `transport.kind=udp` 的 Modbus 配置（`Meta.Transports` 已声明）。
+- [x] 现有 TCP/串口测试一条不改、全部通过。

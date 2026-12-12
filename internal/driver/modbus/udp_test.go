@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -353,5 +354,39 @@ func TestModbusMetaDeclaresUDP(t *testing.T) {
 		if !found {
 			t.Errorf("%s Transports = %v, want udp", m.ID, m.Transports)
 		}
+	}
+}
+
+// RTU 校验和错的报文必须被丢弃、随后到达的正确报文必须被接受：与 MBAP 的
+// 丢弃语义一致，证明 readMatch 的 fatal=false 路径对 RTU 同样生效。
+func TestModbusUDPRTUCorruptDatagramDiscarded(t *testing.T) {
+	wantPDU := []byte{mbcodec.FCReadHoldingRegs, 0x02, 0x02, 0x2B} // 555
+	dg := &scriptedDatagram{}
+	dg.onWrite = func(_ []byte) [][]byte {
+		good := mbcodec.BuildRTU(1, wantPDU)
+		corrupt := append([]byte(nil), good...)
+		corrupt[len(corrupt)-1] ^= 0xFF // 破坏 CRC
+		return [][]byte{corrupt, good}
+	}
+	fr := &datagramFraming{conn: dg, unit: 1, mode: udpRTU, timeout: time.Second}
+
+	got, err := fr.RoundTrip(context.Background(), []byte{mbcodec.FCReadHoldingRegs, 0, 0, 0, 1})
+	if err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	if !bytes.Equal(got, wantPDU) {
+		t.Fatalf("pdu = % x, want % x", got, wantPDU)
+	}
+	if dg.reads != 2 {
+		t.Fatalf("reads = %d, want 2 (corrupt datagram must be discarded)", dg.reads)
+	}
+}
+
+// 非超时的网络错误（如 UDP 端口无监听时内核回的 connection refused）必须
+// 归为 ErrDisconnected，让上层重连逻辑生效；只有超时才归 ErrTimeout。
+func TestClassifyNetErrNonTimeoutIsDisconnected(t *testing.T) {
+	err := classifyNetErr("read", errors.New("read udp: connection refused"))
+	if k := driver.KindOf(err); k != driver.ErrDisconnected {
+		t.Fatalf("kind = %q (%v), want disconnected", k, err)
 	}
 }
