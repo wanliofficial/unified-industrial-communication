@@ -19,23 +19,31 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-12，EtherNet/IP + CIP 补齐收口）
+## 当前全量基线（2026-12-12，ADS/AMS 主站收口）
 
 本提交的完整实测（工作区干净）：
 
 ```
-无 --opcua  748 passed, 0 failed, 5 skipped · 174.5 s
---opcua     753 passed, 0 failed, 0 skipped · 192.0 s
+无 --opcua  783 passed, 0 failed, 5 skipped · 193.7 s
+--opcua     788 passed, 0 failed, 0 skipped · 196.0 s
 ```
 
-`eip/*` 当前 83 条；子项目增量拆分与各项扰动验证见下方「子项目 3：EtherNet/IP + CIP 补齐（6 Wave）」。
+`ads/*` 当前 35 条；子项目增量拆分与各项扰动验证见下方「子项目 4：ADS/AMS 主站」。
+本轮（35 条）的改动是**纯增量**：新增 Beckhoff TwinCAT ADS/AMS 主站与仿真从站。编解码 19 条
+（`Uic.Codec.Ads`：NetId 文本↔6 字节、32 字节 AMS 头黄金帧与响应位、Read/Write/ReadWrite/
+ReadState/ReadDeviceInfo/GET_SYMHANDLE 请求黄金帧、错误码→`ErrorKind`、`0x711` 可重建、
+`AdsBasics` 通道标签）、主站假流 7 条（`Uic.Driver.Ads`：符号读/写/ReadWrite、InvokeId
+错配丢弃、`0x711` 重建句柄、ReadState 探活）、真 TCP 回环 5 条（`Uic.Sim.Ads`：小端
+Int32 解码 + 句柄缓存、写入回读、`0x711` 自愈、未知符号坏点、丢响应超时）、`uic sim`
+端到端 1 条。另外 `contract/drivers_expose_registered_protocols` 的协议数断言随注册了
+`ads` 从 11 改为 12。
 
-本轮（56 条）的改动是**纯增量**：把 EtherNet/IP + CIP 从「unconnected + UCMM」补到连接传输、
+前一轮（56 条）的改动是**纯增量**：把 EtherNet/IP + CIP 从「unconnected + UCMM」补到连接传输、
 批量与位寻址、UDT 结构体、在线变量树与 `.acd` 离线解析——`eip/*` 从 37 增至 83（+46），
 另新增 `acd/*` 5 条与 `value_struct/*` 5 条。明细见下方「子项目 3」；4 条关键扰动均独立
 改坏、只跑相关用例确认 FAIL 后还原。
 
-前一轮（36 条）的改动同样是**纯增量**：新增 FINS（欧姆龙）主站与仿真从站。编解码 14 条
+再前一轮（36 条）的改动同样是**纯增量**：新增 FINS（欧姆龙）主站与仿真从站。编解码 14 条
 （`Uic.Codec.Fins`：区名↔区代码字/位两套、地址越界拒绝、0101/0102 黄金帧、
 响应 SID/命令/长度校验、结束码→错误类别、FINS/TCP 外层帧长度与命令字、
 节点握手请求与「响应即分配节点」）、从站 6 条（`Uic.Sim.Fins`：字/位读写回环、
@@ -280,6 +288,46 @@ CIP Security、多维数组与写对象属性。
 `read_does_not_merge_across_gap_or_area` 钉住，后者在 `WriteAsync` 里逐点发帧、由
 `driver_writes_word_and_bit` 的请求计数钉住。
 
+### 子项目 4：ADS/AMS 主站（当前基线）
+
+按「纯自研」补齐 Beckhoff TwinCAT ADS/AMS 主站与仿真从站后，`ads/*` 共 **35** 条：
+
+| 层 | 数量 | 内容 |
+|---|---:|---|
+| codec / 地址 / 配置（`Uic.Codec.Ads`、`AdsBasics`） | 19 | NetId 文本 `a.b.c.d.e.f` ⇄ 6 字节（往返 + 坏八位组拒绝）；32 字节 AMS 头黄金帧、响应位置位与字段解析、短帧拒绝；Read/Write/ReadWrite 请求黄金帧；Read 响应解析与错误码抛 `DriverException`；ReadState/ReadDeviceInfo 响应黄金帧；GET_SYMHANDLE_BYNAME（ReadWrite）/SYMVAL_BY_HANDLE/RELEASE 请求黄金帧；句柄响应解析；AMS 错误码→`ErrorKind`；`0x711` 可重建；`AdsBasics` 通道标签、默认源端口/NetId、缺 targetNetId 拒绝 |
+| 主站（`Uic.Driver.Ads`，假字节流） | 7 | 工厂注册、符号读（两次读只取一次句柄）、符号写、ReadWrite 命令、InvokeId 错配帧丢弃、`0x711` 重建句柄并重读、ReadState 探活 |
+| 主站↔从站真 TCP 回环（`Uic.Sim.Ads`） | 5 | 小端 Int32 经 DCBA 解码 + 句柄缓存、写入回读、`0x711` 自愈后恢复、未知符号坏点、丢响应超时 |
+| `uic sim` 端到端 | 1 | 示例配置的 `ads-1` 设备经真实从站 `Probe` + 读全部点位（温度合理区间、Bool/UInt32 类型正确） |
+| **合计** | **35** | |
+
+回环用例都通过真实 `AdsFactory`/`AdsDaq`、`DaqSession` 与 `AdsSlaveServer`
+（AMS/TCP，端口取 0 由系统分配）运行。该轮结束时全量实测：默认 783 passed / 5 skipped，
+`--opcua` 788 passed / 0 skipped。`contract/drivers_expose_registered_protocols` 的协议数
+断言随 `ads` 注册从 11 改为 12。
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| AMS 头 TargetPort 改大端 | `ads/ams_header_golden`、`ads/ams_header_parse_fields` |
+| Read 响应的 Length 改大端；ReadDeviceInfo 的 Build 改大端 | `ads/read_response_parses_data`、`ads/device_info_response_golden` |
+| 索引组写错（GET_SYMHANDLE 用 `0xF005`）；KindOf 的 `0x6` 写错 | `ads/symhandle_byname_request_golden`、`ads/error_code_maps_kind` |
+| `AdsBasics` 默认源端口写死成 851 | `ads/basics_defaults_source_port_and_netid` |
+| 去掉 InvokeId 比对（取首条响应） | `ads/driver_ignores_wrong_invoke_id`（`expected <8>, got <7>`） |
+| 句柄缓存改为不命中 | `ads/driver_reads_symbol_with_fake_stream`（第二次读缺响应） |
+| `0x711` 自愈分支短路为 false | `ads/driver_rebuilds_handle_on_711`（直接抛 `0x711`） |
+| 从站 `SeedInt32` 改大端 | `ads/loopback_reads_symbol_over_tcp`（`1234` ≠ `-771489792`） |
+| 从站未知符号守卫改放行 | `ads/loopback_missing_symbol_is_bad_quality`（`Normal` ≠ `Exception`） |
+| `DemoConfig` 的 ADS 通道端口写死 48898 | `ads/sim_mode_demo_config_reads_points`（实际端口≠48898） |
+
+**GET_SYMHANDLE 走 ReadWrite 而不是 Write** 是本轮的结构性修正：它要写符号名 + NUL、
+再读回 4 字节句柄，Write 服务没有响应数据。`ads/symhandle_byname_request_golden` 与从站
+回环一起把它钉死，Task 3 的黄金帧测试也随这次修正同步更新。
+
+**值点位必须 `DCBA`** 与**只做整段反转**是本轮另一处取舍：ADS 线上是 PLC 原生小端，
+驱动只做「整段字节翻转」，数组逐元素重排交给 `Uic.Driver.ValueCodec`，不写第二份数组
+字节序实现。
+
 ### 历史增长日志（1c 之前）
 
 以下逐轮记录保留原貌。1c 收口把质量码 9→6、`DataType` 14→40、地址从结构化对象改成
@@ -460,6 +508,7 @@ UDP 单数据报、TCP 握手分配节点、TCP 半包读）；15 条主站回�
 TCP 半包、写字与位、UDP 超时作用域、TCP 断线重连、错 SID 拒绝、远端结束码映射、读窗口的
 合帧/空洞/切窗/数组占窗）；1 条 `uic sim` 示例配置 TCP+UDP 端到端。当前完整增量与扰动记录见
 上方「子项目 2：FINS 主站」。|
+| `ads/*` | 35 | Beckhoff ADS/AMS：19 条 codec/地址/配置纯函数（NetId 文本↔6 字节与坏八位组拒绝、32 字节 AMS 头黄金帧与响应位/字段/短帧、Read/Write/ReadWrite 请求黄金帧、Read 响应与错误码、ReadState/ReadDeviceInfo 响应黄金帧、GET_SYMHANDLE/SYMVAL/RELEASE 请求黄金帧、句柄响应解析、错误码→`ErrorKind`、0x711 可重建、`AdsBasics` 通道标签与默认源端口/NetId）；7 条主站假流（工厂注册、符号读/写/ReadWrite、InvokeId 错配丢弃、0x711 重建句柄、ReadState 探活）；5 条主站↔从站真 TCP 回环（小端 Int32 解码 + 句柄缓存、写入回读、0x711 自愈、未知符号坏点、丢响应超时）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 4：ADS/AMS 主站」。|
 | `mqtt/*` | 42 | 测试内 broker：CONNECT/SUBSCRIBE 字段、QoS0/1、主题渲染、重连补发、**重连退避的算术（`reconnect_backoff_doubles_then_caps`：`MqttClient.NextReconnectDelay` 纯函数，逐次翻倍、16s×2 截到 30s——此前这段 `Math.Min(30_000, delay*2)` 零断言，把上限改小会让 Broker 重启时被整批网关瞬间打崩、去掉翻倍则失去错峰，两条断言各做过扰动验证：去掉 `*2` → `expected <00:00:01>, got <00:00:00.5>`，上限改 60s → `expected <00:00:30>, got <00:00:32>`）**、`publishedSnapshotOnStart` 真正控制已知状态回放（`snapshot_replay_can_be_disabled` 用同一套测试 broker 钉住——关掉开关后重连仍补发 `$birth`（retained 会被 Broker 清掉，在线标记必须重发），但已知 `$state` 不再回放，用 2.5 s 稳定窗口确认「确实没发生」而不是恰好没取样）、**下线设备清 retained `$state`**、**命令去重窗口用单调时钟（校时跳变不会重复执行命令）**、**过期判定用单调「多久没收到报文」（校时跳变不伪造也不放过过期）**、TLS 发布与不可信 CA 拒绝、**证书链可信但主机名不符仍拒绝**（`mqtt/tls_rejects_hostname_mismatch`：用 SAN 只含 `broker.local`、不含 `127.0.0.1` 的证书当信任根，客户端连 `127.0.0.1`——链能建起来，但主机名必须让握手失败；这是防中间人的关键，§3.2 明写「校验证书链与主机名」，此前只测了「链不可信」这一半。非空验证把重建链后的 `errors &= ~RemoteCertificateChainErrors` 改成 `errors = None`，主机名不符的 broker 立刻被连上、用例 FAIL）；南向驱动：主题通配匹配、JSON 字段/类型/信封取值、首次读数前报 `Bad`（旧 `stale`）、QoS0/1 取数、点位字段覆盖、坏载荷与恢复、断线重订阅、标签越界与非布尔拒绝（`mqtt/options_reject_out_of_range_labels`：qos 0..1、keepAlive 5..600、reconnect 500..300000、staleAfter 0..86400 越界明确报错、tlsEnabled 非布尔报错，纯构造不连 Broker）、南向凭据与「CA 无 TLS」拒绝、订阅被 ACL 拒绝、**`config.rollback` 与 `outbox.drop` 在匿名 MQTT 通道上都固定被拒 `command.forbidden`**（文档明列这两个是「必须留在可挂 Bearer Token 的 REST 上的破坏性动作」；`command_privileged_action_is_forbidden` 与 `command_destructive_drop_is_forbidden` 各钉一条——尤其 `outbox.drop`：删掉 `CommandExecutor` 里那道 `Require(scope, OutboxDrop)` 守卫，匿名通道就能清空待投递数据，而带 confirm:true 发送时它退化成「not implemented」无 error 字段，实测 FAIL `expected <command.forbidden>, got <null>`，证明这道门真的在、且先于 confirm 检查触发） |
 | `template/*` | 4 | 50 实例批量生成、参数类型/缺失/未知参数拒绝、未声明占位符拒绝；**同一模板产出 Modbus 与 S7 两台设备并同时通过校验**（FR-CFG-01 验收口径） |
 | `csv/*` | 7 | 地址表达式（参考号/区域偏移/分列）、按 id 合并与冲突行号、死区模式与量程列、点位周期列、数组元素个数列、**dataType 接受线名/40 值别名并拒绝拼错的类型（不静默降级成 uint16）** |

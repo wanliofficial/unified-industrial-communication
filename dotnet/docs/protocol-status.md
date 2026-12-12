@@ -40,6 +40,8 @@
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
 | FINS（欧姆龙） | 从站 | 已实现（仅仿真） | `Uic.Sim.Fins` | FINS 的自测 |
+| ADS/AMS（Beckhoff TwinCAT） | 主站 | 已实现（AMS/TCP、符号读写、ReadWrite） | `Uic.Codec.Ads` + `Uic.Driver.Ads` | FR-COL-16（PRD 之外，Wave 2 第四个补齐） |
+| ADS/AMS | 从站 | 已实现（仅仿真） | `Uic.Sim.Ads` | ADS 的自测 |
 | IEC 60870-5-104 | 主站 | 未实现 | — | PRD §6.1 明确不做 |
 | IEC 61850 | 客户端 | 未实现 | — | Wave 3 |
 | PROFINET IO | 主站/从站 | 不适合本架构 | — | 全局明确不做 |
@@ -49,7 +51,7 @@
 先给结论：
 
 - **能用的是 Modbus 三个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
-  三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + FINS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -66,8 +68,11 @@
 - **FINS 已落主站**（欧姆龙 CS/CJ/CP 系列，本地网络 + 内存区读写）：同一份 `fins` 协议
   按 `transport` 走 FINS/TCP 或 FINS/UDP，0101/0102 字/位读写、连续地址合并成窗；
   不做跨网络层路由与 CMND 等其它命令族（见 §2.7）。
-- **IEC 104 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E、CIP 与 FINS 不在其列——它们
-  已经在 §2.5、§2.6、§2.7 实现了。
+- **ADS/AMS 已落主站**（Beckhoff TwinCAT，AMS over TCP）：符号名 → 句柄 → 值的标准路径、
+  标量/数组读写、ReadWrite 与 ReadState/ReadDeviceInfo 探活、0x711 在线变更自愈；
+  不做订阅（AddNotification）、UDP 承载、AMS 路由与符号浏览（见 §2.8）。
+- **IEC 104 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E、CIP、FINS 与 ADS 不在其列——它们
+  已经在 §2.5、§2.6、§2.7、§2.8 实现了。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -388,6 +393,62 @@ CIP 从站或按该示例起进程内从站。
 `fins/reads_numeric_array_with_value_codec`；`uic sim` 端到端
 `fins/sim_mode_demo_config_reads_tcp_and_udp_points`。共 36 条。
 
+## 2.8 ADS/AMS（Beckhoff TwinCAT）主站
+
+`protocol: "ads"` 表示网关作为 ADS 主站，走 AMS over TCP（`transport: "tcp"`，默认端口
+**48898**）。地址用 **PLC 符号名**（`MAIN.Temp`）而不是固定索引组 + 偏移：符号名是 TwinCAT
+工程里唯一稳定的东西，索引组/偏移会随重新编译漂移。
+
+| 能力 | 实现情况 |
+|---|---|
+| 承载 | AMS/TCP：6 字节外层头（2B reserved=0 + 4B length，length=32B AMS 头 + ADS 数据）+ 32B AMS 头 + ADS 数据；无握手，建好流即可发请求 |
+| AMS 头 | TargetNetId(6)+TargetPort(2)+SourceNetId(6)+SourcePort(2)+CommandId(2)+StateFlags(2)+DataLength(4)+ErrorCode(4)+InvokeId(4)，多字节小端；请求 StateFlags=`0x0004`、响应 `0x0005` |
+| 命令 | `0x0001` ReadDeviceInfo、`0x0002` Read、`0x0003` Write、`0x0004` ReadState、`0x0009` ReadWrite；其余命令字（含 AddNotification/DelNotification）未实现并显式报错 |
+| 索引组 | `0xF003` GET_SYMHANDLE_BYNAME（**ReadWrite**：写符号名 + NUL、读 4B 句柄）、`0xF005` 按句柄读写、`0xF006` 释放句柄；其余索引组一律协议错误 |
+| 地址 | `addressName` 就是符号名（如 `MAIN.Temp`）；不做索引组/偏移直读 |
+| 值编码 | 线上是 PLC 原生小端，值点位声明 `byteOrder: DCBA`（整段反转）交给 `Uic.Driver.ValueCodec`；字符串/字节流不受影响，不写第二份数组字节序实现 |
+| 句柄缓存 | 符号名 → 句柄按设备缓存，只有首次读/写才发 GET_SYMHANDLE；连接重建后继续复用（单例池按 Basics 分实例，句柄天然按设备隔离） |
+| 0x711 自愈 | 读命中 `0x711`（符号版本失效，PLC 在线变更）时：释放旧句柄（best-effort）→ 从缓存移除 → 按名字重取 → 重读一次；只重试一次，再失败按原错误上抛，不把点静默记成坏值 |
+| 配对 | 每请求递增 InvokeId，响应按 InvokeId 配对；**InvokeId 不符的帧一律丢弃继续读**，绝不把迟到/串包的回包当成这个点位的值 |
+| 错误码 | AMS ErrorCode `0x6`/`0x7`/`0x712` → `Connection`（触发重建）；`0x711` → 自愈；其余 → `Protocol`。原始码始终进消息 |
+| 探活 | `GetStatusAsync` 发 ReadState（`0x0004`），一次即验证分帧 + AMS 头 + 错误码；不写产线状态 |
+| 串行 | 一条连接一把请求闸（`SemaphoreSlim`），一条连接上不允许两问交叉 |
+| 明确不支持 | 订阅/通知（AddNotification）、UDP 承载、AMS 路由（跨路由器的 NetId 转发）、符号浏览（`0xF009` SYM_INFO 仅常量保留未接驱动）、事件/日志/文件等其它命令族 |
+
+**为什么 GET_SYMHANDLE 用 ReadWrite 而不是 Write**：它既要写进符号名，又要把 4 字节句柄
+读回来——Write 服务没有响应数据。早期实现按 Write 组帧时，从站只会回一条空成功，句柄永远
+拿不到；这条事实由 `ads/symhandle_byname_request_golden` 与从站回环共同钉住。
+
+**为什么值点位必须声明 `DCBA`**：ADS 线上是 PLC 原生小端，而 `ValueCodec` 的默认 `ABCD`
+按大端连续字节解释。声明 `DCBA` 让驱动把整段反转回大端再交给 codec，数组逐元素反转由
+codec 负责——驱动只做「整段翻转」这一件事，不重复实现数组重排。
+
+**为什么 0x711 要自愈而不是报错**：TwinCAT 在线重编译后旧句柄全部失效，若驱动不释放
+重取，采集会一直拿 `0x711`，而界面上只看到「点位坏」——真正的原因（句柄过期）看不到。
+自愈一次就把连接拉回正常，且只重试一次，避免把「符号本就配错」变成无限重试。
+
+**从站也接进了 `uic sim`**：`Uic.Sim.Ads` 在 `--ads-port`（默认 48898，AMS 标准端口）
+上起 AMS/TCP 从站，与 Modbus/S7/BACnet/MC/FINS 共用一份脉搏。示例配置 `ads-1` 设备点位
+覆盖 Float（`MAIN.Temp`/`MAIN.Pressure`）、UInt32（`MAIN.Counter`）与 Bool（`MAIN.Running`），
+值点位 `DCBA`。
+
+证据：`ads/netid_roundtrip`、`ads/netid_rejects_bad_octets`、`ads/ams_header_golden`、
+`ads/ams_header_parse_sets_response_bit`、`ads/ams_header_parse_fields`、`ads/ams_header_rejects_short`、
+`ads/read_request_golden`、`ads/write_request_golden`、`ads/readwrite_request_golden`、
+`ads/read_response_parses_data`、`ads/read_response_error_throws`、`ads/read_state_response_golden`、
+`ads/device_info_response_golden`、`ads/symhandle_byname_request_golden`、
+`ads/symval_byhandle_request_golden`、`ads/release_handle_request_golden`、
+`ads/symhandle_response_parses_handle`、`ads/error_code_maps_kind`、
+`ads/symbol_version_invalid_is_rebuildable`、`ads/basics_parses_channel_labels`、
+`ads/basics_defaults_source_port_and_netid`、`ads/basics_requires_target_netid`（纯函数）；
+主站 `ads/factory_is_registered_in_host`、`ads/driver_reads_symbol_with_fake_stream`、
+`ads/driver_writes_symbol_with_fake_stream`、`ads/driver_readwrite_command_with_fake_stream`、
+`ads/driver_ignores_wrong_invoke_id`、`ads/driver_rebuilds_handle_on_711`、`ads/driver_probe_read_state`；
+主站↔从站回环 `ads/loopback_reads_symbol_over_tcp`、`ads/loopback_writes_symbol_over_tcp`、
+`ads/loopback_heals_after_symbol_version_invalid`、`ads/loopback_missing_symbol_is_bad_quality`、
+`ads/loopback_times_out_when_server_drops`；`uic sim` 端到端
+`ads/sim_mode_demo_config_reads_points`。共 35 条。
+
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
 ### 3.1 REST + SSE
@@ -539,10 +600,11 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
 | IEC 60870-5-104 | Wave 2 | 同上 |
 
-**MC 3E（三菱）、EtherNet/IP + CIP 与 FINS 已在本版落地**，不再是路线图缺口，见 §2.5、§2.6、§2.7。
+**MC 3E（三菱）、EtherNet/IP + CIP、FINS 与 ADS/AMS 已在本版落地**，不再是路线图缺口，
+见 §2.5、§2.6、§2.7、§2.8。
 本表的计划标记记录原路线图，不代表当前实现状态；BACnet/IP 已在本轮补齐，见 §2.4。
-FINS 一行已从本表移出：它原本标的是 Wave 2 的「计划」，现在已经实现，留在「不做」的表里
-会与 §1、§2.7 自相矛盾。
+FINS 与 ADS 两行已从本表移出：它们原本标的是 Wave 2 的「计划」，现在已经实现，留在「不做」
+的表里会与 §1、§2.7、§2.8 自相矛盾。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
 北向或 UI。差别只在协议本身的复杂度（104 的遥测/遥信分类）。
@@ -583,7 +645,12 @@ CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻�
    （`Uic.Codec.EipCip` + `Uic.Driver.EipCip` + `Uic.Sim.EipCip` + `eip/*` 用例），
    并且证明不透明的 `addressName` 不止承载一种寻址形态：符号标签 `Motor1.Run`、文件地址
    `N7:0`、对象属性 `object:1:1:3` 三种毫不相干的写法由 codec 里的方言解析器各自吸收，
-   收敛成同一个 `EipTarget` 之后封装层与报文路由完全不感知方言差异。
+   收敛成同一个 `EipTarget` 之后封装层与报文路由完全不感知方言差异。FINS 走的是同一条路
+   （`Uic.Codec.Fins` + `Uic.Driver.Fins` + `Uic.Sim.Fins` + `fins/*` 用例），并证明同一个
+   协议名可以覆盖两种承载（TCP/UDP 只差最外层封装）。ADS 也走同一条路
+   （`Uic.Codec.Ads` + `Uic.Driver.Ads` + `Uic.Sim.Ads` + `ads/*` 用例），它把 TwinCAT
+   原生的「符号名 → 句柄 → 值」路径收进同一套 `IDaq` 形态，并示范了「在线变更（0x711）
+   时驱动侧自愈一次」这类会话级语义不需要动调度层。
 
 ## 6. 怎么核对这份文档
 

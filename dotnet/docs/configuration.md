@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none` |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -531,6 +531,74 @@ FINS/UDP 从站（`--fins-port` 可改；默认不取 9600 是为了不挡住现
 **本版本明确不支持**：跨网络层路由（DNA/DA2 与 SNA/SA2 固定 0，只做本地网络 CPU）、
 CMND 与 0101/0102 之外的命令族、串行/HostLink、订阅（纯轮询）。边界见
 [protocol-status.md](protocol-status.md) §2.7。
+
+### ADS 通道（主站）
+
+`protocol: "ads"` 表示网关作为 Beckhoff TwinCAT ADS 主站，走 AMS over TCP
+（`transport: "tcp"`）。地址直接用 PLC **符号名**（如 `MAIN.Temp`），不需要写索引组 + 偏移。
+
+```json
+{
+  "id": "ads-1",
+  "name": "TwinCAT PLC",
+  "protocol": "ads",
+  "transport": "tcp",
+  "host": "192.168.1.30",
+  "port": 48898,
+  "timeout": "2s",
+  "connectTimeout": "3s",
+  "maxConcurrency": 1
+}
+```
+
+端口默认 **48898**（AMS 标准端口，`channel.port` 可改）。`maxConcurrency` 建议 1：
+一条 AMS/TCP 连接上不允许两问交叉，驱动内部已用请求闸串行化。
+
+设备 `labels` 放 AMS 两侧的 NetId 与端口（32 字节 AMS 头的 Target/Source 部分）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `targetNetId` | 必填 | 目标（PLC）NetId，形如 `a.b.c.d.e.f`（六个 0..255 十进制八位组） |
+| `targetPort` | `851` | 目标 AMS 端口；TwinCAT 3 默认 runtime 是 851 |
+| `sourceNetId` | 本机回环 | 源（网关）NetId，缺省取本机回环地址派生 |
+| `sourcePort` | 随机高位 | 源 AMS 端口；演示配置用 65534 避开 TC3 的 851/852 |
+
+NetId 的六个八位组越界（>255）或个数不对在配置校验阶段拒绝——被静默截断的 NetId
+会去连一个不存在的目标，现象是「能建链但每个点位都超时」。
+
+点位 `addressName` 就是符号名：
+
+```json
+{
+  "id": "temperature",
+  "name": "温度",
+  "channelId": "ads-1",
+  "addressName": "MAIN.Temp",
+  "dataType": "float",
+  "byteOrder": "dcba"
+}
+```
+
+**值点位必须声明 `byteOrder: "dcba"`**：ADS 线上是 PLC 原生小端，`ValueCodec` 的默认
+`abcd` 按大端连续字节解释。声明 `dcba` 让驱动把整段反转回大端再交给 codec，数组逐元素
+反转由 codec 负责——驱动只做「整段翻转」这一件事。字符串/字节流不受影响，无需声明。
+
+**句柄是驱动内部细节**：首次读/写某符号时驱动发 `GET_SYMHANDLE_BYNAME`（ReadWrite 服务）
+取 4 字节句柄并按符号名缓存，之后复用。TwinCAT 在线重编译会让旧句柄失效（AMS 错误
+`0x711`），驱动自动释放 → 重取 → 重读一次，不把点静默记成坏值。
+
+**错误码映射**：`0x6` / `0x7` / `0x712` → `comm_error`（触发重建）；`0x711` → 自愈；
+其余 → `protocol`。原始码始终进错误消息。
+
+**`uic sim` 也能跑通这条链路**：`sim` 模式会在 `127.0.0.1:48898` 上起 AMS/TCP 从站
+（`--ads-port` 可改），与其它从站共用一份脉搏。示例配置的 `ads-1` 设备点位覆盖
+`MAIN.Temp`（float）、`MAIN.Pressure`（float）、`MAIN.Counter`（uint32）与
+`MAIN.Running`（bool）。`ads/sim_mode_demo_config_reads_points` 把「示例配置 → 真实从站 →
+真实主站」串起来跑一遍。
+
+**本版本明确不支持**：订阅/通知（AddNotification）、UDP 承载、AMS 路由（跨路由器的 NetId
+转发）、符号浏览（`0xF009` SYM_INFO 仅常量保留未接驱动）、事件/日志/文件等其它命令族。
+边界见 [protocol-status.md](protocol-status.md) §2.8。
 
 ## 设备 `devices[]`
 
