@@ -20,6 +20,7 @@ internal static class Iec104FrameTests
         tests.Add(new TestCase("iec104/apdu_rejects_bad_start_and_length", ApduReject));
         tests.Add(new TestCase("iec104/apdu_max_253_is_255_bytes", ApduMax));
         tests.Add(new TestCase("iec104/apci_i_frame_carries_ns_nr", IFrame));
+        tests.Add(new TestCase("iec104/apci_i_frame_odd_sequence_is_not_a_u_frame", OddSequenceIFrame));
         tests.Add(new TestCase("iec104/apci_s_frame_acknowledges", SFrame));
         tests.Add(new TestCase("iec104/apci_u_frames_use_function_bytes", UFrames));
         tests.Add(new TestCase("iec104/apci_parse_round_trips_and_rejects_bad", ParseAndReject));
@@ -117,6 +118,19 @@ internal static class Iec104FrameTests
         t.Equal(Iec104Apci.Format.I, parsed.Format, "I-frame round-trips as I");
         t.Equal(0x1234, parsed.SendSequence, "N(S) round-trips");
         t.Equal(0x0ABC, parsed.ReceiveSequence, "N(R) round-trips");
+        return Task.CompletedTask;
+    }
+
+    private static Task OddSequenceIFrame(TestContext t)
+    {
+        // N(S)=1（奇序号）：1<<1=0x02，CF1 低两位是 0b10，但 bit0=0 仍是 I 帧。
+        // 若按「低两位==00」判 I 帧，这里会被误判成 U 帧并抛出「功能码 0x02 未知」。
+        var control = Iec104Apci.IFrame(1, 0);
+        t.Equal("02000000", Convert.ToHexString(control), "odd N(S) shifts into CF1 bit1");
+
+        var parsed = Iec104Apci.Parse(control);
+        t.Equal(Iec104Apci.Format.I, parsed.Format, "an odd N(S) is still an I-frame (bit0=0)");
+        t.Equal(1, parsed.SendSequence, "odd N(S) round-trips");
         return Task.CompletedTask;
     }
 

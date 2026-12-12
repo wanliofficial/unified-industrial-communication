@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Uic.Sim.Iec104</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Uic.Codec.Iec104\Uic.Codec.Iec104.csproj" />
+  </ItemGroup>
+</Project>

@@ -3,10 +3,11 @@ namespace Uic.Codec.Iec104;
 /// <summary>
 /// APDU 控制域（APCI，4 字节）的帧格式与编/解。
 ///
-/// 由 CF1 最低两位判格式（7.2.2）：
-/// - I 帧：CF1 bit0=0，携带 ASDU + N(S)/N(R) 两个 15 位序号；
-/// - S 帧：CF1 最低两位=01，仅确认收到的 I 帧（只带 N(R)）；
-/// - U 帧：CF1 最低两位=11，STARTDT/STOPDT/TESTFR 的 act/con，只带一个功能码。
+/// 由 CF1 判格式（7.2.2）：
+/// - I 帧：CF1 **bit0=0**（bit1 是 N(S) 的最低位，不能一起当格式位判——否则奇序号
+///   I 帧的 CF1 低两位是 10，会被误判成 U 帧）；
+/// - S 帧：CF1 低两位=01，仅确认收到的 I 帧（只带 N(R)）；
+/// - U 帧：CF1 低两位=11，STARTDT/STOPDT/TESTFR 的 act/con，只带一个功能码。
 ///
 /// 序号编码（图 6）：N(S) 占 CF1/CF2（低 15 位，左移 1，最低位恒 0）；N(R) 占 CF3/CF4。
 /// 15 位模 32768（0..32767），回绕后从 0 继续。编/解都在本类型内完成，驱动不碰字节。
@@ -79,7 +80,8 @@ public static class Iec104Apci
         var cf1 = control[0];
         var lowBits = (byte)(cf1 & FormatMaskLow);
 
-        if (lowBits == 0x00)
+        // I 帧只要求 CF1 bit0=0：bit1 属于 N(S)，奇序号 I 帧的 CF1 低两位是 0b10。
+        if ((cf1 & 0x01) == 0x00)
         {
             // I 帧：N(S) = CF1..CF2 右移 1，N(R) = CF3..CF4 右移 1。
             var send = ((control[1] << 8) | cf1) >> 1;
