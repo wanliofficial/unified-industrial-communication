@@ -21,14 +21,15 @@ internal static class AdsSymbolAddressTests
 
     private static Task SymHandleByNameRequestGolden(TestContext t)
     {
-        // GET_SYMHANDLE_BYNAME(0xF003)：写 "MAIN.Temp" + NUL
+        // GET_SYMHANDLE_BYNAME(0xF003) 是 ReadWrite：写 "MAIN.Temp"+NUL，读 4 字节句柄。
         var body = AdsSymbolAddress.BuildGetHandleByName("MAIN.Temp");
         t.Equal((byte)0x03, body[0], "grp b0");
         t.Equal((byte)0xF0, body[1], "grp b1");
         t.Equal((byte)0x00, body[4], "offset b0");
-        t.Equal((byte)0x0A, body[8], "write length 10 (9 chars + NUL)");
+        t.Equal((byte)0x04, body[8], "read length 4");
+        t.Equal((byte)0x0A, body[12], "write length 10 (9 chars + NUL)");
         t.Equal((byte)0x00, body[^1], "name NUL terminated");
-        var name = Encoding.UTF8.GetString(body, 12, body.Length - 12 - 1);
+        var name = Encoding.UTF8.GetString(body, 16, body.Length - 16 - 1);
         t.Equal("MAIN.Temp", name, "name bytes present");
         return Task.CompletedTask;
     }
@@ -62,8 +63,8 @@ internal static class AdsSymbolAddressTests
 
     private static Task SymHandleResponseParsesHandle(TestContext t)
     {
-        // Result=0, Handle=0x1000 → 00 10 00 00
-        var resp = new byte[] { 0, 0, 0, 0, 0x00, 0x10, 0x00, 0x00 };
+        // ReadWrite 响应：Result(4)=0, Length(4)=4, Handle=0x1000 → 00 10 00 00
+        var resp = new byte[] { 0, 0, 0, 0, 4, 0, 0, 0, 0x00, 0x10, 0x00, 0x00 };
         t.Equal(0x1000u, AdsSymbolAddress.ParseHandleResponse(resp), "handle");
         return Task.CompletedTask;
     }
