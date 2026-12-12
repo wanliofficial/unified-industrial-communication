@@ -1,6 +1,6 @@
 # PCCC / DF1 / SLC Ethernet 实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 为罗克韦尔 SLC 500 / MicroLogix / PLC-5 家族实现整族采集支持（DF1 半双工主站串口 + SLC Ethernet TCP），共享一份纯函数 PCCC 编解码。
 
@@ -127,7 +127,7 @@ type Stream interface { ReadFull(n int) ([]byte, error); Write([]byte) error; ..
 - Modify: `internal/transport/serial.go`
 - Test: `internal/transport/serial_test.go`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `internal/transport/serial_test.go` 末尾追加：
 
@@ -153,12 +153,12 @@ func TestSerialConfigFlowControlValidate(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/transport/ -run TestSerialConfigFlowControl -v`
 Expected: 编译失败（`FlowControl` 字段不存在）
 
-- [ ] **Step 3: 加字段与校验**
+- [x] **Step 3: 加字段与校验**
 
 在 `internal/transport/serial.go` 的 `SerialConfig` 结构体加字段（`StopBits` 之后）：
 
@@ -186,12 +186,12 @@ Expected: 编译失败（`FlowControl` 字段不存在）
 
 在 `String()` 的 format 里追加 `/%s` 并传 `c.FlowControl`（可选，诊断用；若改 format 字符串需同步更新 `String` 的 SprintF 实参）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `go test ./internal/transport/ -run TestSerialConfigFlowControl -v && go test ./internal/transport/`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/transport/serial.go internal/transport/serial_test.go
@@ -211,7 +211,7 @@ git commit -m "feat(transport): SerialConfig 加 FlowControl 字段（none/rtsct
 
 > 仅 Linux。常量与 ioctl 用 build tag 隔离，与非 Linux 的 `ErrSerialUnsupported` 一致。
 
-- [ ] **Step 1: 写失败测试（pty 验证 TIOCMSET/TIOCMGET 生效）**
+- [x] **Step 1: 写失败测试（pty 验证 TIOCMSET/TIOCMGET 生效）**
 
 新建 `internal/transport/serial_modem_test.go`：
 
@@ -307,12 +307,12 @@ func TestSerialStreamModemRTS(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/transport/ -run TestSerialStreamModemRTS -v`
 Expected: 编译失败（`modemLines`/`setRTS` 未定义）
 
-- [ ] **Step 3: 实现 modemLines/setRTS + apply 分支**
+- [x] **Step 3: 实现 modemLines/setRTS + apply 分支**
 
 在 `internal/transport/serial_linux.go` 加常量（`baud92160` 之后）。**以 `man 4 tty_ioctls` 的 TIOCM_* 值为准**：
 
@@ -385,12 +385,12 @@ func (s *serialStream) setRTS(on bool) error {
 
 > `none`/`adapter` 保持 `CLOCAL`（忽略输入 modem 线），不碰 RTS。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `go test ./internal/transport/ -run TestSerialStreamModemRTS -v`
 Expected: PASS（pty 能反映 RTS 翻转）
 
-- [ ] **Step 5: 全包回归 + 提交**
+- [x] **Step 5: 全包回归 + 提交**
 
 ```bash
 gofmt -w internal/transport/serial_linux.go internal/transport/serial_modem_test.go
@@ -413,7 +413,7 @@ rtscts 时 apply 清 CLOCAL 让硬件流控生效；none/adapter 不碰 modem �
 
 > 金帧来源：Rockwell 1770-RM516 / 1770-6.5.16。控制字符 DLE=0x10 STX=0x02 ETX=0x03。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 新建 `internal/codec/pccc/frame_test.go`：
 
@@ -515,12 +515,12 @@ func TestParseFrameWithEmbeddedDLE(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/codec/pccc/ -run 'TestStuff|TestBCC|TestBuildParse|TestParseFrame' -v`
 Expected: 编译失败（包/函数未定义）
 
-- [ ] **Step 3: 实现 frame.go**
+- [x] **Step 3: 实现 frame.go**
 
 新建 `internal/codec/pccc/frame.go`：
 
@@ -713,16 +713,16 @@ func crc16(data []byte) (hi, lo byte) {
 
 > **CRC-16 多项式待金帧确认**：上面用 CRC-16/IBM 作占位。Task 3 完成后，用 1770-6.5.16 或 RACOM 公开抓包中的 CRC 帧核对多项式/初值/字节序，不符则改 `crc16()` 并加一条金帧测试锁定。这是 spec §11 风险点 2，**不得跳过**。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `go test ./internal/codec/pccc/ -run 'TestStuff|TestBCC|TestBuildParse|TestParseFrame' -v`
 Expected: PASS
 
-- [ ] **Step 5: 确认 CRC-16 多项式（金帧核对，不可跳过）**
+- [x] **Step 5: 确认 CRC-16 多项式（金帧核对，不可跳过）**
 
 用公开抓包（如 RACOM DF1 文档的 CRC 帧 `1002 0E0D AAAA 1003` 系列，或 1770-6.5.16 示例帧）核对 `crc16()` 的多项式/初值/字节序。若不符，修正 `crc16()` 并补一条 `TestCRC16GoldenFrame` 锁定正确输入输出。若手头无 CRC 金帧，在代码注释标注「CRC-16 多项式未经金帧验证，默认 CRC-16/IBM，现场设备不匹配时切换」并跳过该子步。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add internal/codec/pccc/frame.go internal/codec/pccc/frame_test.go
@@ -743,7 +743,7 @@ CRC-16 多项式经金帧核对。金帧引 1770-RM516/1770-6.5.16。"
 
 > 文件类型码来源：1770-RM516 / DFRWS 学术论文 Table 4。地址语法 `N7:0`、`B3:100/7`、`T4:0.ACC`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 新建 `internal/codec/pccc/address_test.go`：
 
@@ -812,12 +812,12 @@ func TestBuildTypedReadCount(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/codec/pccc/ -run 'TestParseFileAddr|TestBuildTypedReadCount' -v`
 Expected: 编译失败
 
-- [ ] **Step 3: 实现 address.go + command.go**
+- [x] **Step 3: 实现 address.go + command.go**
 
 新建 `internal/codec/pccc/address.go`：
 
@@ -996,12 +996,12 @@ func ParseTypedResponse(resp []byte) (data []byte, status uint16, err error) {
 }
 ```
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `go test ./internal/codec/pccc/ -run 'TestParseFileAddr|TestBuildTypedReadCount' -v`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/codec/pccc/address.go internal/codec/pccc/command.go internal/codec/pccc/address_test.go
@@ -1022,7 +1022,7 @@ ParseTypedResponse 拆状态字，0xF0 整帧失败无部分成功。金帧引 1
 
 > 状态机依赖注入一个「字节收发替身」而非真串口，使 ENQ/ACK/NAK 序列可确定性测试（参照 modbus 的 scriptedFramed 模式）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 新建 `internal/driver/pcccserial/framing_test.go`：
 
@@ -1108,12 +1108,12 @@ func TestRoundTripNAKExhausts(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/driver/pcccserial/ -run TestRoundTrip -v`
 Expected: 编译失败
 
-- [ ] **Step 3: 实现 framing.go**
+- [x] **Step 3: 实现 framing.go**
 
 新建 `internal/driver/pcccserial/framing.go`：
 
@@ -1252,14 +1252,14 @@ func (h *halfDuplex) Close() error { return h.link.Close() }
 
 > **`readResponse` 待补全**：串口没有帧长度字段，应答帧需用「逐字节读直到 DLE ETX」的累积循环。Task 5 实现时用注入 link 的 `Read` 逐字节累积（每次 Read 1 字节），检测 `dle etx` 后停，整帧交给 `pccccodec.ParseFrame(raw, h.cs, h.fullDuplex)` 取 PCCC 数据。上面的占位结构保留接口，执行器需把 `readResponse` 写完整并补一条「应答帧含 DLE ETX 正确解析」的测试。半双工读累积必须设单次读超时（沿用 `SetDeadline`），避免无 ETX 时永久阻塞。
 
-- [ ] **Step 4: 补全 readResponse 并运行确认通过**
+- [x] **Step 4: 补全 readResponse 并运行确认通过**
 
 把 `readResponse` 改为逐字节累积到 `dle etx`，整帧 `pccccodec.ParseFrame` 取数据。补 `TestReadResponseAccumulatesToETX`。
 
 Run: `go test ./internal/driver/pcccserial/ -run 'TestRoundTrip|TestReadResponse' -v`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/driver/pcccserial/framing.go internal/driver/pcccserial/framing_test.go
@@ -1279,12 +1279,12 @@ adapter/none 不碰 modem 线。readResponse 逐字节累积到 DLE ETX。
 - Create: `internal/driver/pcccserial/driver.go`
 - Modify: 视情况复用 modbus 的 classifyNetErr（若不可复用则本地定义）
 
-- [ ] **Step 1: 确认 classifyNetErr 可复用性**
+- [x] **Step 1: 确认 classifyNetErr 可复用性**
 
 Run: `grep -n "func classifyNetErr" internal/driver/modbus/*.go`
 若它是 modbus 包私有（小写），在 pcccserial 内复制一份等价实现（网络错误→ErrDisconnected/ErrTimeout，其余→ErrProtocol），不要跨包导出的私有实现。语义：写/读超时→ErrTimeout(temporary)，连接关闭→ErrDisconnected(temporary)，其余→ErrProtocol(不 temporary)。
 
-- [ ] **Step 2: 写 driver.go（Meta + Open + conn + readSpan/Write）**
+- [x] **Step 2: 写 driver.go（Meta + Open + conn + readSpan/Write）**
 
 新建 `internal/driver/pcccserial/driver.go`：
 
@@ -1428,7 +1428,7 @@ func deadlineFrom(ctx context.Context, cfg driver.OpenConfig) time.Time {
 
 > **补全说明（Task 6/7 合并执行）**：上面 `conn` 是占位骨架。执行时按 modbus `conn` 范式补全 `readSpan`（`EncodeRead`→`tr.RoundTrip`→`DecodeRead`）与 `Write`。`pccccodec.Codec` 若不存在，则在本驱动内实现最小的 span 编解码（参照 modbus codec 的 EncodeRead/DecodeRead），或复用现有 modbus codec 的 span 逻辑。关键约束不变：PCCC 整帧 0xF0 → 逐点 Err，不走 PartialReadError。Task 6 先把 driver 包结构与 Meta 落库（可编译），Task 7 补全 conn 读写并接 sim 回环。
 
-- [ ] **Step 3: 编译 + Meta 测试**
+- [x] **Step 3: 编译 + Meta 测试**
 
 新建 `internal/driver/pcccserial/meta_test.go`：
 
@@ -1454,7 +1454,7 @@ func TestMetaDeclaresSerialPCCC(t *testing.T) {
 Run: `go build ./... && go test ./internal/driver/pcccserial/ -run TestMeta -v`
 Expected: PASS
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add internal/driver/pcccserial/driver.go internal/driver/pcccserial/meta_test.go
@@ -1475,7 +1475,7 @@ Open 经 serialport.Acquire 取共享串口并持总线锁。conn 读写在 Task
 
 > SLC 500/5 的以太网模块（1785-KE / ENBT）在 TCP 44818 上复用 EtherNet/IP 封装头，把 PCCC 数据区作为 Unconnected Send 的 CIP 数据。复用 `codec/enip` 的 `BuildPacket`/`BuildSendRRData`/`ParseSendRRData`，不 import enip 驱动本体。
 
-- [ ] **Step 1: 写失败测试（封装/解封装回环）**
+- [x] **Step 1: 写失败测试（封装/解封装回环）**
 
 新建 `internal/driver/pccctcp/framing_test.go`：
 
@@ -1530,12 +1530,12 @@ func TestWrapUsesSendRRData(t *testing.T) {
 
 > 若 `enipcodec.ParseHeader` 尚不存在，Step 3 会在 framing 内补一个最小头解析（命令字在偏移 2-3，小端）。先以金帧核对封装头布局。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/driver/pccctcp/ -run 'TestWrap' -v`
 Expected: 编译失败
 
-- [ ] **Step 3: 实现 framing.go**
+- [x] **Step 3: 实现 framing.go**
 
 新建 `internal/driver/pccctcp/framing.go`：
 
@@ -1624,12 +1624,12 @@ func (c *conn) readEnipFrame() ([]byte, error) {
 
 > **`readEnipFrame` 长度字段以 enipcodec 头布局为准**：ENIP 封装头里长度字段不在命令字位置。实现时优先复用 `enipcodec` 提供的「读一整帧」能力或在 framing 内按 `ParseHeader` 返回的 length 读 body。`transport.ReadFull` 是本项目既有的「读满 n 字节或超时」原语（见 `internal/transport`）。Step 1 的两条测试只验 wrap/unwrap 回环，不依赖 TCP，先让封解编通过；TCP 往返在 Task 9 集成测试里覆盖。
 
-- [ ] **Step 4: 运行确认通过（封解编回环）**
+- [x] **Step 4: 运行确认通过（封解编回环）**
 
 Run: `go test ./internal/driver/pccctcp/ -run 'TestWrap' -v`
 Expected: PASS
 
-- [ ] **Step 5: 实现 driver.go（Meta + Open + conn 骨架）**
+- [x] **Step 5: 实现 driver.go（Meta + Open + conn 骨架）**
 
 新建 `internal/driver/pccctcp/driver.go`：
 
@@ -1713,7 +1713,7 @@ func timeoutFrom(ctx context.Context, cfg driver.OpenConfig) time.Duration {
 
 conn 的 Read/Write/Close 在 Task 9 补全（与 sim 从站一起做端到端）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 gofmt -w internal/driver/pccctcp/
@@ -1735,7 +1735,7 @@ codec/enip 原语，不依赖 enip 驱动。Meta 声明 pccc-tcp/TCP 44818。con
 
 > 两个从站：TCP 44818 收 SendRRData 帧、解出 PCCC 数据区、按地址回 FNC 0xA2 应答（供 pccc-tcp 端到端）；DF1 半双工从站收 DLE STX 帧、校验 BCC、回 ACK+应答（供 pccc-serial 端到端）。两者都是回环测试替身，金帧逻辑与 codec 共用。
 
-- [ ] **Step 1: 写失败测试（TCP 从站回环）**
+- [x] **Step 1: 写失败测试（TCP 从站回环）**
 
 新建 `internal/sim/pccc/server_test.go`：
 
@@ -1785,12 +1785,12 @@ func TestSimTCPRoundTrip(t *testing.T) {
 
 > 说明：Task 8 先把 TCP 从站的「收帧→解 PCCC 数据区→构造应答→封 SendRRData 回写」跑通，用注入的读写替身断言它回的是正确 FNC 0xA2 应答数据区。端到端（真实 `pccctcp.conn.Read`）在 Task 9 接上。DF1 从站同理：脚本化收 DLE STX 帧、校验 BCC、回 ACK+应答帧，用替身断言。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `go test ./internal/sim/pccc/ -run TestSim -v`
 Expected: 编译失败
 
-- [ ] **Step 3: 实现 server.go（TCP 从站 + DF1 从站骨架）**
+- [x] **Step 3: 实现 server.go（TCP 从站 + DF1 从站骨架）**
 
 新建 `internal/sim/pccc/server.go`：
 
@@ -1886,12 +1886,12 @@ func readFull(conn net.Conn, buf []byte) (int, error) {
 
 > DF1 半双工从站（`ServeDF1`）在 Task 9 端到端需要时补：监听一个 PTY/串口对端，收 DLE STX 帧校验 BCC，回 `ACK + 应答帧`。Task 8 先把 TCP 从站落库并跑通其回环。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `go test ./internal/sim/pccc/ -run TestSim -v`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/sim/pccc/server.go internal/sim/pccc/server_test.go
@@ -1911,7 +1911,7 @@ ServeTCP 监听 44818，SendRRData 封解包后处理 FNC 0xA2，按内存 store
 - Modify: `docs/00-README.md`（驱动清单一行；若有他人 WIP 则跳过）
 - Create: `docs/superpowers/specs/2026-12-12-pccc-df1-slc-ethernet-notes.md`（实现备注）
 
-- [ ] **Step 1: pccc-tcp 端到端测试（连 sim 从站读 N7:0）**
+- [x] **Step 1: pccc-tcp 端到端测试（连 sim 从站读 N7:0）**
 
 新建 `internal/driver/pccctcp/integration_test.go`：
 
@@ -1972,11 +1972,11 @@ func TestPcccTCPReadsN7(t *testing.T) {
 
 > 该测试依赖 Task 9 Step 3 补全的 `conn.Read`（span→FNC 0xA2 请求→roundTrip→解析应答→RawSample）。`Read` 实现参照 modbus/enip 的 span 解码：逐点构造 `LogicalAddr`，多元素点按 count 组装，应答字按 `PointRef.DataType` 解出 `model.NumValue`。整帧状态字 0xF0 → 该点 Err，不用 PartialReadError。
 
-- [ ] **Step 2: pccc-serial 端到端测试（DF1 从站回环）**
+- [x] **Step 2: pccc-serial 端到端测试（DF1 从站回环）**
 
 新建 `internal/driver/pcccserial/integration_test.go`：用 PTY 或注入 link 替身驱动 `halfDuplex.RoundTrip`，sim DF1 从站回 ACK+应答，断言读到 N7:0 值。若 PTY 在半双工上不易控，用 Task 5 的注入 link 替身覆盖状态机即可（已在 framing_test 覆盖），集成测试侧重「driver 层 span→PCCC 编解码→RawSample」解码路径。
 
-- [ ] **Step 3: 补全 conn.Read/Write（两个驱动）**
+- [x] **Step 3: 补全 conn.Read/Write（两个驱动）**
 
 按 modbus/enip 范式补全两个 `conn` 的 `Read`/`Write`：
 - `Read`：`EncodeRead`（span→每点 `BuildTypedRead`）→ `roundTrip` → `ParseTypedResponse` → 按 `PointRef.DataType` 解 `RawSample`。整帧 0xF0/校验失败 → 该点 `driver.E(ErrProtocol, ...)`。
@@ -1986,20 +1986,20 @@ func TestPcccTCPReadsN7(t *testing.T) {
 Run: `go test ./internal/driver/pccctcp/ ./internal/driver/pcccserial/ -race`
 Expected: PASS
 
-- [ ] **Step 4: 全包回归 + 构建**
+- [x] **Step 4: 全包回归 + 构建**
 
 Run: `go build ./... && go test ./internal/codec/pccc/ ./internal/driver/pcccserial/ ./internal/driver/pccctcp/ ./internal/sim/pccc/ -race`
 Expected: PASS；`gofmt -l` 无输出
 
-- [ ] **Step 5: 写实现备注文档**
+- [x] **Step 5: 写实现备注文档**
 
 新建 `docs/superpowers/specs/2026-12-12-pccc-df1-slc-ethernet-notes.md`，记录：CRC-16 多项式核对结论、ENIP 头长度字段实际位置、半双工读累积的 ETX 探测结果、文件号≥10 报错口径。这是 spec 的落地补充，供后续维护者核对哪些「待金帧确认」项已闭环。
 
-- [ ] **Step 6: 文档（README 驱动清单，含 WIP 跳过纪律）**
+- [x] **Step 6: 文档（README 驱动清单，含 WIP 跳过纪律）**
 
 若 `docs/00-README.md` 的驱动清单区无他人 WIP 冲突，追加两行：`pccc-serial`、`pccc-tcp` 及其覆盖的 SLC 500/MicroLogix/PLC-5。有冲突则跳过，仅在提交信息注明「README WIP 未碰」。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add internal/driver/pccctcp/integration_test.go internal/driver/pcccserial/integration_test.go internal/driver/pccctcp/driver.go internal/driver/pcccserial/driver.go
@@ -2018,7 +2018,7 @@ ENIP 头长度/半双工 ETX 探测的核对结论。README 驱动清单追加�
 **Files:**
 - 无新文件；验证两个驱动在注册表中可用，确认 plan 无遗留 TODO。
 
-- [ ] **Step 1: 确认两驱动可注册且 ID 唯一**
+- [x] **Step 1: 确认两驱动可注册且 ID 唯一**
 
 Run:
 ```bash
@@ -2027,23 +2027,23 @@ go vet ./internal/driver/pcccserial/ ./internal/driver/pccctcp/
 ```
 若注册表测试不存在，写一个临时自检：`driver.Register(pcccserial.New())` + `driver.Register(pccctcp.New())` 后 `driver.Get("pccc-serial")`/`driver.Get("pccc-tcp")` 非 nil。执行期确认无 ID 冲突。
 
-- [ ] **Step 2: 确认无遗留 TODO 占位**
+- [x] **Step 2: 确认无遗留 TODO 占位**
 
 Run: `grep -rn "TODO\|not yet implemented\|占位" internal/driver/pcccserial/ internal/driver/pccctcp/ internal/codec/pccc/ internal/sim/pccc/`
 Expected: 无「占位/not yet implemented」遗留（`TODO` 若有，须是合理的后续增强说明，不得是让测试无法通过的阻塞项）。
 
-- [ ] **Step 3: 全量回归**
+- [x] **Step 3: 全量回归**
 
 Run: `go build ./... && go test ./internal/codec/pccc/ ./internal/driver/pcccserial/ ./internal/driver/pccctcp/ ./internal/sim/pccc/ -race`
 Expected: PASS
 
-- [ ] **Step 4: plan 自审（spec 覆盖 / 占位符 / 类型一致）**
+- [x] **Step 4: plan 自审（spec 覆盖 / 占位符 / 类型一致）**
 
 逐条核对 spec `2026-12-12-pccc-df1-slc-ethernet-design.md` 的 12 节与 §12 交付顺序是否都被本 plan 的 Task 覆盖：DF1 帧（T3）、PCCC 命令（T4）、地址/结构子元素（T4）、半双工状态机+modem（T1/T2/T5）、pccc-serial 驱动（T6/T7）、pccc-tcp 驱动（T7）、sim 从站（T8）、集成测试（T9）、注册（T10）。确认 `LogicalAddr`/`BuildFrame`/`ParseFrame`/`BuildTypedRead`/`ParseTypedResponse` 等接口契约签名在 plan 内前后一致、无冲突定义。
 
-- [ ] **Step 5: 标记 plan 完成**
+- [x] **Step 5: 标记 plan 完成**
 
-在 plan 文件顶部的执行勾选框全部打勾（若用了 `- [ ]`）。提交：
+在 plan 文件顶部的执行勾选框全部打勾（若用了 `- [x]`）。提交：
 
 ```bash
 git add docs/superpowers/plans/2026-12-12-pccc-df1-slc-ethernet.md

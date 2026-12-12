@@ -7,7 +7,6 @@ import (
 
 	"net"
 
-	enipcodec "uic/internal/codec/enip"
 	"uic/internal/driver"
 	pccctcp "uic/internal/driver/pccctcp"
 	"uic/internal/model"
@@ -164,6 +163,3 @@ func TestPcccTCPWriteN7(t *testing.T) {
 		t.Fatalf("store N7:1 = %d, want 1234", got)
 	}
 }
-
-// enipcodec 引用供后续扩展；集成测试主体走 sim 从站。
-var _ = enipcodec.CmdSendRRData

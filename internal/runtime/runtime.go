@@ -69,6 +69,8 @@ import (
 	mqttdriver "uic/internal/driver/mqtt"
 	mtconndrv "uic/internal/driver/mtconnect"
 	opcuadriver "uic/internal/driver/opcua"
+	pcccserial "uic/internal/driver/pcccserial"
+	pccctcp "uic/internal/driver/pccctcp"
 	"uic/internal/driver/s7"
 	secsdrv "uic/internal/driver/secs"
 	sl651drv "uic/internal/driver/sl651"
@@ -334,6 +336,7 @@ func RegisterBuiltins() error {
 			megmeetdrv.New(),
 			yaskawadrv.New(),
 			abbdrv.New(),
+			pcccserial.New(), pccctcp.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err
