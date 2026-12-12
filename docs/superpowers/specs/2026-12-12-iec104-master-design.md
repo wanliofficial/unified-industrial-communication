@@ -20,8 +20,8 @@
 
 | 能力 | 说明 |
 |---|---|
-| **TCP 传输** | 一条 TCP 连接，默认端口 **2404**；TPKT（RFC 1006）4 字节头 + COTP class 0 分帧 |
-| **COTP 建链** | 连上后发一次 COTP **CR**（Connection Request），收 **CC**；标准 src-tsap/dst-tsap = `0x0001` |
+| **TCP 传输** | 一条 TCP 连接，默认端口 **2404**；APDU 直接承载于 TCP 字节流，`0x68 | len:1 | APCI | [ASDU]` 自定界 |
+| **建链** | TCP 建链后直接发 **STARTDT act**、收 STARTDT con；IEC 104 没有 COTP/TPKT 握手层 |
 | **APCI 三帧** | I（编号信息，带 N(S)/N(R)）、S（编号监督，仅 N(R)）、U（未编号控制：STARTDT/STOPDT/TESTFR 的 act/con） |
 | **STARTDT/STOPDT/TESTFR** | 连上发 STARTDT act、等 STARTDT con 才开始收发；STOPDT act 收 STOPDT con 收尾；TESTFR act/con 保活探测 |
 | **总召唤** | 发 `C_IC_NA_1`（type 100，QOI=20 站召唤）取整站快照；按 CA 缓存，供点位批量读 |
@@ -32,7 +32,7 @@
 | **值字节序** | IEC 104 用「小端在前」（Mode 1），数值字段映射 `DataFormat.DCBA`；复用 `ValueCodec`，不写第二份数组字节序 |
 | **质量码** | SIQ（单点）、QDS（测量值）逐位解码成 `QualityType`；IV/SB/NT/BL/OL 位语义 |
 | **k/w 窗口（读方向）** | 维护 N(S)/N(R) 收发序号与自增；发送侧 k（未确认 I 帧上限）/w（确认前 I 帧数）约束本期按「单请求在途」轮询模型实现并在驱动内记录，不实现跨窗流水线 |
-| **从站** | `Uic.Sim.Iec104`：TPKT/COTP/STARTDT/TESTFR + 总召唤快照 + 单点/设定命令执行 + 真 TCP 回环 |
+| **从站** | `Uic.Sim.Iec104`：APDU 分帧/STARTDT/TESTFR + 总召唤快照 + 单点/设定命令执行 + 真 TCP 回环 |
 | **uic sim** | CLI `--iec104-port` + DemoConfig `enableLocalIec104` 示例通道/设备；`Simulator` 起 IEC 104 从站 + 数据泵 |
 | **探活** | `OnAsync` 建链 + STARTDT + 一次总召唤，确认整条路径（分帧 + APCI + ASDU + 值解码）通 |
 
@@ -55,22 +55,21 @@
 以下字段尺寸与码值均按 IEC 60870-5-104:2006+AMD1、其引用标准 IEC 60870-5-4（信息元素）、
 Mode 1（`传输模式 1 = 小端在前`）核对。**所有多字节字段小端**（least significant octet first）。
 
-### 2.1 分层与 TPKT/COTP
+### 2.1 分层与 APDU 分帧
 
 ```
 TCP
- └─ TPKT（RFC 1006，4 字节头：03 00 <len:2,大端,含自身>）
-     └─ COTP class 0（连接：CR/CC；数据：DT 0xF0 0x80 + 用户数据）
-         └─ APDU（0x68 <len:1> <APCI 4 字节> [<ASDU>…]）
-             ├─ APCI：I/S/U 控制域（4 字节）
-             └─ ASDU：应用服务数据单元
+ └─ APDU（0x68 <len:1> <APCI 4 字节> [<ASDU>…]）
+     ├─ APCI：I/S/U 控制域（4 字节）
+     └─ ASDU：应用服务数据单元
 ```
 
-- **APDU 长度字段** = APCI(4) + ASDU 字节数，范围 4..253（整帧 0x68.. 最长 255）。
-- **COTP CR**（主站发，标准 IEC 104 src-tsap/dst-tsap=0x0001、tpdu-size=1024）：
-  `03 00 00 16 11 E0 00 00 00 01 00 C1 02 01 00 C2 02 01 00`（22 字节，TPKT len=0x0016=22）。
-- **COTP CC**（子站回）：`03 00 00 16 11 D0 00 01 00 02 00 C0 01 0A C1 02 01 00 C2 02 01 00`（PDU type 0xD0）。
-- **COTP DT**（承载 APDU）：`02 F0 80 <APDU>`，LI=2。
+- **没有 TPKT、没有 COTP**：IEC 104 把 APDU 直接写进 TCP 字节流，靠「起始字节 0x68 + 单字节长度」
+  自定界。TPKT+COTP 是 S7comm 的 ISO-on-TCP（RFC 1006）封装，不属于 104；把两者混用会让子站
+  把第一个字节 0x03 当成非法起始字节。
+- **APDU 长度字段** = APCI(4) + ASDU 字节数，范围 4..253；整帧 = 2 + 长度，最长 255 字节。
+- **读帧**：先读 2 字节（0x68 + 长度），再读剩余 `长度` 字节（控制域 + ASDU）。
+- **建链**：TCP 三次握手完成后直接发 STARTDT act；没有 CR/CC、没有 TSAP 协商。
 
 ### 2.2 APCI（控制域 4 字节，第 1 字节最低两位判格式）
 
@@ -86,7 +85,7 @@ TESTFR act `0x43` / con `0x83`。
 - 连上后数据传送未自动开始：默认 STOPDT 态；主站必须发 STARTDT act、收 STARTDT con 才收发 I 帧。
 - 序号：建链/STARTDT 后 N(S)=N(R)=0；每发一个 I 帧 N(S)+1，每发一个 I/S 帧把 N(R) 设为「已正确收到的下一期望序号」。
 
-**黄金帧 —— STARTDT act（APDU 层，TPKT 外层另加 4 字节）**
+**黄金帧 —— STARTDT act（APDU 层，直接写进 TCP）**
 
 ```
 68 04 07 00 00 00
@@ -130,7 +129,6 @@ ASDU：64 01 06 00 01 00 00 00 00 14
       └ VSQ=01（SQ=0，1 对象）
 APCI（I 帧 N(S)=0 N(R)=0）：68 0E 00 00 00 00
 整 APDU：68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14
-TPKT： 03 00 00 14 68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14
 ```
 
 **黄金帧 —— 总召唤响应（过程信息，COT=20，含单点 M_SP_NA_1，IOA=1，SPI=ON）**
@@ -242,7 +240,7 @@ ASDU：32 01 06 00 01 00 0D 00 00 00 48 12 45 00
 
 ```
 Uic.Codec.Iec104（纯函数，无 I/O）
- ├─ Iec104Tpkt        TPKT 4 字节头编/解（大端长度）+ COTP CR/CC/DT 封解
+ ├─ Iec104Apdu        APDU 分帧（0x68 + 单字节长度自定界；无 TPKT/COTP）
  ├─ Iec104Apci        APCI I/S/U 帧编/解（N(S)/N(R)、U 功能码）
  ├─ Iec104Asdu        ASDU 头（VSQ/COT/CA/IOA 小端）+ 各类型信息体编/解
  ├─ Iec104Types       TypeID 常量 + 信息元素布局（SIQ/QDS/SCO/QOI）
@@ -254,14 +252,14 @@ Uic.Driver.Iec104（IDaq 驱动）
  ├─ Iec104Basics      运行时配置（DeviceId/Host/Port/Timeout/连不上重连）
  ├─ Iec104Factory     IDaqFactory（"iec104" 注册）
  └─ Iec104Daq         DaqAbstract<Iec104Daq,Iec104Basics>：
-        OnAsync 建链(TPKT/COTP)+STARTDT+总召唤+时钟同步；OffAsync STOPDT+关链；
+        OnAsync 建链(STARTDT)+总召唤+时钟同步；OffAsync STOPDT+关链；
         ReadAsync 按 CA 总召唤取快照→逐点位映射；WriteAsync C_SC/C_SE 命令+等确认；
         收发序号/k-w；断链重连；探活
 
 Uic.Sim.Iec104（从站，真 TCP 回环）
  ├─ Iec104SlaveModel  按 (ca,ioa) 存值/质量 + 命令应用 + 故障注入点
  ├─ Iec104SlaveHandler 请求→响应纯函数（总召唤快照/单点命令/设定命令/时钟同步）
- └─ Iec104SlaveServer TcpListener + COTP + STARTDT/TESTFR + 数据泵钩子
+ └─ Iec104SlaveServer TcpListener + APDU 分帧 + STARTDT/TESTFR + 数据泵钩子
 
 Uic.Host：CLI `--iec104-port`；DemoConfig `enableLocalIec104` 示例；Simulator 起从站+泵；
           Program.CreateDaqs 注册 Iec104Factory；ContractTests 期望协议数 12→13。
@@ -321,13 +319,13 @@ IOA 未知 COT=47 记失败）。
 | `ForcedCot` | 总召唤响应改回指定 COT（测驱动对异常原因的归类） |
 | `DropNextIFrames` | 接下来 N 个 I 帧不回（测读超时/重连） |
 | `CloseTcpAfterNextResponse` | 回一帧后主动断开（测驱动重连） |
-| `ResponseChunkBytes` | I 帧分块写（测驱动 TPKT/COTP 分片重组） |
+| `ResponseChunkBytes` | I 帧分块写（测驱动 APDU 分片重组） |
 | `NegativeCommandConfirm` | 命令回 P/N=1 否定确认（测写失败路径） |
 
 ### 4.2 服务
 
 `Iec104SlaveServer.Start(port=0)` 绑 `127.0.0.1` 系统分配端口，`Start()` 后回填 `Port`；每连接：
-读 TPKT/COTP DT → 解 APDU → 分派：U 帧回对应 con；I 帧的 C_IC_NA_1 → 回总召唤快照（COT=20 过程
+读 APDU（0x68+长度自定界）→ 分派：U 帧回对应 con；I 帧的 C_IC_NA_1 → 回总召唤快照（COT=20 过程
 信息）+ 一个 S 帧结束；C_SC/C_SE/C_CS_NA_1 → 应用并回激活确认；TESTFR act → con。断线清理。
 
 ### 4.3 数据泵（Simulator 集成）
@@ -352,7 +350,7 @@ IOA 未知 COT=47 记失败）。
 |---|---|
 | 读/总召唤超时（子站无响应） | `Timeout` |
 | TCP 拒连 / 连接被断 / STARTDT con 未收 | `Connection` |
-| TPKT 长度非法 / APCI 格式非法 / TypeID 未知 / VSQ 越界 | `Protocol` |
+| APDU 长度非法 / APCI 格式非法 / TypeID 未知 / VSQ 越界 | `Protocol` |
 | CA 未知（COT=46）/ IOA 未知（COT=47） | `Address` |
 | 命令否定确认（actcon P/N=1） | `Protocol`（写失败，报告原因） |
 | 配置缺 Host/CA/类型不支持 | `Unsupported`（构造期拒绝） |
@@ -381,7 +379,7 @@ IOA 未知 COT=47 记失败）。
 
 | 组 | 覆盖 |
 |---|---|
-| `iec104/tpkt_*` | TPKT 头编/解（大端长度含自身）、CR/CC/DT 封解、长度越界拒绝 |
+| `iec104/apdu_*` | APDU 拼帧（0x68+单字节长度）、长度校验/越界拒绝、255 上限 |
 | `iec104/apci_*` | I/S/U 帧编/解；N(S)/N(R) 15 位 + 位 0 判格式；U 功能码；序号回绕 |
 | `iec104/asdu_*` | ASDU 头（VSQ/COT 含 P/N+T/CA/IOA 小端）；总召唤/单点/测量/命令/时钟同步信息体 |
 | `iec104/cp56time2a_*` | CP56Time2a 编/解 + IV/SU 位 + 往返 |
@@ -392,7 +390,7 @@ IOA 未知 COT=47 记失败）。
 | `iec104/sim_mode_*` | `uic sim`：DemoConfig 示例配置 → 从站 → 主站读一遍，多协议曲线同源 |
 
 - **真回环**：用真 `TcpListener`/`TcpClient` + 端口取 0 系统分配，不用假字节流——只有真回环才
-  能同时钉住 TPKT 大端长度、COTP 分片、STARTDT 握手、APCI 序号、总召唤收帧。
+  能同时钉住 APDU 单字节长度、分片重组、STARTDT 握手、APCI 序号、总召唤收帧。
 - **扰动纪律**：每个 Task 备份改点→只跑相关 `iec104/...` 子串用例确认 FAIL→还原；
   build `dotnet build ... -v q` 必须看退出码 0。备份放 `/tmp/opencode/*.bak`，还原用 python3 断言
   `count==1` 精确替换，不用 `git checkout --`。
@@ -404,7 +402,7 @@ IOA 未知 COT=47 记失败）。
 
 | 文件 | 职责 |
 |---|---|
-| `src/Uic.Codec.Iec104/Iec104Tpkt.cs` | TPKT 头 + COTP CR/CC/DT 封解（大端长度） |
+| `src/Uic.Codec.Iec104/Iec104Apdu.cs` | APDU 分帧（0x68 + 单字节长度；无 TPKT/COTP） |
 | `src/Uic.Codec.Iec104/Iec104Apci.cs` | APCI I/S/U 编/解（序号/U 功能码） |
 | `src/Uic.Codec.Iec104/Iec104Types.cs` | TypeID + VSQ/COT/CA/IOA 常量与位布局 |
 | `src/Uic.Codec.Iec104/Iec104Asdu.cs` | ASDU 头 + 各类型信息体编/解 |
@@ -417,7 +415,7 @@ IOA 未知 COT=47 记失败）。
 | `src/Uic.Driver.Iec104/Iec104Daq.cs` | IDaq 驱动主循环 |
 | `src/Uic.Sim.Iec104/Iec104SlaveModel.cs` | 从站内存模型 + 命令应用 + 故障注入 |
 | `src/Uic.Sim.Iec104/Iec104SlaveHandler.cs` | 请求→响应纯函数 |
-| `src/Uic.Sim.Iec104/Iec104SlaveServer.cs` | TcpListener + COTP + STARTDT/TESTFR + 分派 |
+| `src/Uic.Sim.Iec104/Iec104SlaveServer.cs` | TcpListener + APDU 分帧 + STARTDT/TESTFR + 分派 |
 | `src/Uic.Host/{Program,Cli,Simulator}.cs` + `src/Uic.Config/DemoConfig.cs` | sim/CLI 接线 |
 | `tests/Uic.Tests/Iec104/*.cs` | 上述测试组 + `Program.cs` 注册 |
 
@@ -428,7 +426,7 @@ IOA 未知 COT=47 记失败）。
 
 ## 8. 文档基线（最后一并同步）
 
-- `protocol-status.md`：IEC 60870-5-104 从 §4.2「计划」移入「已实现」，列能力（TCP/TPKT/COTP、
+- `protocol-status.md`：IEC 60870-5-104 从 §4.2「计划」移入「已实现」，列能力（TCP/APDU 分帧、
   APCI I/S/U、STARTDT/STOPDT/TESTFR、总召唤、单点/测量读、单点/设定命令写、时钟同步、k/w 序号）。
 - `testing.md`：顶部基线更新为实跑数字；增「子项目：IEC 60870-5-104 主站」小节（分层用例数 +
   扰动记录）；`iec104/*` 分组表行；`--filter iec104/` 条数。
@@ -442,12 +440,12 @@ IOA 未知 COT=47 记失败）。
 
 ## 9. 实施顺序（plan 拆分 Task 的依据）
 
-1. **codec 基础**：`Iec104Constants` + `Iec104Tpkt`（TPKT/COTP）+ 黄金帧。
+1. **codec 基础**：`Iec104Constants` + `Iec104Apdu`（APDU 分帧）+ 黄金帧。
 2. **APCI**：`Iec104Apci` I/S/U 编/解 + 序号黄金帧。
 3. **ASDU + 类型 + 质量 + 时标**：`Iec104Types`/`Iec104Asdu`/`Iec104Quality`/`Iec104Cp56Time2a` +
    黄金帧（总召唤/单点/测量/命令）。
 4. **address + Basics + Factory**：`ca:ioa` + 配置 + 注册（红→绿→扰动）。
-5. **驱动传输 + 连接生命周期**：TPKT/COTP 建链 + STARTDT + 序号 + 探活 + 重连。
+5. **驱动传输 + 连接生命周期**：APDU 建链 + STARTDT + 序号 + 探活 + 重连。
 6. **驱动读（总召唤快照）**：按 CA 分组、收帧判定、逐点映射、缺快照坏点、陈旧刷新。
 7. **驱动写（命令 + 确认）**：C_SC/C_SE 编/解、等 actcon、否定确认失败、无自动重试。
 8. **从站 + Simulator + CLI + DemoConfig + sim 模式 + 全量回归 + 文档基线**：收口四处文档 + 契约测试。
