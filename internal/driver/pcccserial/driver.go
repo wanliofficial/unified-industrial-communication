@@ -49,8 +49,10 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "transport.port", Label: "串口", Type: "string", Required: true,
 				Placeholder: "/dev/ttyUSB0", Scope: "channel"},
 			{Name: "transport.baud", Label: "波特率", Type: "int", Default: 19200, Scope: "channel"},
+			{Name: "transport.dataBits", Label: "数据位", Type: "int", Default: 8, Scope: "channel"},
 			{Name: "transport.parity", Label: "校验位", Type: "enum", Default: "none",
 				Enum: []string{"none", "even", "odd"}, Scope: "channel"},
+			{Name: "transport.stopBits", Label: "停止位", Type: "int", Default: 1, Scope: "channel"},
 			{Name: "labels.options", Label: "扩展选项", Type: "string", Scope: "device",
 				Placeholder: "checksum=bcc,flowcontrol=rtscts,duplex=half,dst=1,src=0",
 				Help: "逗号分隔：checksum=bcc|crc16；flowcontrol=rtscts|adapter|none；" +
@@ -63,7 +65,7 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.offset", Label: "元素号", Type: "int", Required: true, Scope: "point"},
 			{Name: "address.bit", Label: "位", Type: "int", Default: -1, Scope: "point"},
 		},
-		Description: "罗克韦尔 SLC 500/MicroLogix/PLC-5 PCCC 主站，DF1 全/半双工串口，BCC/CRC-16 可选，含多站 modem 方向控制",
+		Description: "罗克韦尔 SLC 500/5、PLC-5、支持 FNC 0xA2 的 MicroLogix PCCC 主站，DF1 全/半双工串口，BCC/CRC-16 可选，含多站 modem 方向控制（仅做受保护逻辑读 0xA2/写 0xAA；MicroLogix 1000 等只支持 PLC2 非保护读的设备不在范围内）",
 	}
 }
 

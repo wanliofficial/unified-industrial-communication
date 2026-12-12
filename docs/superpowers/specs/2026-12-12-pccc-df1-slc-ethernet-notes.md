@@ -86,6 +86,8 @@ EtherNet/IP 封装（`codec/enip`）。所有硬事实以该一手规范为准�
 | CRC-16 多项式/初值/字节序 | **未经金帧验证**，默认 CRC-16/IBM `0xA001` | 仅 `checksum=crc16` 设备受影响 |
 | 位写 | 显式 `ErrUnsupported`（需读-改-写） | 位点只能读，写位需改整字地址 |
 | 文件号 ≥ 10 | 显式报错 | 扩展寻址未实现 |
+| 设备族差异 | 只做受保护逻辑读 0xA2 / 写 0xAA | MicroLogix 1000 等只支持 PLC2/CIF 非保护读的设备不在范围内，会整帧 0xF0 报错 |
 | 半双工真实串口时序 | 用 `byteLink` 脚本替身覆盖，未接真实 PTY 半双工 | 现场需实测 RTS 翻转时序 |
+| 非 Linux 平台 | `serial_other.go` 让 `OpenSerial` 显式返回 `ErrSerialUnsupported`；darwin/windows 已验证可交叉编译 | 串口采集当前仅 Linux；Windows 走辅助进程桥接（ADR 0001） |
 
 以上假设均在代码注释中以「待金帧确认」「未经金帧验证」显式标注，不静默降级。
