@@ -48,8 +48,8 @@ curl -s localhost:8081/api/v1/points
 | Modbus（配置式 profile） | 台达 / 信捷 / 维控 / 麦格米特 / 安川 | 主 | TCP/串口 | ⚠️ | 复用 Modbus 栈，厂商软元件区 → 四区 + base 翻译；麦格米特/安川需 `labels.areas` 现场地址表、未经真机，不标 ✅ |
 | S7comm | S7-200/300/400/1200/1500 | 主 | TCP 102 | ✅ | TPKT/COTP，DB/I/Q/M/C/T 读写 + 位访问，DB STRING 长度头；S7-1200/1500 需 PUT/GET |
 | S7Plus | S7-1500 专有 | 主 | TCP | ❌ | 加密与证书、规范未公开 |
-| MC | 3E（二进制） | 主 | TCP 5000 | ✅ | D/W/R/ZR/M/X/Y/B 软元件，字/位读写与字软元件 bool 的 RMW |
-| MC | 1E / 4E | 主 | TCP/UDP | ❌ | 仅实现 3E；1E 帧头不同、4E 带序列，未做 |
+| MC | 3E / 4E（二进制）/ 3E ASCII | 主 | TCP 5000 | ✅ | D/W/R/ZR/M/X/Y/B 等软元件，字/位读写与字软元件 bool 的 RMW；4E 带串行号 |
+| MC | 1E / 1E-ASCII（A 兼容 1E，FX 以太网） | 主 | TCP | ✅ | `frame=1e`/`1e-ascii`：D/R/TN/CN/X/Y/M/S，单条 64 字，位区按字读写、位写读改写 |
 | FINS | FINS/TCP | 主/从 | TCP 9600 | ✅ | 节点号协商，CIO/WR/HR/AR/DM/EM 字/位读写，SID 校验 |
 | FINS | FINS/UDP | 主 | UDP | ❌ | 仅实现 TCP 承载 |
 | Host Link | C 模式（`RR`/`WR`/`RD`/`WD`，BCD 寻址） | 主/从 | 串口 | ✅ | 欧姆龙 CS/CJ/CP，出厂 9600-7-E-2，FCS 从 `@` 起算 |
@@ -106,7 +106,7 @@ curl -s localhost:8081/api/v1/points
 | Logo | 品牌 | 支持 | 对应驱动 / 协议 |
 |---|---|---|---|
 | <img src="docs/assets/logos/siemens.svg" alt="西门子" width="64"> | 西门子 Siemens | ✅ | S7comm（S7-300/400/1200/1500）+ S7-200 PPI（串口/串口服务器；I/Q/M/V/SM/S/AI/AQ 读写） |
-| <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（3E/4E/ASCII 帧）+ FX 编程口串行（⚠️ 只读 D 寄存器；X/Y/M/S/T/C 位映射与写命令未做） |
+| <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（3E/4E/ASCII/1E 帧）+ FX 编程口串行（⚠️ 只读 D 寄存器；X/Y/M/S/T/C 位映射与写命令未做） |
 | <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="64"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧）+ Host Link C-mode（RR/RL/RH/RD/RJ/RC/RG 读、WR/WL/WH/WD/WJ/WC 写） |
 | <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="64"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP（符号标签读写、多服务合包、LargeForwardOpen 失败降级、结构标签整块读；⚠️ 设备信息 `-info` / 在线符号树 `-browse` / `.acd` 离线解析 `enip-acd` 为实验性、未经真机，见 `docs/todo.md` §2.4） |
 | <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="64"> | 倍福 Beckhoff | ✅ | ADS / AMS |

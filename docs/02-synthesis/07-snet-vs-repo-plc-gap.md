@@ -22,7 +22,7 @@
 三种「没有实现」需要分开：
 
 1. **厂商级完全缺失**：GE、横河、富士、丰田、东方马达、LS 产电、Kossi、Cimon、英威腾、山武/AZBIL、图尔克、发那科、PQDIF，以及 DL/T 698、DAM3601、DTSU6606、RKC、宇电。
-2. **厂商已接入但变体缺失**：如西门子缺 S7Plus/PPI/FetchWrite，三菱缺 1E/A1E/A3C/A4C/FX，欧姆龙缺 HostLink C-Mode。
+2. **厂商已接入但变体缺失**：如西门子缺 S7Plus/FetchWrite，三菱缺 A1E/A3C/A4C/FX Links，欧姆龙缺 HostLink C-Mode（PPI、MC 1E 已补）。
 3. **本项目反向领先**：DNP3、BACnet、KNX、IEC 61850 MMS、SECS/GEM、M-Bus、DLMS、SL 651 等 SNET 未列的协议。
 
 ---
@@ -44,7 +44,7 @@
 
 | SNET 厂商 | SNET 变体 | 本项目驱动 | 状态 | 缺口 |
 |---|---|---|---|---|
-| 三菱 Mitsubishi | MC Binary/ASCII TCP/UDP、MC R、A1E、A3C、A4C、FX Serial/Links、CIP | `mc`（3E/4E/ASCII） | ⚠️ | **1E、MC R、A1E/A3C/A4C、FX Serial/Links、CIP** |
+| 三菱 Mitsubishi | MC Binary/ASCII TCP/UDP、MC R、A1E、A3C、A4C、FX Serial/Links、CIP | `mc`（3E/4E/ASCII/1E） | ⚠️ | **MC R、A1E/A3C/A4C、FX Serial/Links、CIP** |
 | 欧姆龙 Omron | FINS TCP/UDP、CIP/ConnectedCIP、HostLink、HostLink C-Mode | `fins` + `enip` + `hostlink` | ⚠️ | **HostLink C-Mode（RR/WR/RD/WD，BCD 寻址）** |
 | 基恩士 Keyence | MC Binary/ASCII、KV Nano Serial/TCP、KV Old | `keyence`（上位链路 ASCII，RDS/WRS） | ⚠️ | **MC Binary/ASCII、KV Old** |
 | 安川 Yaskawa | Memobus TCP、Memobus UDP | `yaskawa`（MEMOBUS 经 Modbus RTU/ASCII/TCP profile） | ⚠️ | **独立 Memobus UDP 封装** |
@@ -138,7 +138,7 @@
 1. SNET 侧：抓取 `https://docs.snet.cn/protocols/overview` 的「完整驱动目录」六张表（欧美/日系/国产/标准/其他/仪表），逐条记录厂商 + 变体数 + 传输。
 2. 本项目侧：读 `internal/runtime/runtime.go` 的 `RegisterBuiltins()` 列表，再对每个驱动核对 `Meta().ID/Name`、`Transports`、`ConfigFields`（尤其 `labels.frame`/`labels.encoding` 等变体开关）。
 3. 变体判定证据：
-   - 三菱帧：`internal/driver/mc/driver.go` 的 `labels.frame`（`3e`/`4e`/`ascii`，1E 明确不支持）。
+   - 三菱帧：`internal/driver/mc/driver.go` 的 `labels.frame`（`3e`/`4e`/`ascii`/`1e`/`1e-ascii`；1E 的软元件白名单在 `codec/mc/frame1e.go`）。
    - 欧姆龙：`internal/driver/hostlink/driver.go` 仅 FINS 信封，无 C-Mode。
    - 基恩士：`internal/driver/keyence/driver.go` 为上位链路 ASCII（RDS/WRS/ST/RS）。
    - 安川：`internal/driver/yaskawa/meta.go` 为 MEMOBUS over Modbus profile。
@@ -192,9 +192,10 @@ uic xgtread -addr 127.0.0.1:2004 -area D -offset 0
 | 欧姆龙 HostLink C-Mode | `hostlink-cmode` | `codec/hostlink/cmode.go` + `driver/hostlinkc` + `sim/hostlinkc` + 单测/回环 + `uic hostlinkcread` + `examples/hostlink-cmode.json` | ✅ 已实现（RR/RL/RH/RD/RJ/RC/RG 读，WR/WL/WH/WD/WJ/WC 写；EM 区、位写、多帧命令未做） |
 | DL/T 698.45 | `dlt698` | `codec/dl698` + `driver/dlt698` + `sim/dl698` + 单测/回环 + `uic dlt698read` + `examples/dlt698.json` | ✅ 已实现只读子集（TCP、NullSecurity、登录 + CONNECT + GET-Request-Normal、A-XDR 表 24；不做分帧/记录型/SET/ACTION/安全层） |
 | 西门子 PPI | `ppi` | `codec/ppi` + `driver/ppi` + `sim/ppi` + 单测/回环 + `uic ppiread` + `examples/ppi.json` | ✅ 已实现（SD2 S7-Job → E5 → SD1 Poll → SD2 AckData；I/Q/M/V/SM/S/AI/AQ 读写） |
+| 三菱 MC 1E | `mc`（`frame=1e` / `1e-ascii`） | `codec/mc/frame1e.go` + `driver/mc/driver1e.go` + 从站 1E + 金帧/回环 | ✅ 已实现二进制与 ASCII（D/R/TN/CN/X/Y/M/S；单条 64 字；位区按字读改写；16 位对齐/X 八进制换算仍按线上数值） |
 | 西门子 FetchWrite | — | — | ⏸ 暂停：缺公开帧规范 |
 | 三菱 FX Serial | `fxserial` | `codec/fxserial` + `driver/fxserial` + `sim/fxserial` + 单测/回环 + `uic fxread` + `examples/fxserial.json` | ⚠️ 只读 D 寄存器（帧/校验两份独立实现一致；X/Y/M/S/T/C 位映像地址互相矛盾，未做；写命令字数语义不一致，未做） |
-| 三菱 A1E/A3C/A4C | — | — | ⏸ 暂停：`04` §4.7 已记录 1E 两份实现互相矛盾；A1E/A3C/A4C 同样缺可交叉印证的字节级依据 |
+| 三菱 A1E/A3C/A4C | — | — | ⏸ 暂停：A1E/A3C/A4C 是 A 系列串口/C 协议，与 1E（FX 以太网）不同帧族；仍缺可交叉印证的字节级依据 |
 | 基恩士 MC / 松下 MC | — | — | ⏸ 暂停：软元件码表/帧头无公开一手来源；现有 `keyence` 是上位链路 ASCII，与 MC 不是同一帧族 |
 | RKC / 宇电 / DTSU6606 / DAM3601 | `rkc` / `yudian` / `dtsu6606` / `dam3601` | 4 个 `modbusprofile` 驱动 + `examples/{rkc,yudian,dtsu6606,dam3601}.json` | ⚠️ 配置式 profile：Modbus RTU/ASCII/TCP，厂商区名经 `labels.areas` 显式映射；无一手寄存器表，不内置默认 base |
 

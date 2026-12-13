@@ -12,9 +12,9 @@
 | 统计 | 数量 |
 |---|---|
 | TGateway PLC 插件 | 51 |
-| 本项目完整/基本覆盖 | **26** |
+| 本项目完整/基本覆盖 | **28** |
 | 部分覆盖（变体或能力不足） | **8** |
-| 完全缺失 | **17** |
+| 完全缺失 | **15** |
 | 厂商级完整覆盖 | 12 |
 | 厂商级部分覆盖 | 4（基恩士、三菱、松下、西门子） |
 | 厂商级完全缺失 | 4：富士、国能智深、横河、CIMON |
@@ -31,7 +31,7 @@
 | 罗克韦尔 | ControlLogix CIP / Logix CIP / DF1 / PCCC / SLC Ethernet | `enip` / `pcccserial` / `pccctcp` |
 | 麦格米特 | MegMeet | `megmeet` |
 | 欧姆龙 | FINS / Host Link / Host Link C Mode | `fins` / `hostlink` / `hostlink-cmode` |
-| 三菱 | MC 3E Binary / MC 3E ASCII | `mc` |
+| 三菱 | MC 3E Binary / MC 3E ASCII / MC 1E ASCII / MC 1E Binary | `mc`（`frame=3e/ascii/1e/1e-ascii`） |
 | 松下 | Mewtocol | `mewtocol` |
 | 台达 | Modbus | `delta` |
 | 西门子 | S7 / PPI | `s7` / `ppi` |
@@ -62,7 +62,7 @@
 | 横河 | Link（1） |
 | CIMON | CIMON HMI（1） |
 | 基恩士 | DL-EN1、MC ASCII、MC Binary、SR-2000（4） |
-| 三菱 | A3C、FX Links、MC R Binary、MC 1E ASCII、MC 1E Binary（5） |
+| 三菱 | A3C、FX Links、MC R Binary（3） |
 | 松下 | Panasonic MC（1） |
 | 西门子 | Fetch/Write（1） |
 
@@ -80,12 +80,25 @@
 
 边界：扩展区（EP/EK/EV/…、EB/FR）、多点读写、中继命令未做；字区上的 bool 位写需读改写，明确拒绝。
 
+## 5.1 本轮新增：三菱 MC 1E（A 兼容 1E）
+
+| 项 | 内容 |
+|---|---|
+| 驱动 ID | `mc`（设备级 `labels.frame=1e` / `1e-ascii`） |
+| 编解码 | `internal/codec/mc/frame1e.go`：1 字节副头部（01/03）、PC 号 FF、2 字节定时器、4 字节起始号、2 字节 ASCII 软元件码、1 字节点数；无长度字段 |
+| 主站 | `internal/driver/mc/driver1e.go`：位区折算成「字起点 + 位偏移」按字读写，位写走读改写 |
+| 内置从站 | `internal/sim/mc` 自动识别 1E 二进制/ASCII 请求 |
+| 自检 | `uic mcread -frame 1e` / `1e-ascii` |
+| 证据 | `mcprotocol`（npm，README 明示实测 FX3U-ENET / FX3U-ENET-ADP 的 A 兼容 1E 帧）+ 帧测试金字节 |
+
+边界：单条 64 字；只支持 D/R/TN/CN/X/Y/M/S；1E 的位读命令（0x00）与位写命令（0x02）不做；UDP、串口 1E 不做。
+
 ## 6. 补齐优先级（刷新）
 
 | 优先级 | 缺口 | 说明 |
 |---|---|---|
 | P1 | 富士 SPB/SPH、横河 Link | 公开手册可得性较高，寄存器型 TCP/串口 |
-| P2 | 三菱 MC 1E Binary/ASCII、FX Links、A3C | 与现有 `mc`/`fxserial` 同族，需先解决 1E 字节分歧 |
+| P2 | 三菱 FX Links、A3C、MC R | 与现有 `mc`/`fxserial` 同族；1E 已落地（二进制/ASCII） |
 | P3 | 基恩士 MC Binary/ASCII、DL-EN1、松下 MC、西门子 Fetch/Write | 需厂商手册的软元件码表/帧头 |
 | P4 | CIMON HMI、EDPF-NT、SR-2000 | 行业较窄或属 HMI/传感器 |
 | 不建议 | ConnectedCIP/Micro CIP 专用变体 | 通用 `enip` 已覆盖多数显式标签读写 |
