@@ -81,12 +81,14 @@ import (
 	opcuadriver "uic/internal/driver/opcua"
 	pcccserial "uic/internal/driver/pcccserial"
 	pccctcp "uic/internal/driver/pccctcp"
+	ppidrv "uic/internal/driver/ppi"
 	rkcdrv "uic/internal/driver/rkc"
 	"uic/internal/driver/s7"
 	secsdrv "uic/internal/driver/secs"
 	sl651drv "uic/internal/driver/sl651"
 	snmpdrv "uic/internal/driver/snmp"
 	toledodrv "uic/internal/driver/toledo"
+	toyopucdrv "uic/internal/driver/toyopuc"
 	vigordrv "uic/internal/driver/vigor"
 	"uic/internal/driver/virtual"
 	wecondrv "uic/internal/driver/wecon"
@@ -338,6 +340,7 @@ func RegisterBuiltins() error {
 			dlmsdrv.New(),
 			sl651drv.New(),
 			toledodrv.New(),
+			toyopucdrv.New(),
 			deltadrv.New(),
 			rkcdrv.New(),
 			yudiandrv.New(),
@@ -361,6 +364,7 @@ func RegisterBuiltins() error {
 			customdrv.New(),
 			httpdrv.New(),
 			pcccserial.New(), pccctcp.New(),
+			ppidrv.New(),
 		} {
 			if err := driver.Register(d); err != nil {
 				registerErr = err

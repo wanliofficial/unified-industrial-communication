@@ -225,6 +225,21 @@ var (
 		"tc": true, "status": true,
 	}
 	cmodeBitless = map[string]bool{"status": true}
+	// ppiAreas：S7-200 PPI 的区域码。
+	ppiAreas = map[string]bool{
+		"i": true, "q": true, "m": true, "v": true,
+		"sm": true, "s": true, "ai": true, "aq": true,
+	}
+	// toyopucAreas/toyopucBitless：TOYOPUC Computer Link 的基础区。
+	toyopucAreas = map[string]bool{
+		"d": true, "r": true, "s": true, "n": true,
+		"m": true, "x": true, "y": true, "l": true, "k": true,
+		"v": true, "p": true, "t": true, "c": true,
+	}
+	toyopucBitless = map[string]bool{
+		"m": true, "x": true, "y": true, "l": true, "k": true,
+		"v": true, "p": true, "t": true, "c": true,
+	}
 	// xgtAreas/xgtBitless：LS XGT 的内存字母。见 internal/codec/xgt。
 	xgtAreas = map[string]bool{
 		"p": true, "m": true, "l": true, "k": true, "f": true,
@@ -584,6 +599,20 @@ func PolicyFor(protocol string) AddressPolicy {
 		// splitPolicyArea 按本协议的 RegisterAreas 补识别。
 		return AddressPolicy{
 			Width: WidthNone, AllowRegister: true, RegisterAreas: dnp3Areas,
+		}
+	case "toyopuc":
+		// TOYOPUC 基础区：字区 d/r/s/n（0x1C/0x1D），位区
+		// m/x/y/l/k/v/p/t/c（0x20/0x21）。字区上的 bool 必须给位号。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: toyopucAreas, BitlessAreas: toyopucBitless,
+		}
+	case "ppi":
+		// S7-200 PPI：I/Q/M/V/SM/S 的 offset 是字节偏移；AI/AQ 每字 2 字节。
+		// bool 点位必须给位号。
+		return AddressPolicy{
+			Width: WidthBytes, AllowRegister: true,
+			RegisterAreas: ppiAreas,
 		}
 	case "fxserial":
 		// 三菱 FX 编程口只读 D 寄存器：`d:0` 起按字寻址。

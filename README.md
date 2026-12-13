@@ -8,7 +8,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 南向采集 | Modbus TCP/RTU/ASCII（TCP/UDP 承载，RTU/ASCII over UDP 为非标准现场形态）、S7、MC、FX 编程口（只读 D）、FINS/Host Link（含 C-mode）、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Megmeet（麦格米特，配置式 Modbus profile）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、DL/T 698（只读 GET）、CJ/T 188、RKC / 宇电 / DTSU6606 / DAM3601（Modbus 配置式 profile）、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
+| 南向采集 | Modbus TCP/RTU/ASCII（TCP/UDP 承载，RTU/ASCII over UDP 为非标准现场形态）、S7、S7-200 PPI、MC、FX 编程口（只读 D）、TOYOPUC Computer Link、FINS/Host Link（含 C-mode）、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Megmeet（麦格米特，配置式 Modbus profile）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、DL/T 698（只读 GET）、CJ/T 188、RKC / 宇电 / DTSU6606 / DAM3601（Modbus 配置式 profile）、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
 | 从站与仿真 | 上述协议大多内置仿真从站/服务端，配套自检 CLI，可脱离硬件验证链路 |
 | 北向出口 | REST + SSE、MQTT（Sparkplug B）、OPC UA Server；统一写穿透与质量码 |
 | 治理能力 | 断网续传（Outbox/WAL）、配置版本与回滚、审计哈希链、RBAC/Token 鉴权、报警引擎、历史采样、看门狗与熔断、集群 leader 角色闸 |
@@ -105,7 +105,7 @@ curl -s localhost:8081/api/v1/points
 
 | Logo | 品牌 | 支持 | 对应驱动 / 协议 |
 |---|---|---|---|
-| <img src="docs/assets/logos/siemens.svg" alt="西门子" width="64"> | 西门子 Siemens | ✅ | S7comm（S7-200/300/400/1200/1500） |
+| <img src="docs/assets/logos/siemens.svg" alt="西门子" width="64"> | 西门子 Siemens | ✅ | S7comm（S7-300/400/1200/1500）+ S7-200 PPI（串口/串口服务器；I/Q/M/V/SM/S/AI/AQ 读写） |
 | <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（3E/4E/ASCII 帧）+ FX 编程口串行（⚠️ 只读 D 寄存器；X/Y/M/S/T/C 位映射与写命令未做） |
 | <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="64"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧）+ Host Link C-mode（RR/RL/RH/RD/RJ/RC/RG 读、WR/WL/WH/WD/WJ/WC 写） |
 | <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="64"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP（符号标签读写、多服务合包、LargeForwardOpen 失败降级、结构标签整块读；⚠️ 设备信息 `-info` / 在线符号树 `-browse` / `.acd` 离线解析 `enip-acd` 为实验性、未经真机，见 `docs/todo.md` §2.4） |
@@ -128,6 +128,7 @@ curl -s localhost:8081/api/v1/points
 | <img src="docs/assets/logos/wecon.svg" alt="维控" width="64"> | 维控 | ✅ | Modbus（LX 系列，RTU/ASCII/TCP；专用驱动 profile：软元件区基准偏移 + X/Y 八进制）+ 私有 WECON（D8126=01h）⚠️ **仅骨架、缺一手来源，未实现编解码** |
 | <img src="docs/assets/logos/megmeet.png" alt="麦格米特" width="64"> | 麦格米特 | ⚠️ | Modbus（配置式 profile，需现场地址表：区名 → Modbus 四区 + base 由 `labels.areas` 显式给出；缺省仅标准四区恒等映射，未标 ✅）。提供 `examples/megmeet-loopback.json` 回环示例（配 `uic sim -protocol modbus`），可无真机演示厂商区翻译 |
 | <img src="docs/assets/logos/toyota.svg" alt="丰田" width="64"> | 丰田 Toyota | ❌ | 无专用驱动 |
+| — | 捷太格特 / 丰田工机 TOYOPUC | ✅ | Computer Link（TCP；字区 D/R/S/N，位区 M/X/Y/L/K/V/P/T/C；扩展区/多点/中继未做） |
 | — | 和利时 HollySys | ❌ | 无专用驱动；LK/LE/LX 全系可经 Modbus TCP 接入，LK500/LX 另可走现有 EtherNet/IP / OPC UA（HolliNet/Hlink 私有未做） |
 | — | 中控技术 SUPCON | ❌ | 无专用驱动；GCS 平台可经 Modbus TCP/RTU 或 VxSCADA 的 OPC UA 接入，DNP3 走现有 `dnp3`（UCP 私有未做） |
 | — | 南大傲拓 / 傲拓科技 Atekon | ❌ | 无专用驱动；NA400/NA2000 可经 Modbus TCP/RTU 接入，NA2000 的 MQTT 走现有 `mqtt` |
