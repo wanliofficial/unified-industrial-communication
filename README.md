@@ -8,7 +8,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 南向采集 | Modbus TCP/RTU/ASCII（TCP/UDP 承载，RTU/ASCII over UDP 为非标准现场形态）、S7、MC、FINS/Host Link、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Megmeet（麦格米特，配置式 Modbus profile）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、CJ/T 188、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
+| 南向采集 | Modbus TCP/RTU/ASCII（TCP/UDP 承载，RTU/ASCII over UDP 为非标准现场形态）、S7、MC、FX 编程口（只读 D）、FINS/Host Link（含 C-mode）、EtherNet/IP(CIP)、BACnet/IP·MS/TP、OPC UA、ADS、Mewtocol、FATEK FACON（永宏）、KEYENCE KV 上位链路（基恩士）、Megmeet（麦格米特，配置式 Modbus profile）、Delta（台达）、WeCon（维控）、Xinje（信捷）、IEC 101/104、IEC 61850、DNP3、CoAP、KNX、DL/T 645、DL/T 698（只读 GET）、CJ/T 188、RKC / 宇电 / DTSU6606 / DAM3601（Modbus 配置式 profile）、M-Bus、DLMS/COSEM、SL 651、SECS/GEM、MTConnect、SNMP v1/v2c/v3、MQTT 订阅、计算点、虚拟设备 |
 | 从站与仿真 | 上述协议大多内置仿真从站/服务端，配套自检 CLI，可脱离硬件验证链路 |
 | 北向出口 | REST + SSE、MQTT（Sparkplug B）、OPC UA Server；统一写穿透与质量码 |
 | 治理能力 | 断网续传（Outbox/WAL）、配置版本与回滚、审计哈希链、RBAC/Token 鉴权、报警引擎、历史采样、看门狗与熔断、集群 leader 角色闸 |
@@ -67,6 +67,7 @@ curl -s localhost:8081/api/v1/points
 | DLMS/COSEM | LN 引用 + HDLC（IEC 62056-46/-53/-62） | 客户端 | 串口/TCP | ✅ | A-XDR 全标签、AARQ/AARE、Get-Request-Normal 逐点读、OBIS+类号+属性号、scaler；SN 引用 / HLS 加密 / Set/Action 不做 |
 | M-Bus | EN 13757-2/3（主地址 0..250） | 主 | 串口 | ✅ | 四种帧、REQ_UD2 整表上送、可变/固定数据结构、`q:`/`r:` 寻址；次级地址 / SND_UD 写入不做 |
 | DL/T | 645-2007 | 主 | 串口/TCP | ✅ | 数据标识（DI 4 字节）读电量/瞬时量/参变量 + 写参数；FEBF 前导、0x33 偏移 |
+| DL/T | 698.45-2017 | 主 | TCP | ✅ | 链路帧 68…16 + HCS/FCS（CRC-16/X-25）、登录 + CONNECT + GET-Request-Normal；A-XDR 表 24 标签解码；只读、NullSecurity、数组需 `[n]` 选元素 |
 | CJ/T | 188-2004 / 188-2018 | 主 | 串口/TCP | ✅ | 表号 + 数据标识，水/气/热表；两版本帧结构不同 |
 | SL 651 | 37H/38H/3AH 查询-应答 | 主/从 | 串口/TCP | ✅ | 水文测站，131 项引导符全表 + 批量要素段 + 自报帧；ASCII 帧 / M3 多包不做 |
 | SECS/GEM | HSMS（over TCP） | 双 | TCP | ✅ | Select 握手、S1F3/S1F11/S2F13~15、Linktest；上层设备模型仅最薄一层 |
@@ -105,20 +106,21 @@ curl -s localhost:8081/api/v1/points
 | Logo | 品牌 | 支持 | 对应驱动 / 协议 |
 |---|---|---|---|
 | <img src="docs/assets/logos/siemens.svg" alt="西门子" width="64"> | 西门子 Siemens | ✅ | S7comm（S7-200/300/400/1200/1500） |
-| <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（1E/3E/4E 帧，含 FX 系列） |
-| <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="64"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧） |
+| <img src="docs/assets/logos/mitsubishi.svg" alt="三菱" width="64"> | 三菱 Mitsubishi | ✅ | MC 协议（3E/4E/ASCII 帧）+ FX 编程口串行（⚠️ 只读 D 寄存器；X/Y/M/S/T/C 位映射与写命令未做） |
+| <img src="docs/assets/logos/omron.svg" alt="欧姆龙" width="64"> | 欧姆龙 Omron | ✅ | FINS（TCP/UDP）+ Host Link（串口 FINS 帧）+ Host Link C-mode（RR/RL/RH/RD/RJ/RC/RG 读、WR/WL/WH/WD/WJ/WC 写） |
 | <img src="docs/assets/logos/rockwell-automation.svg" alt="罗克韦尔" width="64"> | 罗克韦尔 / Allen-Bradley | ✅ | EtherNet/IP + CIP（符号标签读写、多服务合包、LargeForwardOpen 失败降级、结构标签整块读；⚠️ 设备信息 `-info` / 在线符号树 `-browse` / `.acd` 离线解析 `enip-acd` 为实验性、未经真机，见 `docs/todo.md` §2.4） |
 | <img src="docs/assets/logos/beckhoff-logo.svg" alt="倍福" width="64"> | 倍福 Beckhoff | ✅ | ADS / AMS |
 | <img src="docs/assets/logos/panasonic.svg" alt="松下" width="64"> | 松下 Panasonic | ✅ | Mewtocol |
 | <img src="docs/assets/logos/keyence.png" alt="基恩士" width="64"> | 基恩士 Keyence | ✅ | KV 系列上位链路（Host Link，ASCII，串口 / TCP 8501 透传；握手 `CR`→`CC`、`RDS`/`WRS` 批量、`ST`/`RS` 强制置位复位、错误码 `E0`~`E6`；核心命令经厂商手册逐字节金帧核实，扩展命令 codec 自洽） |
 | <img src="docs/assets/logos/delta.svg" alt="台达" width="64"> | 台达 Delta | ✅ | Modbus（DVP/AS/AH，RTU/ASCII/TCP；专用驱动 profile：软元件区映射 + X/Y 八进制） |
 | <img src="docs/assets/logos/inovance.svg" alt="汇川" width="64"> | 汇川 Inovance | ✅ | 私有协议：Computer Link（= 三菱 FX-Links，串口；字设备 WR/WW 读写字，帧与金帧算术复算；位设备 BR/BW 未实现）+ EasyNet（私有以太网，⚠️ **逆向、未经真机验证**，回环仅证 codec 自洽） |
-| <img src="docs/assets/logos/invt.png" alt="英威腾" width="64"> | 英威腾 INVT | ❌ | 无专用驱动（可经 Modbus 通用接入） |
+| <img src="docs/assets/logos/invt.png" alt="英威腾" width="64"> | 英威腾 INVT | ⚠️ | Modbus（配置式 profile：IVC 系列经 `labels.areas` 把 M/S/X/Y/D 等软元件区映射到 Modbus 四区；无一手地址表，故不内置默认 base） |
 | <img src="docs/assets/logos/fuji.svg" alt="富士" width="64"> | 富士 Fuji | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/fatek.svg" alt="永宏" width="64"> | 永宏 FATEK | ✅ | FACON 私有协议（FBs 系列，串口/串口服务器；位区 X/Y/M/S/T/C 按点、字区 D/R/RT/RC/F 按字；连取 44/45/46/47，LRC 含 STX，帧与金帧经厂商手册逐字节核实） |
 | <img src="docs/assets/logos/schneider.svg" alt="施耐德" width="64"> | 施耐德 Schneider | ❌ | 无专用驱动 |
-| <img src="docs/assets/logos/ge.svg" alt="通用电气" width="64"> | 通用电气 GE | ❌ | 无专用驱动 |
-| <img src="docs/assets/logos/yokogawa.svg" alt="横河" width="64"> | 横河 Yokogawa | ❌ | 无专用驱动 |
+| <img src="docs/assets/logos/ge.svg" alt="通用电气" width="64"> | 通用电气 GE | ✅ | SRTP（Series 90 / PACSystems，TCP 18245；%R/%AI/%AQ 字区 + %I/%Q/%M/%T/%S/%G 位/字节区，单次最多 3 个 16 位字）。一手规范为 GE NDA 手册，帧结构依据 CISA ICSNPP-GE-SRTP 解析器与公开论文还原 |
+| — | LS 产电 LSis | ✅ | XGT dedicated protocol（XGK/XGI/XGR/XGB，TCP 2004；%P/%M/%L/%K/%F/%T/%C/%D/%N/%R，单块单元素读写） |
+| <img src="docs/assets/logos/yokogawa.svg" alt="横河" width="64"> | 横河 Yokogawa | ❌ | 无专用驱动（FA-M3 PC Link 待补一手命令手册后实现） |
 | <img src="docs/assets/logos/azbil.svg" alt="山武" width="64"> | 山武 / Azbil | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/rika.svg" alt="理化" width="64"> | 理化 Rika | ❌ | 无专用驱动 |
 | <img src="docs/assets/logos/vigor.jpg" alt="丰炜" width="64"> | 丰炜 Facon | ✅ | 私有协议（Vigor VS 系列，串口；codec 字读写 + 位读写 + D.b/R.b 原子位写，帧与金帧经厂商手册逐字节核实） |

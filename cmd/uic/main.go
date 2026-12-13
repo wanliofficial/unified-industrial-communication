@@ -229,11 +229,13 @@ var commands = map[string]func([]string){
 	"weconread":          weconreadCmd,
 	"xinjeread":          xinjereadCmd,
 	"hostlinkread":       hostlinkreadCmd,
+	"hostlinkcread":      hostlinkcreadCmd,
 	"dnp3read":           dnp3readCmd,
 	"coapread":           coapreadCmd,
 	"knxread":            knxreadCmd,
 	"iec61850read":       iec61850readCmd,
 	"dlt645read":         dlt645readCmd,
+	"dlt698read":         dlt698readCmd,
 	"cjt188read":         cjt188readCmd,
 	"mbusread":           mbusreadCmd,
 	"dlmsread":           dlmsreadCmd,
@@ -873,7 +875,7 @@ func simCmd(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:15020", "监听地址")
 	size := fs.Int("size", 1024, "寄存器数量")
-	proto := fs.String("protocol", "modbus", "从站协议：modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo | custom | http")
+	proto := fs.String("protocol", "modbus", "从站协议：modbus | abb-rws | s7 | opcua | mqtt | mc | fxserial | fins | enip | ge-srtp | lsis-xgt | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | hostlink-cmode | dnp3 | coap | knx | dlt645 | dlt698 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo | custom | http")
 	pdu := fs.Int("pdu", 480, "S7 协商 PDU 长度（240/480/960）")
 	// FINS 专用（只在 -protocol fins 时生效）
 	finsUDP := fs.Bool("udp", false, "FINS：使用 UDP 承载（默认 TCP）")
@@ -912,8 +914,17 @@ func simCmd(args []string) {
 	case "mc":
 		simMC(*addr)
 		return
+	case "fxserial":
+		simFXSerial(*addr)
+		return
 	case "fins":
 		simFINS(*addr, *finsUDP)
+		return
+	case "ge-srtp":
+		simSRTP(*addr)
+		return
+	case "lsis-xgt":
+		simXGT(*addr)
 		return
 	case "enip":
 		simENIP(*addr)
@@ -942,6 +953,9 @@ func simCmd(args []string) {
 	case "hostlink":
 		simHostLink(*addr)
 		return
+	case "hostlink-cmode":
+		simHostLinkC(*addr)
+		return
 	case "dnp3":
 		simDNP3(*addr)
 		return
@@ -953,6 +967,9 @@ func simCmd(args []string) {
 		return
 	case "dlt645":
 		simDLT645(*addr)
+		return
+	case "dlt698":
+		simDlt698(*addr)
 		return
 	case "cjt188":
 		simCJT188(*addr)
@@ -996,7 +1013,7 @@ func simCmd(args []string) {
 		simModbus(*addr, *size, *transport, *modbusFraming)
 		return
 	default:
-		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | abb-rws | s7 | opcua | mqtt | mc | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | dnp3 | coap | knx | dlt645 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
+		fmt.Fprintf(os.Stderr, "未知协议 %q（支持 modbus | abb-rws | s7 | opcua | mqtt | mc | fxserial | fins | enip | bacnet | bacnet-mstp | iec104 | iec101 | mewtocol | facon | keyence | hostlink | hostlink-cmode | dnp3 | coap | knx | dlt645 | dlt698 | cjt188 | mbus | dlms | sl651 | snmp | ads | secs | iec61850 | mtconnect | toledo）\n", *proto)
 		os.Exit(2)
 	}
 }

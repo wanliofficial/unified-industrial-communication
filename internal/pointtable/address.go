@@ -210,6 +210,29 @@ var (
 		"d": true, "r": true, "m": true, "s": true,
 		"x": true, "y": true, "t": true, "c": true,
 	}
+	// srtpAreas/srtpBitless：GE SRTP 的寄存器区。见 internal/codec/srtp。
+	srtpAreas = map[string]bool{
+		"r": true, "ai": true, "aq": true,
+		"i": true, "q": true, "m": true, "t": true, "s": true, "g": true,
+	}
+	srtpBitless = map[string]bool{
+		"i": true, "q": true, "m": true, "t": true, "s": true, "g": true,
+	}
+	// cmodeAreas/cmodeBitless：Omron Host Link C-mode 的区。见
+	// internal/driver/hostlinkc。status（RG 完成标志）整点一位。
+	cmodeAreas = map[string]bool{
+		"cio": true, "lr": true, "hr": true, "dm": true, "ar": true,
+		"tc": true, "status": true,
+	}
+	cmodeBitless = map[string]bool{"status": true}
+	// xgtAreas/xgtBitless：LS XGT 的内存字母。见 internal/codec/xgt。
+	xgtAreas = map[string]bool{
+		"p": true, "m": true, "l": true, "k": true, "f": true,
+		"t": true, "c": true, "d": true, "n": true, "r": true,
+	}
+	xgtBitless = map[string]bool{
+		"p": true, "m": true, "l": true, "k": true, "f": true,
+	}
 	// deltaAreas / deltaBitless：台达 Delta Modbus profile 的软元件区（见
 	// internal/driver/delta）。D/R 与定时器/计数器当前值（td/tc/tn/cn）是
 	// 字区；M/S/Y/T/C 触点与 X 输入是位区——位区上的 bool 就是一个接点，
@@ -433,7 +456,7 @@ func PolicyFor(protocol string) AddressPolicy {
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: keyenceAreas, AllowRegister: true,
 		}
-	case "megmeet", "yaskawa":
+	case "megmeet", "yaskawa", "invt", "rkc", "yudian", "dtsu6606", "dam3601":
 		// 麦格米特与安川 MEMOBUS 都是「配置式 Modbus profile」，共用同一套机制：
 		// 四个标准 Modbus 区恒等映射，厂商区名（d/r/m/s/x/y/t/c）到 Modbus 四区
 		// 与 base 的映射由设备级 labels.areas 给出。点表层看不到设备配置，因此
@@ -442,6 +465,22 @@ func PolicyFor(protocol string) AddressPolicy {
 		return AddressPolicy{
 			Width: WidthRegisters, RegisterAreas: modbusProfileAreas,
 			BitlessAreas: modbusProfileBitless, AllowRegister: true,
+		}
+	case "ge-srtp":
+		// GE SRTP 的寄存器区：%R/%AI/%AQ 是 16 位字区；%I/%Q/%M/%T/%S/%G
+		// 的 bool 点位按位访问（整点一位，不带位号），非 bool 按字节访问。
+		// %R/%AI/%AQ 没有位选择器，字区上的 bool 由驱动明确拒绝。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: srtpAreas, BitlessAreas: srtpBitless,
+		}
+	case "lsis-xgt":
+		// LS XGT 的变量名寻址：`%<内存><类型><地址>`。位设备 P/M/L/K/F 的
+		// bool 整点一位；字设备 T/C/D/N/R 上的 bool 必须给位号（驱动换算为
+		// `%MX<字*16+位>`，与手册公式一致）。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: xgtAreas, BitlessAreas: xgtBitless,
 		}
 	case "delta":
 		// 台达 Delta 是 Modbus 原生 profile（见 ADR-0007）：D/R 与定时器/
@@ -511,6 +550,14 @@ func PolicyFor(protocol string) AddressPolicy {
 			Width: WidthRegisters, AllowRegister: true,
 			AnyRegisterArea: true, AnyAreaBitless: true,
 		}
+	case "hostlink-cmode":
+		// Omron Host Link C-mode：cio/lr/hr/dm/ar 是字区，tc 是 T/C 当前值，
+		// status 是完成标志（RG，整点一位）。字区上的 bool 必须给位号；
+		// C-mode 没有位写命令，驱动会拒绝 bool 写入。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: cmodeAreas, BitlessAreas: cmodeBitless,
+		}
 	case "fins", "hostlink":
 		// 寄存器型寻址，与 Mewtocol 同形：`区名:字地址[.位号][:长度]`。
 		//
@@ -537,6 +584,12 @@ func PolicyFor(protocol string) AddressPolicy {
 		// splitPolicyArea 按本协议的 RegisterAreas 补识别。
 		return AddressPolicy{
 			Width: WidthNone, AllowRegister: true, RegisterAreas: dnp3Areas,
+		}
+	case "fxserial":
+		// 三菱 FX 编程口只读 D 寄存器：`d:0` 起按字寻址。
+		return AddressPolicy{
+			Width: WidthRegisters, AllowRegister: true,
+			RegisterAreas: map[string]bool{"d": true},
 		}
 	case "mc":
 		// 三菱 MC 3E 的软元件寻址：`d:100`、`m:20`。
@@ -717,6 +770,11 @@ func PolicyFor(protocol string) AddressPolicy {
 		// 为什么允许符号地址：引导符是规约定义的**常量**（39H 永远是
 		// 瞬时河道水位），所以这里与 M-Bus/DLMS 同类——地址是名字，不是
 		// 算术。规律性强的点位（多站同构点表）由 labels.address 表达站号。
+		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
+	case "dlt698":
+		// DL/T 698 的对象属性描述符 OAD：`40010200` 或 `4001:2:0`，
+		// 数组元素用 `[n]` 选择。宽度由 A-XDR 标签决定，点表里写 length
+		// 只会与应答冲突，因此 WidthNone。
 		return AddressPolicy{Width: WidthNone, AllowSymbol: true}
 	case "custom":
 		// 字节偏移寻址：offset 是设备数据区里的**字节偏移**，length 是字节数。

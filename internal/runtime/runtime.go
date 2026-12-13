@@ -46,23 +46,31 @@ import (
 	coapdrv "uic/internal/driver/coap"
 	"uic/internal/driver/computed"
 	customdrv "uic/internal/driver/custom"
+	dam3601drv "uic/internal/driver/dam3601"
 	deltadrv "uic/internal/driver/delta"
 	dlmsdrv "uic/internal/driver/dlms"
 	dlt645drv "uic/internal/driver/dlt645"
+	dlt698drv "uic/internal/driver/dlt698"
 	dnp3drv "uic/internal/driver/dnp3"
+	dtsu6606drv "uic/internal/driver/dtsu6606"
 	enipdrv "uic/internal/driver/enip"
 	facondrv "uic/internal/driver/facon"
 	finsdrv "uic/internal/driver/fins"
+	fxserialdrv "uic/internal/driver/fxserial"
+	gesrtpdrv "uic/internal/driver/gesrtp"
 	hostlinkdrv "uic/internal/driver/hostlink"
+	hostlinkcdrv "uic/internal/driver/hostlinkc"
 	httpdrv "uic/internal/driver/http"
 	iec101drv "uic/internal/driver/iec101"
 	"uic/internal/driver/iec104"
 	iec61850drv "uic/internal/driver/iec61850"
 	ineasydrv "uic/internal/driver/ineasy"
 	inovancelinkdrv "uic/internal/driver/inovancelink"
+	invtdrv "uic/internal/driver/invt"
 	keyencedrv "uic/internal/driver/keyence"
 	knxdrv "uic/internal/driver/knx"
 	kukadrv "uic/internal/driver/kuka"
+	lsisxgtdrv "uic/internal/driver/lsisxgt"
 	mbusdrv "uic/internal/driver/mbus"
 	mcdrv "uic/internal/driver/mc"
 	megmeetdrv "uic/internal/driver/megmeet"
@@ -73,6 +81,7 @@ import (
 	opcuadriver "uic/internal/driver/opcua"
 	pcccserial "uic/internal/driver/pcccserial"
 	pccctcp "uic/internal/driver/pccctcp"
+	rkcdrv "uic/internal/driver/rkc"
 	"uic/internal/driver/s7"
 	secsdrv "uic/internal/driver/secs"
 	sl651drv "uic/internal/driver/sl651"
@@ -85,6 +94,7 @@ import (
 	xininternalnetdrv "uic/internal/driver/xininternalnet"
 	xinjedrv "uic/internal/driver/xinje"
 	yaskawadrv "uic/internal/driver/yaskawa"
+	yudiandrv "uic/internal/driver/yudian"
 	"uic/internal/driverproc"
 	"uic/internal/heartbeat"
 	"uic/internal/history"
@@ -303,6 +313,8 @@ func RegisterBuiltins() error {
 			s7.New(), opcuadriver.New(), mqttdriver.New(), computed.New(), virtual.New(),
 			mcdrv.New(),
 			finsdrv.New(),
+			fxserialdrv.New(),
+			gesrtpdrv.New(),
 			enipdrv.New(),
 			bacnetdrv.New(),
 			bacnetmstpdrv.New(),
@@ -310,7 +322,9 @@ func RegisterBuiltins() error {
 			iec101drv.New(),
 			mewtocoldrv.New(),
 			hostlinkdrv.New(),
+			hostlinkcdrv.New(),
 			dlt645drv.New(),
+			dlt698drv.New(),
 			dnp3drv.New(),
 			cjt188drv.New(),
 			snmpdrv.New(),
@@ -325,6 +339,10 @@ func RegisterBuiltins() error {
 			sl651drv.New(),
 			toledodrv.New(),
 			deltadrv.New(),
+			rkcdrv.New(),
+			yudiandrv.New(),
+			dtsu6606drv.New(),
+			dam3601drv.New(),
 			inovancelinkdrv.New(),
 			vigordrv.New(),
 			ineasydrv.New(),
@@ -332,6 +350,8 @@ func RegisterBuiltins() error {
 			wecondrv.New(),
 			weconprivatedrv.New(),
 			xinjedrv.New(),
+			lsisxgtdrv.New(),
+			invtdrv.New(),
 			facondrv.New(),
 			keyencedrv.New(),
 			kukadrv.New(),
