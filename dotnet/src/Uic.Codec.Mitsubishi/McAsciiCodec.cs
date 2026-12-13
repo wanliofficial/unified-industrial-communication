@@ -48,20 +48,23 @@ public sealed class McAsciiCodec : IMcCodec
 
     // ── 组帧 ────────────────────────────────────────────────────────────
 
-    public byte[] BuildRead(McStation station, McDeviceInfo device, int offset, int count, bool bits)
+    public byte[] BuildRead(
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        string? protocol = null)
     {
-        McGuards.GuardRange(device, offset, count, bits, Limit(bits), Protocol);
+        McGuards.GuardRange(device, offset, count, bits, Limit(bits), protocol ?? Protocol);
         return Build(station, McConstants.CommandBatchRead, device, offset, count, bits, ReadOnlySpan<char>.Empty);
     }
 
     public byte[] BuildWrite(
-        McStation station, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data)
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        ReadOnlySpan<byte> data, string? protocol = null)
     {
-        McGuards.GuardRange(device, offset, count, bits, Limit(bits), Protocol);
+        McGuards.GuardRange(device, offset, count, bits, Limit(bits), protocol ?? Protocol);
 
         var expected = DataBytes(count, bits);
         if (data.Length != expected)
-            throw new DriverException(ErrorKind.Internal, Protocol, "encode",
+            throw new DriverException(ErrorKind.Internal, protocol ?? Protocol, "encode",
                 $"{device.Name}: write payload is {data.Length} byte(s), {count} point(s) need {expected}");
 
         return Build(station, McConstants.CommandBatchWrite, device, offset, count, bits,
@@ -96,66 +99,70 @@ public sealed class McAsciiCodec : IMcCodec
 
     // ── 回包 ────────────────────────────────────────────────────────────
 
-    public int ResponseDataLength(ReadOnlySpan<byte> header)
+    public int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null)
     {
+        protocol ??= Protocol;
+
         if (header.Length < AsciiHeaderLength)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"response header is {header.Length} byte(s), expected {AsciiHeaderLength}");
 
         if (header[0] != (byte)'D' || header[1] != (byte)'0' ||
             header[2] != (byte)'0' || header[3] != (byte)'0')
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"unexpected response subheader \"{Text(header[..4])}\", expected \"D000\"");
 
         if (!TryParseHex(header.Slice(14, 4), out var length))
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"unparsable response data length \"{Text(header.Slice(14, 4))}\"");
 
         // 端码 4 字符是下限；上限定在 16 K 字符，避免一个坏长度字段让驱动去等待海量字节。
         if (length < 4 || length > 0x4000)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"implausible response data length {length}");
 
         return length;
     }
 
-    public byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits)
+    public byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits, string? protocol = null)
     {
-        GuardFrame(frame, out var endCode);
-        McEndCode.ThrowIfFailed(endCode, "read", Protocol);
+        GuardFrame(frame, out var endCode, protocol);
+        McEndCode.ThrowIfFailed(endCode, "read", protocol ?? Protocol);
 
         var data = frame[ResponseDataOffset..];
         var expected = bits ? count : count * 4;
         if (data.Length != expected)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol ?? Protocol, "read",
                 $"response carries {data.Length} data character(s), the request promised {expected}");
 
         return TextToData(data, count, bits);
     }
 
-    public McEndResult ParseWrite(ReadOnlySpan<byte> frame)
+    public McEndResult ParseWrite(ReadOnlySpan<byte> frame, string? protocol = null)
     {
-        GuardFrame(frame, out var endCode);
+        GuardFrame(frame, out var endCode, protocol);
 
         // 写响应带数据说明对端把读响应错配过来了；当成协议错，不猜。
         var data = frame[ResponseDataOffset..];
         if (data.Length != 0)
-            throw DriverException.ProtocolError(Protocol, "write",
+            throw DriverException.ProtocolError(protocol ?? Protocol, "write",
                 $"response carries {data.Length} data character(s), a write response has none");
 
         return McEndCode.Classify(endCode);
     }
 
     /// <summary>校验副头、长度与整帧长度，取出端码。读/写共用。</summary>
-    private void GuardFrame(ReadOnlySpan<byte> frame, out ushort endCode)
+    private void GuardFrame(ReadOnlySpan<byte> frame, out ushort endCode, string? protocol = null)
     {
-        var length = ResponseDataLength(frame);
+        protocol ??= Protocol;
+
+        var length = ResponseDataLength(frame, protocol);
         if (frame.Length != AsciiHeaderLength + length)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"frame is {frame.Length} byte(s), the header promised {AsciiHeaderLength + length}");
 
         if (!TryParseHex(frame.Slice(18, 4), out var code))
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"unparsable end code \"{Text(frame.Slice(18, 4))}\"");
 
         endCode = (ushort)code;
@@ -213,8 +220,7 @@ public sealed class McAsciiCodec : IMcCodec
             {
                 if (!TryParseHex(text.Slice(i * 4, 4), out var word))
                     throw DriverException.ProtocolError(Protocol, "read",
-                        $"non-hex word \"{Text(text.Slice(i * 4, 4))}\" at offset {i}");
-                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(i * 2, 2), (ushort)word);
+                        $"non-hex word \"{Text(text.Slice(i * 4, 4))}\" at offset {i}");                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(i * 2, 2), (ushort)word);
             }
         }
 

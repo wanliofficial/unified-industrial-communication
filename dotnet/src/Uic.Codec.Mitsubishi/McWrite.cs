@@ -12,14 +12,15 @@ namespace Uic.Codec.Mitsubishi;
 public static class McWrite
 {
     public static byte[] BuildRequest(
-        McStation station, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data)
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        ReadOnlySpan<byte> data, string? protocol = null)
     {
         McGuards.GuardRange(device, offset, count, bits,
-            bits ? McConstants.MaxWriteBits : McConstants.MaxWriteWords);
+            bits ? McConstants.MaxWriteBits : McConstants.MaxWriteWords, protocol);
 
         var expected = DataBytes(count, bits);
         if (data.Length != expected)
-            throw new DriverException(ErrorKind.Internal, McFrame.Protocol, "encode",
+            throw new DriverException(ErrorKind.Internal, protocol ?? McFrame.Protocol, "encode",
                 $"{device.Name}: write payload is {data.Length} byte(s), {count} point(s) need {expected}");
 
         var body = new byte[10 + data.Length];
@@ -35,12 +36,12 @@ public static class McWrite
     }
 
     /// <summary>解析写响应：只回端码，不回数据。返回分类供驱动逐点裁决。</summary>
-    public static McEndResult ParseResponse(ReadOnlySpan<byte> frame)
+    public static McEndResult ParseResponse(ReadOnlySpan<byte> frame, string? protocol = null)
     {
-        var data = McFrame.ParseResponse(frame, out var endCode);
+        var data = McFrame.ParseResponse(frame, out var endCode, protocol);
 
         // 写响应带数据说明对端把读响应错配过来了；当成协议错，不猜。
-        McGuards.GuardLength("write", data.Length, 0);
+        McGuards.GuardLength("write", data.Length, 0, protocol);
 
         return McEndCode.Classify(endCode);
     }

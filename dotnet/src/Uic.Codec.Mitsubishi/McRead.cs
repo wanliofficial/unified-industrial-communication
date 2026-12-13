@@ -10,10 +10,11 @@ namespace Uic.Codec.Mitsubishi;
 /// </summary>
 public static class McRead
 {
-    public static byte[] BuildRequest(McStation station, McDeviceInfo device, int offset, int count, bool bits)
+    public static byte[] BuildRequest(
+        McStation station, McDeviceInfo device, int offset, int count, bool bits, string? protocol = null)
     {
         McGuards.GuardRange(device, offset, count, bits,
-            bits ? McConstants.MaxReadBits : McConstants.MaxReadWords);
+            bits ? McConstants.MaxReadBits : McConstants.MaxReadWords, protocol);
 
         var body = new byte[10];
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(0, 2), McConstants.CommandBatchRead);
@@ -27,11 +28,11 @@ public static class McRead
     }
 
     /// <summary>解析响应；非零端码按分类抛异常，数据长度必须正好是期望字节数。</summary>
-    public static byte[] ParseResponse(ReadOnlySpan<byte> frame, int expectedDataBytes)
+    public static byte[] ParseResponse(ReadOnlySpan<byte> frame, int expectedDataBytes, string? protocol = null)
     {
-        var data = McFrame.ParseResponse(frame, out var endCode);
-        McEndCode.ThrowIfFailed(endCode, "read");
-        McGuards.GuardLength("read", data.Length, expectedDataBytes);
+        var data = McFrame.ParseResponse(frame, out var endCode, protocol);
+        McEndCode.ThrowIfFailed(endCode, "read", protocol ?? McFrame.Protocol);
+        McGuards.GuardLength("read", data.Length, expectedDataBytes, protocol);
         return data;
     }
 

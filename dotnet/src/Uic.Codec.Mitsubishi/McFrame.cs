@@ -49,33 +49,40 @@ public static class McFrame
 
     /// <summary>
     /// 校验响应头并给出「端码 + 数据」的字节数。驱动先读 9 字节头，再用它决定还要读多少。
+    ///
+    /// <paramref name="protocol"/> 是通道的协议名（三菱/基恩士/松下 + 编码）；缺省时退回
+    /// 本族的通用名 <c>mc-3e</c>——纯函数单测不关心厂商，驱动侧则总是传具体名字。
     /// </summary>
-    public static int ResponseDataLength(ReadOnlySpan<byte> header)
+    public static int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null)
     {
+        protocol ??= Protocol;
+
         if (header.Length < McConstants.HeaderLength)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"response header is {header.Length} byte(s), expected {McConstants.HeaderLength}");
 
         if (header[0] != McConstants.ResponseSubheader0 || header[1] != McConstants.ResponseSubheader1)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"unexpected response subheader 0x{header[0]:X2}{header[1]:X2}, expected 0xD000");
 
         var length = BinaryPrimitives.ReadUInt16LittleEndian(header.Slice(7, 2));
 
         // 端码 2 字节是下限；上限定在 16 KiB，避免一个坏长度字段让驱动去分配/等待海量字节。
         if (length < 2 || length > 0x4000)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"implausible response data length {length}");
 
         return length;
     }
 
     /// <summary>解析完整响应帧，返回端码之后的读数据（写响应为空）。</summary>
-    public static byte[] ParseResponse(ReadOnlySpan<byte> frame, out ushort endCode)
+    public static byte[] ParseResponse(ReadOnlySpan<byte> frame, out ushort endCode, string? protocol = null)
     {
-        var length = ResponseDataLength(frame);
+        protocol ??= Protocol;
+
+        var length = ResponseDataLength(frame, protocol);
         if (frame.Length != McConstants.HeaderLength + length)
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"frame is {frame.Length} byte(s), the header promised {McConstants.HeaderLength + length}");
 
         endCode = BinaryPrimitives.ReadUInt16LittleEndian(frame.Slice(McConstants.HeaderLength, 2));

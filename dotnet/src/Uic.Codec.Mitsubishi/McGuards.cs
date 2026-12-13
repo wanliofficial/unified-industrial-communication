@@ -16,8 +16,10 @@ internal static class McGuards
     /// </summary>
     public static void GuardRange(
         McDeviceInfo device, int offset, int count, bool bits, int maxUnits,
-        string protocol = McFrame.Protocol)
+        string? protocol = null)
     {
+        protocol ??= McFrame.Protocol;
+
         if (bits != device.IsBit)
             throw DriverException.Address(protocol, "encode",
                 $"{device.Name} is a {(device.IsBit ? "bit" : "word")} device; " +
@@ -45,11 +47,11 @@ internal static class McGuards
     }
 
     /// <summary>响应数据长度与请求点数不符：这是协议层错误，不是点表问题。</summary>
-    public static void GuardLength(string op, int actual, int expected)
+    public static void GuardLength(string op, int actual, int expected, string? protocol = null)
     {
         if (actual == expected) return;
 
-        throw DriverException.ProtocolError(McFrame.Protocol, op,
+        throw DriverException.ProtocolError(protocol ?? McFrame.Protocol, op,
             $"response carries {actual} data byte(s), the request promised {expected}");
     }
 }

@@ -36,22 +36,26 @@ public interface IMcCodec
     /// <summary>先读多少字节才能算出整帧长度：二进制 9，ASCII 18（长度字段在字符 14..17）。</summary>
     int HeaderLength { get; }
 
-    byte[] BuildRead(McStation station, McDeviceInfo device, int offset, int count, bool bits);
+    byte[] BuildRead(
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        string? protocol = null);
 
     /// <summary>
     /// 组写帧。<paramref name="data"/> 是二进制规范字节（字按 MC 线上小端、位按
     /// 2 点/字节），由驱动用 <see cref="McWords"/> 排好；本层只负责表示转换。
+    /// <paramref name="protocol"/> 让错误消息点名言中的通道（厂商 + 编码）。
     /// </summary>
     byte[] BuildWrite(
-        McStation station, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data);
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        ReadOnlySpan<byte> data, string? protocol = null);
 
     /// <summary>用 <see cref="HeaderLength"/> 字节的头算出「头之后还要读多少字节」。</summary>
-    int ResponseDataLength(ReadOnlySpan<byte> header);
+    int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null);
 
     /// <summary>解析读响应，返回二进制规范字节（与二进制编码的数据完全一致）。</summary>
-    byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits);
+    byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits, string? protocol = null);
 
-    McEndResult ParseWrite(ReadOnlySpan<byte> frame);
+    McEndResult ParseWrite(ReadOnlySpan<byte> frame, string? protocol = null);
 }
 
 /// <summary>编码 → codec 实例。无状态，按编码固定复用。</summary>

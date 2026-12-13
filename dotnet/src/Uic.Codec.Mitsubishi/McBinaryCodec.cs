@@ -21,17 +21,21 @@ public sealed class McBinaryCodec : IMcCodec
 
     public int HeaderLength => McConstants.HeaderLength;
 
-    public byte[] BuildRead(McStation station, McDeviceInfo device, int offset, int count, bool bits)
-        => McRead.BuildRequest(station, device, offset, count, bits);
+    public byte[] BuildRead(
+        McStation station, McDeviceInfo device, int offset, int count, bool bits, string? protocol = null)
+        => McRead.BuildRequest(station, device, offset, count, bits, protocol);
 
     public byte[] BuildWrite(
-        McStation station, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data)
-        => McWrite.BuildRequest(station, device, offset, count, bits, data);
+        McStation station, McDeviceInfo device, int offset, int count, bool bits,
+        ReadOnlySpan<byte> data, string? protocol = null)
+        => McWrite.BuildRequest(station, device, offset, count, bits, data, protocol);
 
-    public int ResponseDataLength(ReadOnlySpan<byte> header) => McFrame.ResponseDataLength(header);
+    public int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null)
+        => McFrame.ResponseDataLength(header, protocol);
 
-    public byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits)
-        => McRead.ParseResponse(frame, McRead.DataBytes(count, bits));
+    public byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits, string? protocol = null)
+        => McRead.ParseResponse(frame, McRead.DataBytes(count, bits), protocol);
 
-    public McEndResult ParseWrite(ReadOnlySpan<byte> frame) => McWrite.ParseResponse(frame);
+    public McEndResult ParseWrite(ReadOnlySpan<byte> frame, string? protocol = null)
+        => McWrite.ParseResponse(frame, protocol);
 }

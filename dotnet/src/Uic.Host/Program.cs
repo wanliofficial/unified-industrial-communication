@@ -397,7 +397,13 @@ internal static partial class Program
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Udp(), ModbusFactory.Rtu(),
             ModbusFactory.Ascii(), ModbusFactory.RtuOverTcp(), ModbusFactory.AsciiOverTcp());
         daqs.Register(new S7Factory());
-        daqs.Register(new MitsubishiFactory(McEncoding.Binary), new MitsubishiFactory(McEncoding.Ascii));
+        // 三菱 / 基恩士 × 二进制/ASCII，松下只有二进制：软元件表是 profile、编码是另一维。
+        daqs.Register(
+            new MitsubishiFactory(McProfiles.Melsec, McEncoding.Binary),
+            new MitsubishiFactory(McProfiles.Melsec, McEncoding.Ascii),
+            new MitsubishiFactory(McProfiles.Keyence, McEncoding.Binary),
+            new MitsubishiFactory(McProfiles.Keyence, McEncoding.Ascii),
+            new MitsubishiFactory(McProfiles.Panasonic, McEncoding.Binary));
         daqs.Register(new EipCipFactory());
         daqs.Register(new BacnetFactory());
         daqs.Register(new FinsFactory());
