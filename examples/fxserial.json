@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "site": "fxserial",
+  "server": { "listen": "127.0.0.1:8100", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-fxserial", "journal": true },
+  "channels": [
+    {
+      "id": "ch-fx",
+      "protocol": "fxserial",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:5000" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-fx",
+      "name": "内置 FX 编程口从站（只读 D）",
+      "channel": "ch-fx",
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "d0",
+          "name": "D0",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "d1",
+          "name": "D1",
+          "address": { "kind": "register", "area": "d", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "d2f",
+          "name": "D2 float32",
+          "address": { "kind": "register", "area": "d", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "float32",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

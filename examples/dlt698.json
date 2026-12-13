@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "site": "dlt698",
+  "server": { "listen": "127.0.0.1:8094", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-dlt698", "journal": true },
+  "channels": [
+    {
+      "id": "ch-698",
+      "protocol": "dlt698",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:8000" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-698",
+      "name": "内置 DL/T 698.45 从站",
+      "channel": "ch-698",
+      "interval": "1s",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": { "sa": "201605190907", "ca": "0", "login": "true" },
+      "points": [
+        {
+          "id": "comm-addr",
+          "name": "通信地址 40010200",
+          "address": { "kind": "symbol", "path": "40010200" },
+          "dataType": "string",
+          "enabled": true
+        },
+        {
+          "id": "voltage-a",
+          "name": "A 相电压 20000200[0]",
+          "address": { "kind": "symbol", "path": "20000200[0]" },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "energy-fwd",
+          "name": "正向有功总 20010200",
+          "address": { "kind": "symbol", "path": "20010200" },
+          "dataType": "uint32",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

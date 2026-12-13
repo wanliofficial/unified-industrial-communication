@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "site": "hostlink-cmode",
+  "server": { "listen": "127.0.0.1:8095", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-hostlink-cmode", "journal": true },
+  "channels": [
+    {
+      "id": "ch-hlc",
+      "protocol": "hostlink-cmode",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:2000" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-hlc",
+      "name": "内置 Host Link C-mode 从站",
+      "channel": "ch-hlc",
+      "unitId": 0,
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "dm0",
+          "name": "DM0",
+          "address": { "kind": "register", "area": "dm", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "dm1b2",
+          "name": "DM1.02",
+          "address": { "kind": "register", "area": "dm", "offset": 1, "length": 1, "bit": 2 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "ar0",
+          "name": "AR0",
+          "address": { "kind": "register", "area": "ar", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

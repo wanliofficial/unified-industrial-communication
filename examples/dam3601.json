@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "site": "dam3601-modbus",
+  "server": {
+    "listen": "127.0.0.1:8099",
+    "token": "dev-token-0123456789"
+  },
+  "storage": {
+    "dir": "./data-dam3601",
+    "journal": true
+  },
+  "channels": [
+    {
+      "id": "ch-dam3601",
+      "protocol": "dam3601",
+      "transport": {
+        "kind": "tcp",
+        "address": "127.0.0.1:502"
+      },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-dam3601",
+      "name": "内置 Modbus TCP 从站（DAM3601 数据采集模块 profile）",
+      "channel": "ch-dam3601",
+      "unitId": 1,
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": {
+        "areas": "d=holding:0"
+      },
+      "points": [
+        {
+          "id": "d0",
+          "name": "D0",
+          "address": {
+            "kind": "register",
+            "area": "d",
+            "offset": 0,
+            "length": 1,
+            "bit": -1
+          },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

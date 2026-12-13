@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "site": "ge-srtp",
+  "server": { "listen": "127.0.0.1:8091", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-ge-srtp", "journal": true },
+  "channels": [
+    {
+      "id": "ch-ge-srtp",
+      "protocol": "ge-srtp",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:18245" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-ge",
+      "name": "内置 GE SRTP 从站",
+      "channel": "ch-ge-srtp",
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "r1",
+          "name": "%R1",
+          "address": { "kind": "register", "area": "R", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "r2",
+          "name": "%R2",
+          "address": { "kind": "register", "area": "R", "offset": 2, "length": 1, "bit": -1 },
+          "dataType": "int16",
+          "enabled": true
+        },
+        {
+          "id": "m1",
+          "name": "%M1",
+          "address": { "kind": "register", "area": "M", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

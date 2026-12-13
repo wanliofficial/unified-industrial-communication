@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "site": "invt-modbus",
+  "server": { "listen": "127.0.0.1:8093", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-invt", "journal": true },
+  "channels": [
+    {
+      "id": "ch-invt",
+      "protocol": "invt",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:502" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-invt",
+      "name": "内置 Modbus TCP 从站（英威腾 profile）",
+      "channel": "ch-invt",
+      "unitId": 1,
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "labels": { "areas": "d=holding:0" },
+      "points": [
+        {
+          "id": "d0",
+          "name": "D0",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}
