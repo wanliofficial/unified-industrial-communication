@@ -14,7 +14,7 @@ import (
 	"uic/internal/model"
 )
 
-// uic mcread 是一个极小的 MC 主站自检命令（3E / 4E / ASCII）。
+// uic mcread 是一个极小的 MC 主站自检命令（3E / 4E / ASCII / 1E）。
 //
 // 与 mbread 同理由：现场最缺的是「不装任何第三方软件就能自证链路通」的
 // 手段。三菱没有 curl，商业工具要求先装软件再点几十下；一行命令就能把
@@ -24,11 +24,11 @@ import (
 func mcreadCmd(args []string) {
 	fs := flag.NewFlagSet("mcread", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:5000", "PLC 地址 host:port")
-	area := fs.String("area", "d", "软元件区：d/w/r/zr/m/x/y/b/f/l 等")
+	area := fs.String("area", "d", "软元件区：3E 支持 d/w/r/zr/m/x/y/b/f/l 等；1E 支持 d/r/tn/cn/x/y/m/s")
 	offset := fs.Int("offset", 0, "起始编号（线上数值的十进制，X1F 填 31）")
 	qty := fs.Int("qty", 1, "读取数量（字或位）")
 	bit := fs.Int("bit", -1, "字软元件上的位号 0..15；位软元件忽略")
-	frame := fs.String("frame", "3e", "帧类型：3e / 4e / ascii")
+	frame := fs.String("frame", "3e", "帧类型：3e / 4e / ascii / 1e / 1e-ascii")
 	write := fs.String("write", "", "写入值：字软元件为十进制/0x 十六进制；位软元件为 on|off|1|0")
 	timeout := fs.Duration("timeout", 3*time.Second, "单次事务超时")
 	fs.Parse(args)

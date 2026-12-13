@@ -19,7 +19,7 @@ import (
 // 首字节自动识别并回同帧。任何一侧的字段宽度写错，这里都会读出错值或超时，
 // 而不是等现场联调。
 func TestFrameLoopback(t *testing.T) {
-	for _, frame := range []string{"3e", "4e", "ascii"} {
+	for _, frame := range []string{"3e", "4e", "ascii", "1e", "1e-ascii"} {
 		frame := frame
 		t.Run(frame, func(t *testing.T) {
 			srv, err := mc.NewServer("127.0.0.1:0")
@@ -86,6 +86,30 @@ func TestFrameLoopback(t *testing.T) {
 				t.Fatalf("m10/m11 = %v/%v, want true/false", bits[0].Value, bits[1].Value)
 			}
 
+			// 位写：1E 走读改写（读整字 → 改位 → 写整字），3E 走位写命令；
+			// 同一段测试把两种实现都跑一遍，并回读确认邻位没被覆盖。
+			if _, err := c.Write(context.Background(), []driver.WriteRequest{{
+				PointID:  "m11",
+				Address:  model.Address{Kind: model.AddressRegister, Area: "m", Offset: 11, Bit: -1},
+				DataType: model.TypeBool,
+				Value:    model.BoolValue(true),
+			}}); err != nil {
+				t.Fatalf("write bit: %v", err)
+			}
+			back, err := c.Read(context.Background(), []driver.ReadSpan{{
+				ID: "bits-back",
+				Points: []driver.PointRef{
+					{ID: "m10", Address: model.Address{Kind: model.AddressRegister, Area: "m", Offset: 10, Bit: -1}, DataType: model.TypeBool},
+					{ID: "m11", Address: model.Address{Kind: model.AddressRegister, Area: "m", Offset: 11, Bit: -1}, DataType: model.TypeBool},
+				},
+			}})
+			if err != nil {
+				t.Fatalf("read bits back: %v", err)
+			}
+			if !back[0].Value.Bool || !back[1].Value.Bool {
+				t.Fatalf("m10/m11 after write = %v/%v, want true/true", back[0].Value, back[1].Value)
+			}
+
 			res, err := c.Write(context.Background(), []driver.WriteRequest{{
 				PointID:  "d102",
 				Address:  model.Address{Kind: model.AddressRegister, Area: "d", Offset: 102, Length: 1, Bit: -1},
@@ -145,10 +169,10 @@ func TestFrame4ESerialMismatch(t *testing.T) {
 func TestFrameUnknownRejected(t *testing.T) {
 	_, err := New().Open(context.Background(), driver.OpenConfig{
 		Channel: model.Channel{ID: "ch", Protocol: "mc", Transport: model.Transport{Kind: "tcp", Address: "127.0.0.1:1"}},
-		Device:  model.Device{ID: "dev", ChannelID: "ch", Labels: map[string]string{"frame": "1e"}},
+		Device:  model.Device{ID: "dev", ChannelID: "ch", Labels: map[string]string{"frame": "5e"}},
 	})
 	if err == nil {
-		t.Fatal("1e must be rejected")
+		t.Fatal("unknown frame must be rejected")
 	}
 	if driver.KindOf(err) != driver.ErrUnsupported {
 		t.Fatalf("kind = %s, want unsupported", driver.KindOf(err))

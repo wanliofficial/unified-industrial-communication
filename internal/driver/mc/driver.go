@@ -71,8 +71,8 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "concurrency", Label: "并发上限", Type: "int", Default: 2, Scope: "channel",
 				Help: "多数 PLC 的 3E 帧并发能力有限；建议 1..2"},
 			{Name: "labels.frame", Label: "帧类型", Type: "enum", Default: "3e", Scope: "device",
-				Enum: []string{"3e", "4e", "ascii"},
-				Help: "3e=QnA 兼容二进制（默认）；4e=带串行号的多网络二进制；ascii=十六进制文本。1E 帧不支持（缺一手手册）"},
+				Enum: []string{"3e", "4e", "ascii", "1e", "1e-ascii"},
+				Help: "3e=QnA 兼容二进制（默认）；4e=带串行号的多网络二进制；ascii=3E 十六进制文本；1e=FX 系列 A 兼容 1E 二进制；1e-ascii=1E 十六进制文本"},
 		},
 		PointFields: []driver.ConfigField{
 			{Name: "address.area", Label: "软元件", Type: "enum", Required: true,
@@ -85,7 +85,7 @@ func (d *Driver) Meta() driver.Meta {
 			{Name: "address.bit", Label: "位号", Type: "int", Default: -1, Scope: "point",
 				Help: "仅字软元件上的 bool 点位：0..15（0 = LSB）"},
 		},
-		Description: "三菱 MC 协议（3E/4E 二进制与 3E ASCII，TCP 5000），支持 D/W/R/ZR/M/X/Y/B 等常用软元件",
+		Description: "三菱 MC 协议（3E/4E 二进制、3E ASCII、A 兼容 1E 二进制/ASCII，TCP 5000），1E 支持 D/R/TN/CN/X/Y/M/S",
 	}
 }
 
@@ -260,6 +260,13 @@ func (c *conn) readSpan(ctx context.Context, span driver.ReadSpan) ([]driver.Raw
 	if dev.Bit {
 		limit = 7168
 	}
+	if c.is1E() {
+		// 1E 单条请求的字点数上限是 64（位区按「16 位一字」折算成 160 位）。
+		limit = mccodec.Max1EWords
+		if dev.Bit {
+			limit = mccodec.Max1EWords * 16
+		}
+	}
 	if max-min > limit {
 		// 规划层通常已经切成小段；这里兜底，避免一个手工构造的 span
 		// 被 PLC 以「点数无效」拒绝。
@@ -326,6 +333,9 @@ func (c *conn) read(ctx context.Context, area string, head, points int, bit bool
 	if !ok {
 		return nil, driver.E(driver.ErrAddress, "read", c.cfg.Device.ID,
 			fmt.Sprintf("unknown MC device %q", area), false, nil)
+	}
+	if c.is1E() {
+		return c.read1E(ctx, area, head, points, bit)
 	}
 	c.serial++
 	req, err := mccodec.BuildReadFrame(c.frame, c.serial, dev.Code, head, points, bit)
@@ -508,6 +518,9 @@ func (c *conn) writeOne(ctx context.Context, req driver.WriteRequest) (driver.Wr
 		return writeFail(req, err), err
 	}
 	if dev.Bit {
+		if c.is1E() {
+			return c.writeBitDevice1E(ctx, req, dev)
+		}
 		return c.writeBitDevice(ctx, req, dev)
 	}
 	if req.DataType == model.TypeBool {
@@ -647,6 +660,28 @@ func checkRange(dt model.DataType, v float64) error {
 }
 
 func (c *conn) write(ctx context.Context, dev mccodec.Device, head, points int, bit bool, data []byte, req driver.WriteRequest) (driver.WriteResult, error) {
+	if c.is1E() {
+		if bit {
+			err := driver.E(driver.ErrUnsupported, "write", c.cfg.Device.ID,
+				"1E 位写走读改写，不应到达位写命令", false, nil)
+			return writeFail(req, err), err
+		}
+		code, ok := mccodec.Lookup1E(dev.AreaKey())
+		if !ok {
+			err := driver.E(driver.ErrAddress, "write", c.cfg.Device.ID,
+				fmt.Sprintf("MC 1E does not support device %q", dev.AreaKey()), false, nil)
+			return writeFail(req, err), err
+		}
+		resp, err := c.write1EWords(ctx, code, head, data)
+		if err != nil {
+			return writeFail(req, err), err
+		}
+		if _, err := mccodec.ParseResponse1E(resp); err != nil {
+			err = driver.E(driver.KindOf(err), "write", c.cfg.Device.ID, err.Error(), false, err)
+			return writeFail(req, err), err
+		}
+		return driver.WriteResult{PointID: req.PointID, OK: true}, nil
+	}
 	c.serial++
 	pkt, err := mccodec.BuildWriteFrame(c.frame, c.serial, dev.Code, head, points, bit, data)
 	if err != nil {
@@ -757,6 +792,111 @@ func (f *framing) RoundTrip(ctx context.Context, req []byte) ([]byte, error) {
 		return f.roundTripASCII(req)
 	}
 	return f.roundTripBinary(req)
+}
+
+// RoundTrip1E 写一条 1E 请求并按 dataBytes 定长收应答。
+//
+// 1E 没有长度字段：正常应答固定为 2 字节头 + dataBytes 数据；异常应答是
+// 3 字节（副头部 + 结束码 + 错误码）。因此必须由调用方按请求点数告知
+// dataBytes——框架层无从推断。
+func (f *framing) RoundTrip1E(ctx context.Context, req []byte, dataBytes int) ([]byte, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		if s, ok := f.stream.(transport.DeadlineSetter); ok {
+			_ = s.SetDeadline(dl)
+		}
+	}
+	if err := f.stream.Write(req); err != nil {
+		return nil, classifyNetErr("write", err)
+	}
+	if f.frame == mccodec.Frame1EASCII {
+		return f.roundTrip1EASCII(dataBytes)
+	}
+	return f.roundTrip1EBinary(dataBytes)
+}
+
+func (f *framing) roundTrip1EBinary(dataBytes int) ([]byte, error) {
+	head, err := f.stream.ReadFull(2)
+	if err != nil {
+		return nil, classifyNetErr("read-header", err)
+	}
+	if head[0] != mccodec.Subheader1EResponseWord && head[0] != mccodec.Subheader1EResponseBit {
+		// 副头部不对说明流已错位。1E 无法按长度排空，只能报协议错让上层
+		// 重连——残留的定长体会在重连后随旧连接一起丢弃。
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("bad MC 1E subheader %#02x", head[0]), false, nil)
+	}
+	if head[1] != 0 {
+		detail, err := f.stream.ReadFull(1)
+		if err != nil {
+			return nil, classifyNetErr("read-error-code", err)
+		}
+		return append(head, detail...), nil
+	}
+	if dataBytes <= 0 {
+		return head, nil
+	}
+	body, err := f.stream.ReadFull(dataBytes)
+	if err != nil {
+		return nil, classifyNetErr("read-body", err)
+	}
+	return append(head, body...), nil
+}
+
+func (f *framing) roundTrip1EASCII(dataBytes int) ([]byte, error) {
+	headText, err := f.stream.ReadFull(4)
+	if err != nil {
+		return nil, classifyNetErr("read-header", err)
+	}
+	head, err := decodeHexBytes(headText)
+	if err != nil {
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("invalid MC 1E ASCII header %q", headText), false, err)
+	}
+	if head[0] != mccodec.Subheader1EResponseWord && head[0] != mccodec.Subheader1EResponseBit {
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			fmt.Sprintf("bad MC 1E ASCII subheader %q", headText[0:2]), false, nil)
+	}
+	if head[1] != 0 {
+		detailText, err := f.stream.ReadFull(2)
+		if err != nil {
+			return nil, classifyNetErr("read-error-code", err)
+		}
+		detail, err := decodeHexBytes(detailText)
+		if err != nil {
+			return nil, driver.E(driver.ErrProtocol, "read", "",
+				fmt.Sprintf("invalid MC 1E ASCII error code %q", detailText), false, err)
+		}
+		return append(head, detail...), nil
+	}
+	if dataBytes <= 0 {
+		return head, nil
+	}
+	bodyText, err := f.stream.ReadFull(dataBytes * 2)
+	if err != nil {
+		return nil, classifyNetErr("read-body", err)
+	}
+	body, err := decodeHexBytes(bodyText)
+	if err != nil {
+		return nil, driver.E(driver.ErrProtocol, "read", "",
+			"invalid MC 1E ASCII response body", false, err)
+	}
+	return append(head, body...), nil
+}
+
+// decodeHexBytes 把十六进制文本按「每 2 字符 1 字节」还原。
+func decodeHexBytes(s []byte) ([]byte, error) {
+	if len(s)%2 != 0 {
+		return nil, fmt.Errorf("odd hex length %d", len(s))
+	}
+	out := make([]byte, 0, len(s)/2)
+	for i := 0; i < len(s); i += 2 {
+		v, err := hexUint(s[i : i+2])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, byte(v))
+	}
+	return out, nil
 }
 
 func (f *framing) roundTripASCII(req []byte) ([]byte, error) {

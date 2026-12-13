@@ -1,4 +1,4 @@
-// MC 帧族：3E / 4E / 3E-ASCII。
+// MC 帧族：3E / 4E / 3E-ASCII / A 兼容 1E（二进制与 ASCII）。
 //
 // 三者共享同一套「访问路径 + 监视定时器 + 命令 + 子命令 + 软元件」语义，
 // 差别只在**封装**：
@@ -20,11 +20,11 @@
 //	  注意 **len 计的是 ASCII 字符数**（结束码 4 字符 + 数据字符），不是字节数：
 //	  照抄二进制口径会把长度写成一半，对端按长度切帧时会吃掉下一帧的开头。
 //
-// 1E 帧刻意不做：它在两个可得的开源实现里字节布局互相矛盾（一版是
-// 「副标题 + PLC 号 + 定时器 + 2 字节起始 + 2 字节设备码」，另一版是
-// 「副标题 + PLC 号 + 定时器 + 命令 + 子命令 + 3 字节起始」），且没有长度
-// 字段、只能靠一次 read 收全帧。缺一手手册时按任一版实现都是猜，猜错的
-// 现象是「偶尔读到上一帧的数据」——比报错更难查。等拿到厂商手册再补。
+// 1E 帧（A 兼容 1E，FX3U-ENET 等）刻意不与 3E 共用「长度字段 + 命令/子命令」
+// 结构：它只有 1 字节副头部（读 0x01 / 写 0x03）、1 字节 PC 号、2 字节监视
+// 定时器、4 字节起始软元件号、2 字节 ASCII 软元件码、1 字节点数，没有长度
+// 字段，应答靠「请求点数 × 2 字节」定长收取；响应头只有 1 字节副头部 +
+// 1 字节结束码，异常时再多 1 字节错误码。细节见 frame1e.go。
 package mc
 
 import (
@@ -43,6 +43,10 @@ const (
 	Frame4E
 	// FrameASCII 是 3E ASCII 帧（十六进制文本）。
 	FrameASCII
+	// Frame1E 是 A 兼容 1E 二进制帧（FX 系列以太网模块）。
+	Frame1E
+	// Frame1EASCII 是 A 兼容 1E ASCII 帧（同一帧结构的十六进制文本）。
+	Frame1EASCII
 )
 
 // ParseFrame 解析帧名。空串按 3E 处理，便于配置里省略。
@@ -54,10 +58,12 @@ func ParseFrame(s string) (Frame, error) {
 		return Frame4E, nil
 	case "ascii", "3e-ascii":
 		return FrameASCII, nil
-	case "1e":
-		return 0, fmt.Errorf("mc: 1E 帧暂不支持（缺一手手册，两版开源实现的字节布局互相矛盾）；请用 3e 或 4e")
+	case "1e", "1e-binary", "a1e":
+		return Frame1E, nil
+	case "1e-ascii", "a1e-ascii":
+		return Frame1EASCII, nil
 	}
-	return 0, fmt.Errorf("mc: 未知帧类型 %q（可用 3e / 4e / ascii）", s)
+	return 0, fmt.Errorf("mc: 未知帧类型 %q（可用 3e / 4e / ascii / 1e / 1e-ascii）", s)
 }
 
 // Name 返回配置里使用的帧名。
@@ -67,6 +73,10 @@ func (f Frame) Name() string {
 		return "4e"
 	case FrameASCII:
 		return "ascii"
+	case Frame1E:
+		return "1e"
+	case Frame1EASCII:
+		return "1e-ascii"
 	}
 	return "3e"
 }
@@ -108,6 +118,9 @@ func buildFrame(f Frame, serial uint16, command int, code byte, head, points int
 	}
 	if points <= 0 || points > limit {
 		return nil, fmt.Errorf("mc: points %d out of range 1..%d", points, limit)
+	}
+	if f == Frame1E || f == Frame1EASCII {
+		return nil, fmt.Errorf("mc: 1E 帧请使用 BuildRead1E/BuildWrite1E")
 	}
 	if f == FrameASCII {
 		return buildASCII(command, code, head, points, bit, data)
@@ -212,6 +225,9 @@ func encodeASCIIData(data []byte, bit bool) string {
 // 两者靠长度区分不可靠（8 个点也是 4 的整数倍，会被误判成 2 个字），
 // 所以必须由调用方按请求语义显式告知。
 func ParseResponseFrame(f Frame, bit bool, raw []byte) ([]byte, error) {
+	if f == Frame1E || f == Frame1EASCII {
+		return ParseResponse1E(raw)
+	}
 	if f == FrameASCII {
 		return parseASCIIResponse(bit, raw)
 	}

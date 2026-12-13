@@ -78,6 +78,32 @@ func (s *Server) SetBit(area string, index int, v bool) {
 
 func normalizeArea(area string) string { return strings.ToLower(area) }
 
+// handleWrite1E：1E 只有字写；位区的数据是「整字」载荷，按位拆开落表。
+func (s *Server) handleWrite1E(r request, dev mccodec.Device) []byte {
+	head, points, data := r.head, r.points, r.data
+	if head < 0 || points <= 0 || points > mccodec.Max1EWords || len(data) != points*2 {
+		return buildResponse(r, 0x0058, nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dev.Bit {
+		base := head * 16
+		buf := ensureBit(s.bit, dev.AreaKey(), base+points*16)
+		for w := 0; w < points; w++ {
+			word := binary.LittleEndian.Uint16(data[w*2:])
+			for b := 0; b < 16; b++ {
+				buf[base+w*16+b] = word&(1<<uint(b)) != 0
+			}
+		}
+		return buildResponse(r, 0x0000, nil)
+	}
+	buf := ensureWord(s.word, dev.AreaKey(), head+points)
+	for i := 0; i < points; i++ {
+		buf[head+i] = binary.LittleEndian.Uint16(data[i*2:])
+	}
+	return buildResponse(r, 0x0000, nil)
+}
+
 func ensureWord(m map[string][]uint16, area string, n int) []uint16 {
 	buf, ok := m[area]
 	if !ok {
@@ -142,7 +168,13 @@ func (s *Server) handle(conn net.Conn) {
 
 // respond 处理一个请求并返回**同帧**应答。
 func (s *Server) respond(r request) []byte {
-	dev, ok := mccodec.ByCode(r.code)
+	var dev mccodec.Device
+	var ok bool
+	if r.is1E() {
+		dev, ok = mccodec.ByCode1E(r.code1E)
+	} else {
+		dev, ok = mccodec.ByCode(r.code)
+	}
 	if !ok {
 		return buildResponse(r, 0xC056, nil) // 设备不支持
 	}
@@ -157,6 +189,9 @@ func (s *Server) respond(r request) []byte {
 
 func (s *Server) handleRead(r request, dev mccodec.Device) []byte {
 	head, points := r.head, r.points
+	if r.is1E() {
+		return s.handleRead1E(r, dev)
+	}
 	limit := 7168
 	if !dev.Bit {
 		limit = 960
@@ -180,8 +215,41 @@ func (s *Server) handleRead(r request, dev mccodec.Device) []byte {
 	return buildResponse(r, 0x0000, out)
 }
 
+// handleRead1E：1E 只有字读，位区按「16 位一字」打包返回。
+func (s *Server) handleRead1E(r request, dev mccodec.Device) []byte {
+	head, points := r.head, r.points
+	if head < 0 || points <= 0 || points > mccodec.Max1EWords {
+		return buildResponse(r, 0x0054, nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]byte, points*2)
+	if dev.Bit {
+		base := head * 16
+		buf := ensureBit(s.bit, dev.AreaKey(), base+points*16)
+		for w := 0; w < points; w++ {
+			var word uint16
+			for b := 0; b < 16; b++ {
+				if buf[base+w*16+b] {
+					word |= 1 << uint(b)
+				}
+			}
+			mccodec.PutWord(out[w*2:], word)
+		}
+		return buildResponse(r, 0x0000, out)
+	}
+	buf := ensureWord(s.word, dev.AreaKey(), head+points)
+	for i := 0; i < points; i++ {
+		mccodec.PutWord(out[i*2:], buf[head+i])
+	}
+	return buildResponse(r, 0x0000, out)
+}
+
 func (s *Server) handleWrite(r request, dev mccodec.Device) []byte {
 	head, points, sub, data := r.head, r.points, r.sub, r.data
+	if r.is1E() {
+		return s.handleWrite1E(r, dev)
+	}
 	limit := 7168
 	if !dev.Bit {
 		limit = 960

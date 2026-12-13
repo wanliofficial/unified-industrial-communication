@@ -1,4 +1,4 @@
-// 从站侧的 MC 帧解析与应答构造（3E / 4E / 3E-ASCII）。
+// 从站侧的 MC 帧解析与应答构造（3E / 4E / 3E-ASCII / A 兼容 1E）。
 //
 // 从站必须按**同一帧**应答：3E 请求回 3E 应答、4E 请求回 4E 应答并原样回显
 // 串行号、ASCII 请求回 ASCII 应答。混帧的后果不是报错而是主站按错误的头长
@@ -28,9 +28,14 @@ type request struct {
 	cmd    uint16
 	sub    uint16
 	code   byte
+	code1E uint16
 	head   int
 	points int
 	data   []byte // 位请求为按位打包的字节，字请求为 2 字节小端
+}
+
+func (r request) is1E() bool {
+	return r.frame == mccodec.Frame1E || r.frame == mccodec.Frame1EASCII
 }
 
 // readRequest 读一条请求：先读 2 字节判帧，再按该帧的头长读完。
@@ -42,6 +47,10 @@ func readRequest(conn net.Conn) (request, error) {
 	switch {
 	case lead[0] == '5' && lead[1] == '0':
 		return readASCII(conn)
+	case lead[0] == '0' && (lead[1] == '1' || lead[1] == '2' || lead[1] == '3'):
+		return read1EASCII(conn, lead)
+	case (lead[0] == mccodec.Subheader1ERead || lead[0] == mccodec.Subheader1EWrite || lead[0] == 0x02) && lead[1] == 0xFF:
+		return read1E(conn, lead)
 	case lead[0] == byte(mccodec.Subheader4ERequest&0xFF) && lead[1] == byte(mccodec.Subheader4ERequest>>8):
 		return readBinary(conn, mccodec.Frame4E, lead)
 	case lead[0] == byte(mccodec.SubheaderRequest&0xFF) && lead[1] == byte(mccodec.SubheaderRequest>>8):
@@ -86,6 +95,105 @@ func readBinary(conn net.Conn, frame mccodec.Frame, lead []byte) (request, error
 		r.data = raw[base+19:]
 	}
 	return r, nil
+}
+
+// read1E 读一条 1E 二进制请求。1E 没有长度字段：写请求的数据长度由点数
+// 推断（points × 2 字节）；读请求没有数据段。
+func read1E(conn net.Conn, lead []byte) (request, error) {
+	head := make([]byte, 12)
+	copy(head, lead)
+	if _, err := io.ReadFull(conn, head[2:]); err != nil {
+		return request{}, err
+	}
+	r := request{
+		frame:  mccodec.Frame1E,
+		code1E: binary.LittleEndian.Uint16(head[8:10]),
+		head:   int(binary.LittleEndian.Uint32(head[4:8])),
+		points: int(head[10]),
+	}
+	switch head[0] {
+	case mccodec.Subheader1ERead:
+		r.cmd = mccodec.CommandRead
+		r.sub = mccodec.SubcommandWord
+	case mccodec.Subheader1EWrite:
+		r.cmd = mccodec.CommandWrite
+		r.sub = mccodec.SubcommandWord
+	case 0x02:
+		return request{}, fmt.Errorf("mc sim: 1E bit write is not supported")
+	default:
+		return request{}, fmt.Errorf("mc sim: unknown 1E subheader %#02x", head[0])
+	}
+	if r.cmd == mccodec.CommandWrite && r.sub == mccodec.SubcommandWord {
+		n := r.points * 2
+		if n < 0 || n > 4096 {
+			return request{}, fmt.Errorf("mc sim: invalid 1E write length %d", n)
+		}
+		r.data = make([]byte, n)
+		if _, err := io.ReadFull(conn, r.data); err != nil {
+			return request{}, err
+		}
+	}
+	return r, nil
+}
+
+// read1EASCII 读一条 1E ASCII 请求：24 字符头 + 写数据（每字节 2 字符）。
+func read1EASCII(conn net.Conn, lead []byte) (request, error) {
+	text := make([]byte, 24)
+	copy(text, lead)
+	if _, err := io.ReadFull(conn, text[2:]); err != nil {
+		return request{}, err
+	}
+	raw, err := decodeHexBytes(text)
+	if err != nil {
+		return request{}, fmt.Errorf("mc sim: 1E ASCII header %q: %w", text, err)
+	}
+	r := request{
+		frame:  mccodec.Frame1EASCII,
+		code1E: binary.BigEndian.Uint16(raw[8:10]),
+		head:   int(binary.BigEndian.Uint32(raw[4:8])),
+		points: int(raw[10]),
+	}
+	switch raw[0] {
+	case mccodec.Subheader1ERead:
+		r.cmd = mccodec.CommandRead
+		r.sub = mccodec.SubcommandWord
+	case mccodec.Subheader1EWrite:
+		r.cmd = mccodec.CommandWrite
+		r.sub = mccodec.SubcommandWord
+	default:
+		return request{}, fmt.Errorf("mc sim: unknown 1E ASCII subheader %#02x", raw[0])
+	}
+	if r.cmd == mccodec.CommandWrite {
+		n := r.points * 2
+		if n < 0 || n > 4096 {
+			return request{}, fmt.Errorf("mc sim: invalid 1E ASCII write length %d", n)
+		}
+		dataText := make([]byte, n*2)
+		if _, err := io.ReadFull(conn, dataText); err != nil {
+			return request{}, err
+		}
+		r.data, err = decodeHexBytes(dataText)
+		if err != nil {
+			return request{}, fmt.Errorf("mc sim: 1E ASCII write data: %w", err)
+		}
+	}
+	return r, nil
+}
+
+// decodeHexBytes 把十六进制文本每 2 字符还原成 1 字节。
+func decodeHexBytes(s []byte) ([]byte, error) {
+	if len(s)%2 != 0 {
+		return nil, fmt.Errorf("odd hex length %d", len(s))
+	}
+	out := make([]byte, 0, len(s)/2)
+	for i := 0; i < len(s); i += 2 {
+		v, err := hexUint(s[i : i+2])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, byte(v))
+	}
+	return out, nil
 }
 
 // readASCII 读一条 ASCII 请求并还原成二进制字段。
@@ -168,6 +276,17 @@ func asciiBitsToPacked(s []byte) []byte {
 
 // buildResponse 按请求的帧构造应答。
 func buildResponse(r request, endCode uint16, data []byte) []byte {
+	if r.is1E() {
+		var code, detail byte
+		if endCode != 0 {
+			code = byte(endCode)
+			detail = byte(endCode >> 8)
+			if code == 0 {
+				code = 0x50
+			}
+		}
+		return mccodec.BuildResponse1E(r.frame == mccodec.Frame1EASCII, code, detail, data)
+	}
 	bit := r.sub == mccodec.SubcommandBit
 	return mccodec.BuildResponseFrame(r.frame, r.serial, bit, endCode, data)
 }

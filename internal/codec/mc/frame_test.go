@@ -129,8 +129,8 @@ func TestFrameEndCodeASCII(t *testing.T) {
 	}
 }
 
-// TestParseFrameNames 固定帧名的接受面：配置里写 "3E"、"ASCII" 都该生效，
-// 写 "1e" 必须明确报错而不是悄悄当成 3E——静默降级会让现场以为是接线问题。
+// TestParseFrameNames 固定帧名的接受面：配置里写 "3E"、"ASCII"、"1E" 都该生效，
+// 写未知帧名必须明确报错而不是悄悄当成 3E——静默降级会让现场以为是接线问题。
 func TestParseFrameNames(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -142,14 +142,18 @@ func TestParseFrameNames(t *testing.T) {
 		{"4e", Frame4E},
 		{"ascii", FrameASCII},
 		{"3e-ascii", FrameASCII},
+		{"1e", Frame1E},
+		{"1E", Frame1E},
+		{"a1e", Frame1E},
+		{"1e-ascii", Frame1EASCII},
 	} {
 		got, err := ParseFrame(tc.in)
 		if err != nil || got != tc.want {
 			t.Fatalf("ParseFrame(%q) = %v, %v", tc.in, got, err)
 		}
 	}
-	if _, err := ParseFrame("1e"); err == nil {
-		t.Fatal("1e must be rejected explicitly")
+	if _, err := ParseFrame("5e"); err == nil {
+		t.Fatal("unknown frame must be rejected explicitly")
 	}
 }
 
