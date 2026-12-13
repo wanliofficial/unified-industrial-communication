@@ -63,18 +63,18 @@ public static class McCodecs
         _ => McBinaryCodec.Instance,
     };
 
-    /// <summary>协议名 → 编码；不是本族的协议名返回 <c>null</c>。</summary>
-    public static McEncoding? FromProtocol(string protocol) => protocol switch
-    {
-        McBinaryCodec.ProtocolName => McEncoding.Binary,
-        McAsciiCodec.ProtocolName => McEncoding.Ascii,
-        _ => null,
-    };
+    /// <summary>
+    /// 协议名 → 编码；不是本族的协议名返回 <c>null</c>。
+    /// 厂商表由 <see cref="McProtocols"/> 决定，这里只回答「说哪种编码」。
+    /// </summary>
+    public static McEncoding? FromProtocol(string protocol)
+        => McProtocols.TryResolve(protocol, out var dialect) ? dialect.Encoding : null;
 
-    /// <summary>编码 → 协议名。</summary>
-    public static string ToProtocol(McEncoding encoding) => encoding switch
-    {
-        McEncoding.Ascii => McAsciiCodec.ProtocolName,
-        _ => McBinaryCodec.ProtocolName,
-    };
+    /// <summary>
+    /// 编码 → 三菱协议名。厂商不同则协议名不同，新代码请用
+    /// <see cref="McProtocols.ToProtocol(McProfile, McEncoding)"/>；本方法保留给只关心
+    /// 编码的既有用例与默认三菱场景。
+    /// </summary>
+    public static string ToProtocol(McEncoding encoding)
+        => McProtocols.ToProtocol(McProfiles.Melsec, encoding);
 }
