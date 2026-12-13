@@ -191,7 +191,8 @@ uic xgtread -addr 127.0.0.1:2004 -area D -offset 0
 |---|---|---|---|
 | 欧姆龙 HostLink C-Mode | `hostlink-cmode` | `codec/hostlink/cmode.go` + `driver/hostlinkc` + `sim/hostlinkc` + 单测/回环 + `uic hostlinkcread` + `examples/hostlink-cmode.json` | ✅ 已实现（RR/RL/RH/RD/RJ/RC/RG 读，WR/WL/WH/WD/WJ/WC 写；EM 区、位写、多帧命令未做） |
 | DL/T 698.45 | `dlt698` | `codec/dl698` + `driver/dlt698` + `sim/dl698` + 单测/回环 + `uic dlt698read` + `examples/dlt698.json` | ✅ 已实现只读子集（TCP、NullSecurity、登录 + CONNECT + GET-Request-Normal、A-XDR 表 24；不做分帧/记录型/SET/ACTION/安全层） |
-| 西门子 PPI/FetchWrite | — | — | ⏸ 暂停：PPI 帧（0x68/0x16 与 S7 PDU 封装）需一手手册逐字节核对；FetchWrite 同样缺公开规范 |
+| 西门子 PPI | `ppi` | `codec/ppi` + `driver/ppi` + `sim/ppi` + 单测/回环 + `uic ppiread` + `examples/ppi.json` | ✅ 已实现（SD2 S7-Job → E5 → SD1 Poll → SD2 AckData；I/Q/M/V/SM/S/AI/AQ 读写） |
+| 西门子 FetchWrite | — | — | ⏸ 暂停：缺公开帧规范 |
 | 三菱 FX Serial | `fxserial` | `codec/fxserial` + `driver/fxserial` + `sim/fxserial` + 单测/回环 + `uic fxread` + `examples/fxserial.json` | ⚠️ 只读 D 寄存器（帧/校验两份独立实现一致；X/Y/M/S/T/C 位映像地址互相矛盾，未做；写命令字数语义不一致，未做） |
 | 三菱 A1E/A3C/A4C | — | — | ⏸ 暂停：`04` §4.7 已记录 1E 两份实现互相矛盾；A1E/A3C/A4C 同样缺可交叉印证的字节级依据 |
 | 基恩士 MC / 松下 MC | — | — | ⏸ 暂停：软元件码表/帧头无公开一手来源；现有 `keyence` 是上位链路 ASCII，与 MC 不是同一帧族 |
