@@ -131,15 +131,17 @@ public static class AddressText
             var bitText = offsetText[(dot + 1)..];
             offsetText = offsetText[..dot];
 
-            if (!int.TryParse(bitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out bit) ||
-                bit is < 0 or > 15)
+            // 位号与偏移同样只认显式十六进制：松下的现场写法是 R10.A，落到文本里是
+            // R:10.0xA（或 Ah 后缀）；裸写 A 不猜，理由与偏移完全一致。
+            if (!TryParseInteger(bitText, out bit) || bit > 15)
             {
-                error = $"bit '{bitText}' in '{text}' must be 0..15";
+                error = $"bit '{bitText}' in '{text}' must be 0..15 " +
+                        "(decimal, 0x-hex, or h-suffixed hex)";
                 return false;
             }
         }
 
-        if (!TryParseOffset(offsetText, out var offset))
+        if (!TryParseInteger(offsetText, out var offset))
         {
             // 十六进制是三菱等协议的现场习惯（X1F、B0A），但「裸写 X1F」与十进制无法区分，
             // 所以只接受显式前缀/后缀；裸写会被这条消息点名该怎么写。
@@ -153,13 +155,13 @@ public static class AddressText
     }
 
     /// <summary>
-    /// 偏移的三种写法：十进制、<c>0x</c> 前缀十六进制、<c>h</c>/<c>H</c> 后缀十六进制。
+    /// 偏移与位号共用的三种写法：十进制、<c>0x</c> 前缀十六进制、<c>h</c>/<c>H</c> 后缀十六进制。
     ///
     /// 只认显式标记而不是「含 A-F 就当十六进制」：<c>X100</c> 在三菱工具里是十六进制
     /// 0x100（=256），但同一个字符串在通用寄存器模型里是十进制 100。靠字符猜进制会把
     /// 「换个协议就换个数值」变成静默行为，所以宁可拒绝裸写、要求 <c>X0x100</c>。
     /// </summary>
-    private static bool TryParseOffset(string text, out int offset)
+    private static bool TryParseInteger(string text, out int offset)
     {
         offset = 0;
 
