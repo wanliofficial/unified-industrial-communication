@@ -7,6 +7,7 @@ public enum ModbusLink
     Tcp,
     Rtu,
     Ascii,
+    Udp,
     RtuOverTcp,
     AsciiOverTcp,
 }
@@ -70,7 +71,7 @@ public sealed class ModbusBasics
         {
             Id = DeviceId,
             Protocol = ProtocolOf(Link),
-            Transport = serial ? "serial" : "tcp",
+            Transport = serial ? "serial" : Link == ModbusLink.Udp ? "udp" : "tcp",
             Host = Host,
             Port = Port,
             ConnectTimeout = ConnectTimeout,
@@ -95,6 +96,7 @@ public sealed class ModbusBasics
         return Link switch
         {
             ModbusLink.Tcp => new TcpFraming(channel, UnitId),
+            ModbusLink.Udp => new UdpFraming(channel, UnitId),
             ModbusLink.Rtu => new RtuFraming(new SerialFramingChannel(channel), UnitId),
             ModbusLink.Ascii => new AsciiFraming(new SerialFramingChannel(channel), UnitId),
             ModbusLink.RtuOverTcp => new RtuFraming(new StreamFramingChannel(channel), UnitId),
@@ -106,6 +108,7 @@ public sealed class ModbusBasics
     private static string ProtocolOf(ModbusLink link) => link switch
     {
         ModbusLink.Tcp => "modbus-tcp",
+        ModbusLink.Udp => "modbus-udp",
         ModbusLink.Rtu => "modbus-rtu",
         ModbusLink.Ascii => "modbus-ascii",
         ModbusLink.RtuOverTcp => "modbus-rtu-over-tcp",

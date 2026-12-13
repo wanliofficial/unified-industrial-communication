@@ -82,6 +82,62 @@ internal sealed class TcpFraming : IModbusFraming
 }
 
 /// <summary>
+/// UDP：一条数据报即一整帧。MBAP 头与 PDU 都在同一条数据报里，所以不能像 TCP 那样
+/// 「先读 7 字节头、再按长度读 body」——UDP 是无边界消息，<c>ReadAsync</c> 一次就把整条
+/// 数据报交出来，拆成两次定长读必然长度对不上。事务号/单元号校验与 TCP 一致。
+/// </summary>
+internal sealed class UdpFraming : IModbusFraming
+{
+    private static int _txCounter;
+
+    private readonly Channel _channel;
+    private readonly int _unitId;
+    private IByteStream? _stream;
+
+    public UdpFraming(Channel channel, int unitId)
+    {
+        _channel = channel;
+        _unitId = unitId;
+    }
+
+    private static ushort NextTransaction() => (ushort)Interlocked.Increment(ref _txCounter);
+
+    public async Task<byte[]> RoundTripAsync(byte[] pdu, CancellationToken ct)
+    {
+        _stream ??= await ByteStreams.OpenAsync(_channel, ct).ConfigureAwait(false);
+
+        var tx = NextTransaction();
+        await _stream.WriteAsync(ModbusTcpFrame.Build(tx, (byte)_unitId, pdu), ct).ConfigureAwait(false);
+
+        // 缓冲按单条 ADU 上限开：一条数据报装的正好是一整帧，多出的字节由 Parse 忽略。
+        var buffer = new byte[ModbusConstants.MaxAdu];
+        var received = await _stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+
+        if (received == 0)
+            throw DriverException.ProtocolError("modbus-udp", "read", "empty datagram");
+
+        var (gotTx, _, unit, responsePdu) = ModbusTcpFrame.Parse(buffer.AsSpan(0, received));
+
+        // UDP 无连接、无重传：事务号不匹配说明收到的是迟到/别人的报文，直接判失败。
+        if (gotTx != tx)
+            throw DriverException.ProtocolError("modbus-udp", "read",
+                $"transaction mismatch: got {gotTx}, want {tx}");
+
+        if (unit != (byte)_unitId && unit != 0)
+            throw DriverException.ProtocolError("modbus-udp", "read",
+                $"unit mismatch: got {unit}, want {_unitId}");
+
+        return responsePdu;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_stream is not null) await _stream.DisposeAsync().ConfigureAwait(false);
+        _stream = null;
+    }
+}
+
+/// <summary>
 /// 分帧层的字节通道抽象：把「怎么收发一帧」从「帧长什么样」里拆出来。
 ///
 /// RTU/ASCII 帧逻辑只依赖它，于是同一份代码既能跑串口（<see cref="SerialFramingChannel"/>，

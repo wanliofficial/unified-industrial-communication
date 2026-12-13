@@ -31,6 +31,8 @@ public sealed class ModbusFactory : IDaqFactory
 
     public static ModbusFactory Tcp() => new("modbus-tcp", ModbusLink.Tcp);
 
+    public static ModbusFactory Udp() => new("modbus-udp", ModbusLink.Udp);
+
     public static ModbusFactory Rtu() => new("modbus-rtu", ModbusLink.Rtu);
 
     public static ModbusFactory Ascii() => new("modbus-ascii", ModbusLink.Ascii);
