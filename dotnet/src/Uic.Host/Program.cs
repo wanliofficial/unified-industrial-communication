@@ -393,7 +393,7 @@ internal static partial class Program
     {
         var daqs = new DaqRegistry();
         daqs.Register(new VirtualFactory());
-        daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii());
+        daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Rtu(), ModbusFactory.Ascii(), ModbusFactory.RtuOverTcp());
         daqs.Register(new S7Factory());
         daqs.Register(new MitsubishiFactory());
         daqs.Register(new EipCipFactory());

@@ -35,6 +35,8 @@ public sealed class ModbusFactory : IDaqFactory
 
     public static ModbusFactory Ascii() => new("modbus-ascii", ModbusLink.Ascii);
 
+    public static ModbusFactory RtuOverTcp() => new("modbus-rtu-over-tcp", ModbusLink.RtuOverTcp);
+
     public IDaq Create(Device device, Channel channel)
         => ModbusDaq.InstanceAsync(ModbusBasics.From(device, channel, Link)).GetAwaiter().GetResult();
 }

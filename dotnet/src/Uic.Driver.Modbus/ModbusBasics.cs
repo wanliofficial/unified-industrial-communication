@@ -7,6 +7,7 @@ public enum ModbusLink
     Tcp,
     Rtu,
     Ascii,
+    RtuOverTcp,
 }
 
 /// <summary>
@@ -62,7 +63,7 @@ public sealed class ModbusBasics
     /// </summary>
     public Channel ToChannel()
     {
-        var serial = Link != ModbusLink.Tcp;
+        var serial = Link is ModbusLink.Rtu or ModbusLink.Ascii;
 
         return new Channel
         {
@@ -93,8 +94,9 @@ public sealed class ModbusBasics
         return Link switch
         {
             ModbusLink.Tcp => new TcpFraming(channel, UnitId),
-            ModbusLink.Rtu => new RtuFraming(channel, UnitId),
-            ModbusLink.Ascii => new AsciiFraming(channel, UnitId),
+            ModbusLink.Rtu => new RtuFraming(new SerialFramingChannel(channel), UnitId),
+            ModbusLink.Ascii => new AsciiFraming(new SerialFramingChannel(channel), UnitId),
+            ModbusLink.RtuOverTcp => new RtuFraming(new StreamFramingChannel(channel), UnitId),
             _ => throw new ArgumentOutOfRangeException(nameof(Link), Link, "unknown modbus link"),
         };
     }
@@ -104,6 +106,7 @@ public sealed class ModbusBasics
         ModbusLink.Tcp => "modbus-tcp",
         ModbusLink.Rtu => "modbus-rtu",
         ModbusLink.Ascii => "modbus-ascii",
+        ModbusLink.RtuOverTcp => "modbus-rtu-over-tcp",
         _ => "modbus",
     };
 }

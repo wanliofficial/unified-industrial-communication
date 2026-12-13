@@ -82,16 +82,115 @@ internal sealed class TcpFraming : IModbusFraming
 }
 
 /// <summary>
+/// 分帧层的字节通道抽象：把「怎么收发一帧」从「帧长什么样」里拆出来。
+///
+/// RTU/ASCII 帧逻辑只依赖它，于是同一份代码既能跑串口（<see cref="SerialFramingChannel"/>，
+/// 带总线互斥与 3.5 字符静默），也能跑 TCP（<see cref="StreamFramingChannel"/>，可靠有序、
+/// 无需静默）。这就是 `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` 的全部差异所在——
+/// 帧格式不变，只是字节来源从串口换成 TCP 流。
+/// </summary>
+internal interface IFramingChannel : IAsyncDisposable
+{
+    Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct);
+    Task ReadExactlyAsync(Memory<byte> buffer, CancellationToken ct);
+    void DiscardInBuffer();
+
+    /// <summary>进入一次事务。串口：拿总线互斥；TCP：无操作。</summary>
+    Task EnterAsync(CancellationToken ct);
+
+    /// <summary>离开一次事务（与 <see cref="EnterAsync"/> 配对）。</summary>
+    void Exit();
+
+    /// <summary>帧间静默。串口：≥3.5 字符；TCP：立即返回。</summary>
+    Task WaitFrameGapAsync(CancellationToken ct);
+
+    /// <summary>标记一次事务结束（作为下一帧静默起点）。串口有意义；TCP 无操作。</summary>
+    void MarkFrameEnd();
+}
+
+/// <summary>串口通道：按路径复用一条物理串口（见 <see cref="SerialPortTable"/>），带总线互斥与帧间静默。</summary>
+internal sealed class SerialFramingChannel : IFramingChannel
+{
+    private readonly Channel _channel;
+    private SerialLease? _lease;
+
+    public SerialFramingChannel(Channel channel) => _channel = channel;
+
+    private async Task<SerialLease> LeaseAsync(CancellationToken ct)
+        => _lease ??= await SerialPortTable.AcquireAsync(_channel).ConfigureAwait(false);
+
+    public async Task EnterAsync(CancellationToken ct)
+    {
+        var lease = await LeaseAsync(ct).ConfigureAwait(false);
+        await lease.Mutex.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    public void Exit() => _lease!.Mutex.Release();
+    public Task WaitFrameGapAsync(CancellationToken ct) => _lease!.WaitFrameGapAsync(ct);
+    public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct) => _lease!.Stream.WriteAsync(data, ct);
+    public Task ReadExactlyAsync(Memory<byte> buffer, CancellationToken ct) => _lease!.Stream.ReadExactlyAsync(buffer, ct);
+    public void DiscardInBuffer() => _lease!.Stream.DiscardInBuffer();
+    public void MarkFrameEnd() => _lease!.MarkFrameEnd();
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_lease is not null) await SerialPortTable.ReleaseAsync(_lease).ConfigureAwait(false);
+        _lease = null;
+    }
+}
+
+/// <summary>
+/// TCP 通道：一条可靠有序的字节流。不需要总线互斥（每设备一条流，DaqSession 已串行化），
+/// 也不需要帧间静默（那是 RS-485 半双工的概念）。RTU/ASCII-over-TCP 共用它。
+/// </summary>
+internal sealed class StreamFramingChannel : IFramingChannel
+{
+    private readonly Channel? _channel;
+    private IByteStream? _stream;
+
+    /// <summary>生产路径：首次收发时按通道配置打开 TCP 流。</summary>
+    public StreamFramingChannel(Channel channel) => _channel = channel;
+
+    /// <summary>测试路径：直接注入一条字节流（如 <see cref="LoopbackStream"/>）。</summary>
+    internal StreamFramingChannel(IByteStream stream) => _stream = stream;
+
+    private async Task<IByteStream> StreamAsync(CancellationToken ct)
+        => _stream ??= await ByteStreams.OpenAsync(
+            _channel ?? throw new InvalidOperationException("stream was neither injected nor configured"), ct)
+            .ConfigureAwait(false);
+
+    public Task EnterAsync(CancellationToken ct) => Task.CompletedTask;
+    public void Exit() { }
+    public Task WaitFrameGapAsync(CancellationToken ct) => Task.CompletedTask;
+    public void MarkFrameEnd() { }
+
+    public async Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct)
+        => await (await StreamAsync(ct).ConfigureAwait(false)).WriteAsync(data, ct).ConfigureAwait(false);
+
+    public async Task ReadExactlyAsync(Memory<byte> buffer, CancellationToken ct)
+        => await (await StreamAsync(ct).ConfigureAwait(false)).ReadExactlyAsync(buffer, ct).ConfigureAwait(false);
+
+    // 尚未打开时无残留可丢；打开后把迟到响应清掉，避免撞进下一次读。
+    public void DiscardInBuffer() => _stream?.DiscardInBuffer();
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_stream is not null) await _stream.DisposeAsync().ConfigureAwait(false);
+        _stream = null;
+    }
+}
+
+/// <summary>
 /// RTU：半双工。请求前清空接收缓冲，按功能码推算响应长度，
 /// 这样不会把下一帧的字节当成当前帧的尾巴读走。
+/// 帧逻辑与链路无关，字节来源由 <see cref="IFramingChannel"/> 决定（串口或 TCP）。
 /// </summary>
 internal sealed class RtuFraming : IModbusFraming
 {
-    private readonly Channel _channel;
+    private readonly IFramingChannel _channel;
     private readonly int _unitId;
-    private SerialLease? _lease;
 
-    public RtuFraming(Channel channel, int unitId)
+    public RtuFraming(IFramingChannel channel, int unitId)
     {
         _channel = channel;
         _unitId = unitId;
@@ -99,23 +198,20 @@ internal sealed class RtuFraming : IModbusFraming
 
     public async Task<byte[]> RoundTripAsync(byte[] pdu, CancellationToken ct)
     {
-        _lease ??= await SerialPortTable.AcquireAsync(_channel).ConfigureAwait(false);
-
-        await _lease.Mutex.WaitAsync(ct).ConfigureAwait(false);
+        await _channel.EnterAsync(ct).ConfigureAwait(false);
         try
         {
-            // Modbus over Serial Line 要求帧间至少 3.5 个字符时间。共享端口上
-            // 多台从站交替发请求，缺了这段静默，部分仪表会直接丢帧。
-            await _lease.WaitFrameGapAsync(ct).ConfigureAwait(false);
+            // 串口链路要求帧间至少 3.5 个字符时间；TCP 链路此调用立即返回。
+            await _channel.WaitFrameGapAsync(ct).ConfigureAwait(false);
 
-            _lease.Stream.DiscardInBuffer();
+            _channel.DiscardInBuffer();
 
             var frame = ModbusRtuFrame.Build((byte)_unitId, pdu);
-            await _lease.Stream.WriteAsync(frame, ct).ConfigureAwait(false);
+            await _channel.WriteAsync(frame, ct).ConfigureAwait(false);
 
             // 站号 + 功能码
             var head = new byte[2];
-            await _lease.Stream.ReadExactlyAsync(head, ct).ConfigureAwait(false);
+            await _channel.ReadExactlyAsync(head, ct).ConfigureAwait(false);
 
             var fc = head[1];
             byte[] rest;
@@ -123,7 +219,7 @@ internal sealed class RtuFraming : IModbusFraming
             if ((fc & 0x80) != 0)
             {
                 rest = new byte[3]; // 异常码 + CRC
-                await _lease.Stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
             }
             else if (fc is >= ModbusConstants.FcReadCoils and <= ModbusConstants.FcReadInputRegs
                      or ModbusConstants.FcReadFileRecord)
@@ -132,7 +228,7 @@ internal sealed class RtuFraming : IModbusFraming
                 // 字节数就是剩余长度（不含本字节与 CRC）。FC20 不单列一个分支会落到
                 // 下面的「固定 6 字节」读法，把文件记录数据读成帧错位。
                 var bc = new byte[1];
-                await _lease.Stream.ReadExactlyAsync(bc, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(bc, ct).ConfigureAwait(false);
 
                 if (bc[0] == 0 || bc[0] > 250)
                     throw DriverException.ProtocolError("modbus-rtu", "read",
@@ -140,19 +236,19 @@ internal sealed class RtuFraming : IModbusFraming
 
                 rest = new byte[1 + bc[0] + 2];
                 rest[0] = bc[0];
-                await _lease.Stream.ReadExactlyAsync(rest.AsMemory(1), ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(rest.AsMemory(1), ct).ConfigureAwait(false);
             }
             else if (fc == ModbusConstants.FcWriteFileRecord)
             {
                 // FC21 的响应把整个请求回显回来：帧 = 站号(1) + PDU + CRC(2)，
                 // head 已读掉站号与功能码 2 字节，剩余 pdu.Length + 1 字节。
                 rest = new byte[pdu.Length + 1];
-                await _lease.Stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
             }
             else
             {
                 rest = new byte[6]; // addr(2) + value/qty(2) + CRC(2)
-                await _lease.Stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
             }
 
             var full = new byte[2 + rest.Length];
@@ -171,26 +267,21 @@ internal sealed class RtuFraming : IModbusFraming
         {
             // 事务无论成功还是超时，都从「最后一次总线活动」重新计时：
             // 超时后马上重发会把上一帧的迟到响应撞进新事务。
-            _lease.MarkFrameEnd();
-            _lease.Mutex.Release();
+            _channel.MarkFrameEnd();
+            _channel.Exit();
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        if (_lease is not null) await SerialPortTable.ReleaseAsync(_lease).ConfigureAwait(false);
-        _lease = null;
-    }
+    public ValueTask DisposeAsync() => _channel.DisposeAsync();
 }
 
-/// <summary>ASCII：以 CRLF 为帧尾，逐字节读到边界为止。</summary>
+/// <summary>ASCII：以 CRLF 为帧尾，逐字节读到边界为止。同样与链路无关（串口或 TCP）。</summary>
 internal sealed class AsciiFraming : IModbusFraming
 {
-    private readonly Channel _channel;
+    private readonly IFramingChannel _channel;
     private readonly int _unitId;
-    private SerialLease? _lease;
 
-    public AsciiFraming(Channel channel, int unitId)
+    public AsciiFraming(IFramingChannel channel, int unitId)
     {
         _channel = channel;
         _unitId = unitId;
@@ -198,19 +289,17 @@ internal sealed class AsciiFraming : IModbusFraming
 
     public async Task<byte[]> RoundTripAsync(byte[] pdu, CancellationToken ct)
     {
-        _lease ??= await SerialPortTable.AcquireAsync(_channel).ConfigureAwait(false);
-
-        await _lease.Mutex.WaitAsync(ct).ConfigureAwait(false);
+        await _channel.EnterAsync(ct).ConfigureAwait(false);
         try
         {
-            // ASCII 同样按帧间隔发送：总线上混挂 RTU/ASCII 仪表时，
-            // 静默时间由物理层决定，与封装格式无关。
-            await _lease.WaitFrameGapAsync(ct).ConfigureAwait(false);
+            // ASCII 同样按帧间隔发送：串口链路上静默时间由物理层决定，与封装格式无关；
+            // TCP 链路此调用立即返回。
+            await _channel.WaitFrameGapAsync(ct).ConfigureAwait(false);
 
-            _lease.Stream.DiscardInBuffer();
+            _channel.DiscardInBuffer();
 
             var frame = ModbusAsciiFrame.Build((byte)_unitId, pdu);
-            await _lease.Stream.WriteAsync(Encoding.ASCII.GetBytes(frame), ct).ConfigureAwait(false);
+            await _channel.WriteAsync(Encoding.ASCII.GetBytes(frame), ct).ConfigureAwait(false);
 
             var bytes = new List<byte>(64);
             var one = new byte[1];
@@ -218,13 +307,13 @@ internal sealed class AsciiFraming : IModbusFraming
             // 先等起始冒号，再读到 CRLF：串口上可能先收到噪声字节。
             while (bytes.Count == 0)
             {
-                await _lease.Stream.ReadExactlyAsync(one, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(one, ct).ConfigureAwait(false);
                 if (one[0] == ModbusAsciiFrame.Start) bytes.Add(one[0]);
             }
 
             while (true)
             {
-                await _lease.Stream.ReadExactlyAsync(one, ct).ConfigureAwait(false);
+                await _channel.ReadExactlyAsync(one, ct).ConfigureAwait(false);
                 bytes.Add(one[0]);
 
                 if (bytes.Count >= 2 && bytes[^2] == (byte)'\r' && bytes[^1] == (byte)'\n') break;
@@ -244,16 +333,12 @@ internal sealed class AsciiFraming : IModbusFraming
         }
         finally
         {
-            _lease.MarkFrameEnd();
-            _lease.Mutex.Release();
+            _channel.MarkFrameEnd();
+            _channel.Exit();
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        if (_lease is not null) await SerialPortTable.ReleaseAsync(_lease).ConfigureAwait(false);
-        _lease = null;
-    }
+    public ValueTask DisposeAsync() => _channel.DisposeAsync();
 }
 
 /// <summary>
