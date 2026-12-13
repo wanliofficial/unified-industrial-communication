@@ -8,6 +8,7 @@ public enum ModbusLink
     Rtu,
     Ascii,
     RtuOverTcp,
+    AsciiOverTcp,
 }
 
 /// <summary>
@@ -97,6 +98,7 @@ public sealed class ModbusBasics
             ModbusLink.Rtu => new RtuFraming(new SerialFramingChannel(channel), UnitId),
             ModbusLink.Ascii => new AsciiFraming(new SerialFramingChannel(channel), UnitId),
             ModbusLink.RtuOverTcp => new RtuFraming(new StreamFramingChannel(channel), UnitId),
+            ModbusLink.AsciiOverTcp => new AsciiFraming(new StreamFramingChannel(channel), UnitId),
             _ => throw new ArgumentOutOfRangeException(nameof(Link), Link, "unknown modbus link"),
         };
     }
@@ -107,6 +109,7 @@ public sealed class ModbusBasics
         ModbusLink.Rtu => "modbus-rtu",
         ModbusLink.Ascii => "modbus-ascii",
         ModbusLink.RtuOverTcp => "modbus-rtu-over-tcp",
+        ModbusLink.AsciiOverTcp => "modbus-ascii-over-tcp",
         _ => "modbus",
     };
 }

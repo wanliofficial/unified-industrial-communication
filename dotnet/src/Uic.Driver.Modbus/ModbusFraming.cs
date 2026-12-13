@@ -272,6 +272,9 @@ internal sealed class RtuFraming : IModbusFraming
         }
     }
 
+    /// <summary>测试用：暴露底层通道，便于断言变体接的是流还是串口。</summary>
+    internal IFramingChannel Channel => _channel;
+
     public ValueTask DisposeAsync() => _channel.DisposeAsync();
 }
 
@@ -337,6 +340,9 @@ internal sealed class AsciiFraming : IModbusFraming
             _channel.Exit();
         }
     }
+
+    /// <summary>测试用：暴露底层通道，便于断言变体接的是流还是串口。</summary>
+    internal IFramingChannel Channel => _channel;
 
     public ValueTask DisposeAsync() => _channel.DisposeAsync();
 }
