@@ -19,16 +19,41 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-13，三菱 MC 3E ASCII 变体收口）
+## 当前全量基线（2026-12-14，MC 软元件表 profile 化收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  849 passed, 0 failed, 5 skipped · 180.3 s
---opcua     854 passed, 0 failed, 0 skipped · 203.0 s
+无 --opcua  862 passed, 0 failed, 5 skipped · 181.5 s
+--opcua     867 passed, 0 failed, 0 skipped · 201.8 s
 ```
 
-本轮（+15 条）的改动是**纯增量**：把三菱 MC 3E 的 ASCII 编码做成第 17 个协议
+本轮（+13 条）的改动是**纯增量**：把 MC 3E 的「软元件表」从写死的三菱表拆成按厂商选的
+`McProfile`（+ `McBitAddressing` 两种位寻址口径），帧层不动，一次注册三个新协议
+（`keyence-mc-3e`、`keyence-mc-3e-ascii`、`panasonic-mc-3e`，17 → 20）。用例分布：
+`address/hex_bit_variants` + `address/hex_bit_rejects_bad` 2 条（位号复用偏移的 `0x`/`h` 规则，
+裸 `A` 仍拒）、`mc/profile_*` / `mc/*_device_table` / `mc/keyence_frames_are_identical_to_mitsubishi` /
+`mc/panasonic_word_bit_maps_to_absolute` / `mc/panasonic_bit_request_frame` 6 条（纯函数与黄金帧）、
+基恩士/松下主站↔从站回环 5 条（`mc/keyence_binary_read_write`、`mc/keyence_ascii_read_write`、
+`mc/panasonic_reads_dt_and_r_bits`、`mc/panasonic_writes_relay_bit`、`mc/panasonic_bit_region_word_rejected`）。
+`mc/` 整组 65 条。扰动逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| 位号改回只认十进制（`int.TryParse`） | `address/hex_bit_variants` 的 `R:10.0xA` 解析失败 |
+| 松下 `BitIndex` 去掉 `×16`（字号 + 位号） | `mc/panasonic_word_bit_maps_to_absolute` 的 `expected <170>, got <20>`；`mc/panasonic_reads_dt_and_r_bits` 把 10 当 170 读，`R10.10 ... expected <False>, got <True>`；黄金帧起点从 `0000AD` 变 `0000 17` |
+| 松下 `R` 改成三菱的 `0xAF`（文件寄存器） | `mc/panasonic_device_table` 的 `R code: expected <144>, got <175>`；`mc/panasonic_bit_request_frame` 帧尾 `AF`；回环读直接抛空引用 |
+| 位写用 `point.Address.Offset` 而非折后的绝对位 | `mc/panasonic_writes_relay_bit` 的 `absolute bit 170 was set: expected <True>, got <False>` |
+| 放行位区的非 bool 请求（按位发） | `mc/panasonic_bit_region_word_rejected` 的 `expected <DataTypeError>, got <Normal>` |
+| Keyence 表混入三菱的 `Z` | `mc/keyence_device_table` 的 `Z is not a Keyence device` 断言失败 |
+| `keyence-mc-3e` 映射成 Melsec 表 | `mc/profile_resolves_five_protocols` 的 `keyence-mc-3e` 断言（表对象不符） |
+| 注册表只留 5 个 MC 工厂中的 4 个 | `contract/drivers_expose_registered_protocols` 的 `expected <20>, got <19>`；重复注册三菱则当场报 `duplicate daq factory` |
+
+探活点随 profile 的 wiring（三菱/基恩士 `D:0`、松下 `DT:0`）没有可独立观察的差异——`DT` 与 `D`
+的设备码同为 `0xA8`，所以这条只在表级断言（`McProfileTests` 校验 `ProbeDevice` 必须是字设备），
+不假装有一条回环证据。明细见 `protocol-status.md` §2.5。
+
+前一轮（+15 条）的改动是**纯增量**：把三菱 MC 3E 的 ASCII 编码做成第 17 个协议
 （`mitsubishi-mc-3e-ascii`）。新增 `IMcCodec` 抽象（`McBinaryCodec` 包既有二进制实现、
 `McAsciiCodec` 做「文本 ↔ 二进制规范字节」转换），驱动/窗口/逐点解码零改动。
 用例分布：`mc/ascii_*` 黄金帧 9 条、主站↔ASCII 从站回环 4 条、`uic sim` 两个端口共用一份

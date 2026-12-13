@@ -37,8 +37,8 @@
 | S7comm | 从站 | 已实现（仅仿真） | `Uic.Sim.S7` | FR-COL-04 的自测 |
 | BACnet/IP | 主站 | 已实现（对象读写、RPM、响应分段、COV） | `Uic.Codec.Bacnet` + `Uic.Driver.Bacnet` | FR-CFG-01 的 object 寻址 |
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
-| 三菱 MC 3E（二进制 / ASCII） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
-| 三菱 MC 3E（二进制 / ASCII） | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
+| MC 3E 族（三菱 / 基恩士 / 松下；二进制 / ASCII） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐；同帧换表解锁基恩士 2 页、松下 1 页） |
+| MC 3E 族 | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测（一个口可接三家） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
@@ -63,9 +63,11 @@
   （仍是轮询），Basic256Sha256 没有仓内端到端（见 §3.4）。
 - **BACnet/IP 已实现**：对象读写、ReadPropertyMultiple、响应分段重组、COV 订阅、
   数组元素索引与写优先级；COV 通过可选订阅会话提供，采集主路径仍轮询（见 §2.4）。
-- **三菱 MC 3E 已落主站**（Q/L 系列，3E 帧的两个协议名：`mitsubishi-mc-3e` 与
-  `mitsubishi-mc-3e-ascii`），字/位软元件批量读写 + `D:n.bit` 位寻址，黄金帧与主站↔内置
-  从站回环验证；只有 TCP、只有 3E 帧，无 UDP/4E/FX 串行，`.bit` 写是读-改-写非原子（见 §2.5）。
+- **MC 3E 已落一族主站**（5 个协议名）：三菱 Q/L 的二进制/ASCII（`mitsubishi-mc-3e` /
+  `mitsubishi-mc-3e-ascii`）、基恩士 KV 的二进制/ASCII（`keyence-mc-3e` / `keyence-mc-3e-ascii`）、
+  松下 FP7 的二进制（`panasonic-mc-3e`）。字/位软元件批量读写、`D:n.bit` 位寻址，黄金帧与
+  主站↔内置从站回环验证；帧层同源，差异只是**软元件表**与**位寻址口径**。只有 TCP、只有 3E 帧，
+  无 UDP/4E/FX 串行，`.bit` 写是读-改-写非原子；松下位区只做 bool（不含位区字读）（见 §2.5）。
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
   标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
   UDT 结构体与在线变量树、`.acd` 离线解析；不做 Class 1 I/O 与 CIP Security（见 §2.6）。
@@ -237,12 +239,29 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 回环里有一条专测 invoke-id 配对（从站故意先回一条 invoke-id 不对的响应），
 还原成「收到就用」会立刻失败。
 
-## 2.5 MC 3E（三菱）主站
+## 2.5 MC 3E 族（三菱 / 基恩士 / 松下）主站
 
-`protocol: "mitsubishi-mc-3e"` 表示网关作为主站，走三菱 MC 协议的 **3E 帧（二进制）**；
-`protocol: "mitsubishi-mc-3e-ascii"` 是同一套命令的 **3E 帧（ASCII）** 表示。两者共用一份
-驱动与一套窗口/解码逻辑，差异只在 `IMcCodec` 的表示转换：二进制头 9 字节、长度以字节计；
-ASCII 头 18 字符、长度以字符计，字数据每字 4 字符高位在前、位数据每点 1 字符。
+一家一页、一个协议名：
+
+| `protocol` | 厂商 | 软元件表 | 编码 |
+|---|---|---|---|
+| `mitsubishi-mc-3e` | 三菱 Q/L | Melsec | 二进制 |
+| `mitsubishi-mc-3e-ascii` | 三菱 Q/L | Melsec | ASCII |
+| `keyence-mc-3e` | 基恩士 KV | Keyence | 二进制 |
+| `keyence-mc-3e-ascii` | 基恩士 KV | Keyence | ASCII |
+| `panasonic-mc-3e` | 松下 FP7 | Panasonic | 二进制 |
+
+三家的 **3E 帧、命令、端码完全一致**，差异是两个正交维度，各收一层：
+
+- **编码（`IMcCodec`）**：二进制头 9 字节、长度以字节计；ASCII 头 18 字符、长度以字符计，
+  字数据每字 4 字符高位在前、位数据每点 1 字符。命令、软元件、窗口、端码都不变。
+- **软元件表（`McProfile`）**：名字 → 设备码 + 位/字；表里没有的区域在组帧前被拒，不猜、
+  不降级成某个字区。另带一个**位寻址口径**：三菱/基恩士是绝对位号（`M:10` 就是第 10 个
+  继电器），松下是「字号.位号」（`R:10.0xA` → 线上 `10*16+10 = 170`）。
+
+一个端口只说一种编码、属于一家厂商：驱动**不做首字节自动识别**，也不从地址猜厂商。
+协议名是通道的声明，配错要表现为链路失败而不是「读到 0」。松下没有 ASCII 形态
+（它的 ASCII 是 MEWTOCOL，不属于本驱动），`panasonic-mc-3e-ascii` 在注册表层面就不存在。
 
 只做 TCP + 3E：不做 UDP、不做 4E 的站号扩展头，也不做 FX 串行/1E/A1E/A3C/A4C 等老变体——
 每一种都是另一套帧格式，混在一起会让「看起来支持 MC」变成「支持了其中一小部分」。
@@ -250,10 +269,11 @@ ASCII 头 18 字符、长度以字符计，字数据每字 4 字符高位在前�
 | 能力 | 实现情况 |
 |---|---|
 | 帧 | 请求副头 `50 00`、响应副头 `D0 00`；批量读 `0x0401`、批量写 `0x1401`；子命令 `0x0000` 字 / `0x0001` 位 |
-| 编码 | 二进制（`mitsubishi-mc-3e`）/ ASCII（`mitsubishi-mc-3e-ascii`）；命令、软元件、窗口、端码一致，只有字节 ↔ 十六进制文本不同。**一个端口只认一种编码，不做自动识别**（配置错要表现为链路失败） |
+| 编码 | 每家两个 id（`<vendor>-mc-3e` / `<vendor>-mc-3e-ascii`），松下只有二进制；命令、软元件、窗口、端码一致，只有字节 ↔ 十六进制文本不同。**一个端口只认一种编码，不做自动识别**（配置错要表现为链路失败） |
 | 站参数 | 设备标签 `networkNo`/`pcNo`/`ioNo`/`stationNo`/`monitorTimer`，默认 `00`/`FF`/`0x03FF`/`00`/`0x0010`；十进制、`0x`、`h` 都收，越界报 `Unsupported` |
-| 软元件 | 字：D/W/R/ZR/Z/TN/CN/SD/SW；位：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS。未列出的名字在组帧前被拒，不静默降级成某个字区 |
-| 地址 | `addressName` 形如 `<device>:<number>[.bit]`，如 `D:100`、`D:100.3`、`M:0`；数字默认十进制，`0x` 前缀或 `h` 后缀为十六进制 |
+| 软元件表 | **三菱**（25 项）字：D/W/R/ZR/Z/TN/CN/SD/SW；位：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。**基恩士**（17 项，KV 手册承诺的子集）字：D/SD/R/TN/CN/ZR/W；位：X/Y/B/M/L/SM/TS/TC/CS/CC——三菱表里的 Z/F/V/S/SB/DX/DY 明确拒绝。**松下**（12 项）字：DT/LD/TN/CN/SD；位：X/Y/L/R/TS/CS/SM（`R` 是内部继电器 `0x90`，不是三菱的文件寄存器 `0xAF`） |
+| 位寻址 | 三菱/基恩士：位区数字即绝对位号（`M:10`）；松下：`<字区>:<字号>.<位号>`（`R:10.0xA` → 绝对位 170），位区本版只做 bool |
+| 地址 | `addressName` 形如 `<device>:<number>[.bit]`，如 `D:100`、`D:100.3`、`M:0`、`R:10.0xA`；数字与位号默认十进制，`0x` 前缀或 `h` 后缀为十六进制（裸写 `A` 被拒，与偏移规则一致） |
 | 批量窗口 | 读/写字 ≤480 字、位 ≤3584 位（协议上限）；同软元件、同访问形态、首尾相接才合并，跨空洞另起一窗 |
 | 字节序 | 线上每字小端，驱动先把每个 16 位寄存器字节对调再交给 `ValueCodec`；16 位默认 `abcd`，32 位三菱低字在前用 `cdab` |
 | 端码 | `0xC050..0xC052`/`0xC056`/`0xC05B`/`0xC05C` → `address_error`；`0xC059` → `unsupported`；其余非零 → `protocol`。**原始端码始终进消息**，现场据此查手册补表 |
@@ -261,6 +281,10 @@ ASCII 头 18 字符、长度以字符计，字数据每字 4 字符高位在前�
 **为什么 `.bit` 必须显式写**：字软元件上配 `bool` 却不带 `.bit`，驱动只能猜「整字是否为 0」；
 这条猜测一旦猜错，读回来的值看着有量、位置全错。因此字软元件的 bool 点位缺 `.bit` 直接报
 `address_error`；反过来，位软元件本身就是一位，带 `.bit` 也要拒绝。
+
+**松下的位区写法**：`R10.A` 落到配置里是 `R:10.0xA`（或 `R:10.Ah`、`R:10.10`），三种写法
+同值；不带 `.bit` 的位区 bool（`R:10`）与位区的非 bool 请求都报 `address_error`——本版不做
+「把 16 点继电器当 1 个字读」的位区字访问，需要时再按新子命令加。
 
 **`.bit` 写是读-改-写、不是原子操作**：MC 的位写子命令只对位软元件有效；对字软元件的某一位
 写入，驱动先读整字、改那一位、再整字写回。两次往返之间 PLC 侧若改了同字的其它位，会被这次
@@ -275,7 +299,19 @@ CPU 的同一个区，从一侧写、另一侧立刻能读到。示例配置里�
 只是软元件内存与它们不同源）。这样「示例配置 → 真实从站 → 真实主站」对 MC 也通了，
 与另外三协议对齐。
 
-证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、
+**三张表与位寻址的证据**（纯函数 / 驱动分类）：`mc/profile_resolves_five_protocols`（5 个 id →
+表 + 编码、未知 id 报 `Unsupported`、松下无 ASCII 组合）、`mc/keyence_device_table`（17 项逐项代码
++ Z/F/V/S/SB/DX/DY/EM/FM/DM 全拒）、`mc/panasonic_device_table`（12 项逐项，`R=0x90`，D/M/W/ZR 拒）、
+`mc/panasonic_word_bit_maps_to_absolute`（R10.A=170、越界位、超 3 字节字段）、
+`mc/panasonic_bit_request_frame`（二进制/ASCII 黄金帧，起点 `0000AD`）、
+`mc/keyence_frames_are_identical_to_mitsubishi`（同地址两表组帧逐字节相同）。
+
+**回环证据**：`mc/keyence_binary_read_write`、`mc/keyence_ascii_read_write`（表 × 编码两维独立）、
+`mc/panasonic_reads_dt_and_r_bits`（DT100 字 + R0.10 / R10.10 位，170 错算成 10/20 都会露馅）、
+`mc/panasonic_writes_relay_bit`（只翻绝对位 170、相邻位不变）、
+`mc/panasonic_bit_region_word_rejected`（位区非 bool 不发帧）。
+
+三菱侧证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、
 `mc/write_bit_request_frame`、`mc/error_end_code_frame`、`mc/address_resolves_devices`、
 `mc/words_swap_and_float32`、`mc/end_code_table`（纯函数黄金帧）；主站↔从站回环
 `mc/probe_establishes_full_session`、`mc/read_word_registers`、`mc/read_mixed_word_and_bit_devices`、
@@ -294,10 +330,16 @@ CPU 的同一个区，从一侧写、另一侧立刻能读到。示例配置里�
 `mc/ascii_read_word_and_bit`、`mc/ascii_write_then_read_back`、
 `mc/ascii_out_of_range_is_address_error`、`mc/ascii_driver_rejects_binary_port`（编码配错
 必须失败而不是静默读出 0）；`uic sim` 端到端
-`mc/sim_mode_demo_config_reads_every_point`、`mc/sim_mode_ascii_port_shares_the_same_memory`。
+`mc/sim_mode_demo_config_reads_every_point`、`mc/sim_mode_ascii_port_shares_the_same_memory`
+（sim 只有一个 MC 口、一份软元件内存：从站按**设备码**存，三菱/基恩士/松下看的是同一份，
+「只有一个口」不代表只支持一家）。
 
 **明确不支持并报错**：UDP、4E 帧、FX 串行/1E/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
-读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。
+读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。按厂商另有：松下的 MEWTOCOL-COM/DAT
+与 FP0R 串口（另有插件）、松下 MC 的 ASCII 形态；基恩士的 Upper Link / Nano / 旧 KV / DL-EN1 /
+SR-2000（各自是另一套帧），以及 KV 工程名 `EM`/`FM` 的别名（网关只认 MC 名：`EM100` 写
+`D:100100`、`FM100` 写 `R:100`）。KV 的固件/单元门槛（V2 及以上、KV-EP21V / KV-NC1EP）与
+软元件范围是现场事实，驱动只保证「名字 → 代码」不错，范围由端码回答。
 
 ## 2.6 EtherNet/IP + CIP（罗克韦尔/AB）主站
 

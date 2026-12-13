@@ -344,8 +344,10 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 | `M:0` | 内部继电器 M0（位软元件，`dataType` 必须是 `bool`） |
 | `D:0x64` / `D:64h` | 十六进制编号，等价于 `D:100` |
 
-软元件名不区分大小写。字软元件：D/W/R/ZR/Z/TN/CN/SD/SW；位软元件：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS。
-名字不在表里会在组帧前被拒（`address_error`），不会「当成某个字区读回一堆 0」。
+软元件名不区分大小写。上表是三菱的表（`mitsubishi-mc-3e` / `-ascii`）：字软元件
+D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。名字不在表里会在
+组帧前被拒（`address_error`），不会「当成某个字区读回一堆 0」。基恩士与松下的表不同，见下文
+「基恩士 MC 通道」「松下 MC 通道」。
 
 ```json
 {
@@ -378,6 +380,66 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 用的那套）里的 `mc-1` 设备直连二进制口，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
 运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
 端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
+
+### 基恩士 MC 通道（主站）
+
+`protocol: "keyence-mc-3e"`（二进制）/ `"keyence-mc-3e-ascii"`（ASCII）：基恩士 KV 系列启用
+**MC 协议 QnA 兼容 3E** 服务后接进来。帧、命令、站参数、批量窗口与三菱完全一致（一个工厂
+只差协议名与软元件表），默认端口同样 **5000**。上位条件属现场事实：KV-7500/5500 内置以太网
+直接开 MC 服务；带 KV-EP21V / KV-NC1EP 的机型需要 CPU 功能版本 V2 及以上；KV STUDIO 的
+8500 端口与 Upper Link 的 8501 是两个别的服务，不能只改网关端口。
+
+```json
+{
+  "id": "kv-1",
+  "name": "基恩士 KV-7500",
+  "protocol": "keyence-mc-3e",
+  "transport": "tcp",
+  "host": "192.168.1.30",
+  "port": 5000
+}
+```
+
+点位必须用 **MC 名**，不能填 KV 工程名（`EM100` → `D:100100`、`FM100` → `R:100`、
+`DM100` → `D:100`；`T10`/`C10` 的触点用 `TS:10`/`CS:10`，当前值用 `TN:10`/`CN:10`）：
+
+| 类别 | 软元件 |
+|---|---|
+| 字（十进制编号） | `D` `SD` `R` `TN` `CN` |
+| 字（十六进制编号） | `ZR` `W` |
+| 位（十六进制编号） | `X` `Y` `B` |
+| 位（十进制编号） | `M` `L` `SM` `TS` `TC` `CS` `CC` |
+
+这张表是 KV 手册「设备区域」明确给出的子集：三菱表里有的 `Z`/`F`/`V`/`S`/`SB`/`DX`/`DY`
+在基恩士通道上**直接报 `address_error`**（消息列出本表支持的名字），不猜、不等端码
+`C05C`。现场某型号确认支持后加一行即可。
+
+### 松下 MC 通道（主站）
+
+`protocol: "panasonic-mc-3e"`：松下 FP7 内置 LAN 的 **MC 协议（QnA 兼容 3E 二进制）**，
+仅 TCP 客户端，默认端口 **5000**（以 FPWIN GR7 里实际的 `Home port number` 为准）。
+FP7 的 MC 服务要在 `Options → FP7 Configuration → Built-in ET-LAN → User connection information`
+里显式设成 `MC protocol (QnA compatible 3E frame, binary)` + `TCP/IP` + `Server connection`。
+**松下没有 ASCII 形态**：它的 ASCII 是 MEWTOCOL，属于另一个插件；配 `panasonic-mc-3e-ascii`
+在注册表层面就不存在（`config/apply` 整份被拒）。
+
+| 类别 | 软元件 |
+|---|---|
+| 字 | `DT`（数据寄存器，码 `0xA8`）`LD` `TN` `CN` `SD` |
+| 位 | `X` `Y` `L` `R`（内部继电器，码 `0x90`）`TS` `CS` `SM` |
+
+**位区按「字号.位号」书写**，线上是绝对位号 `字号 × 16 + 位号`：
+
+| 现场写法 | 配置写法 | 线上绝对位 |
+|---|---|---|
+| `R10.A` | `R:10.0xA`（或 `R:10.Ah`、`R:10.10`） | `10*16+10 = 170` |
+| `R0.0` | `R:0.0` | `0` |
+| `X1.8` | `X:1.0x8` | `1*16+8 = 24` |
+
+位区只做 `bool` 单点：不带 `.bit`（`R:10`）或配非 `bool`（`R:10.3` + `uint16`）都报
+`address_error`——本版不做「16 点当 1 字」的位区字访问。三菱/基恩士的位区则相反：位号就是
+绝对位号，且不接受 `.bit` 后缀。注意松下的 `R` 是**内部继电器**（`0x90`），不是三菱的文件
+寄存器（`0xAF`），点表跨厂商抄写要用本表的名字。
 
 ### EtherNet/IP + CIP 通道（主站）
 
