@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "site": "ppi",
+  "server": { "listen": "127.0.0.1:8102", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-ppi", "journal": true },
+  "channels": [
+    {
+      "id": "ch-ppi",
+      "protocol": "ppi",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:5000" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-ppi",
+      "name": "内置 S7-200 PPI 从站",
+      "channel": "ch-ppi",
+      "unitId": 2,
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "m0_0",
+          "name": "M0.0",
+          "address": { "kind": "register", "area": "m", "offset": 0, "length": 1, "bit": 0 },
+          "dataType": "bool",
+          "enabled": true
+        },
+        {
+          "id": "v0",
+          "name": "VW0",
+          "address": { "kind": "register", "area": "v", "offset": 0, "length": 2, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "v2",
+          "name": "VW2",
+          "address": { "kind": "register", "area": "v", "offset": 2, "length": 2, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

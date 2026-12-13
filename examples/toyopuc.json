@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "site": "toyopuc",
+  "server": { "listen": "127.0.0.1:8101", "token": "dev-token-0123456789" },
+  "storage": { "dir": "./data-toyopuc", "journal": true },
+  "channels": [
+    {
+      "id": "ch-tp",
+      "protocol": "toyopuc",
+      "transport": { "kind": "tcp", "address": "127.0.0.1:5000" },
+      "concurrency": 1,
+      "timeout": "2s"
+    }
+  ],
+  "devices": [
+    {
+      "id": "sim-tp",
+      "name": "内置 TOYOPUC 从站",
+      "channel": "ch-tp",
+      "interval": "500ms",
+      "timeout": "2s",
+      "enabled": true,
+      "points": [
+        {
+          "id": "d0",
+          "name": "D0",
+          "address": { "kind": "register", "area": "d", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "d1",
+          "name": "D1",
+          "address": { "kind": "register", "area": "d", "offset": 1, "length": 1, "bit": -1 },
+          "dataType": "uint16",
+          "enabled": true
+        },
+        {
+          "id": "m0",
+          "name": "M0",
+          "address": { "kind": "register", "area": "m", "offset": 0, "length": 1, "bit": -1 },
+          "dataType": "bool",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}
