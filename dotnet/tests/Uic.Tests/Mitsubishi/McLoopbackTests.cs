@@ -41,6 +41,11 @@ internal static class McLoopbackTests
         tests.Add(new TestCase("mc/ascii_write_then_read_back", AsciiWriteThenReadBack));
         tests.Add(new TestCase("mc/ascii_out_of_range_is_address_error", AsciiOutOfRangeIsAddressError));
         tests.Add(new TestCase("mc/ascii_driver_rejects_binary_port", AsciiDriverRejectsBinaryPort));
+        tests.Add(new TestCase("mc/keyence_binary_read_write", KeyenceBinaryReadWrite));
+        tests.Add(new TestCase("mc/keyence_ascii_read_write", KeyenceAsciiReadWrite));
+        tests.Add(new TestCase("mc/panasonic_reads_dt_and_r_bits", PanasonicReadsDtAndRelayBits));
+        tests.Add(new TestCase("mc/panasonic_writes_relay_bit", PanasonicWritesRelayBit));
+        tests.Add(new TestCase("mc/panasonic_bit_region_word_rejected", PanasonicBitRegionWordRejected));
     }
 
     private static (Channel Channel, Device Device) Setup(
@@ -68,7 +73,11 @@ internal static class McLoopbackTests
         });
 
     private static DaqSession Open(Channel channel, Device device)
-        => new(new MitsubishiFactory().Create(device, channel), channel.Protocol);
+    {
+        // 与生产注册表同一条路径：协议名 → (厂商表, 编码) → 对应的工厂实例。
+        var dialect = McProtocols.Resolve(channel.Protocol);
+        return new(new MitsubishiFactory(dialect.Profile, dialect.Encoding).Create(device, channel), channel.Protocol);
+    }
 
     private static async Task<McTcpSlaveServer> StartSlaveAsync(
         McSlaveModel model, McEncoding encoding = McEncoding.Binary)
@@ -99,6 +108,9 @@ internal static class McLoopbackTests
 
     private static byte Code(string name) =>
         McAddress.TryResolve(name, out var device) ? device.Code : throw new InvalidOperationException(name);
+
+    private static byte Code(McProfile profile, string name) =>
+        profile.TryResolve(name, out var device) ? device.Code : throw new InvalidOperationException(name);
 
     private static Task ProbeEstablishesSession(TestContext t)
     {
@@ -717,6 +729,183 @@ internal static class McLoopbackTests
             t.Equal(QualityType.Exception, samples[0].Quality, "a mis-wired encoding is a link failure");
             t.Ok(samples[0].Value is null, "no value is fabricated from a foreign frame");
             t.Equal(0, model.RequestCount, "the binary slave never accepted the ASCII frame");
+        });
+    }
+
+    // ── 基恩士 / 松下（同一帧层，不同软元件表）───────────────────────────
+    //
+    // 帧层与三菱完全同源（McProfileTests 已逐字节证明），回环要证明的是另一半：
+    // 「协议名 → 表 → 设备码」在真 TCP 上确实落到从站的同一个内存里，且松下的
+    // 「字号.位号」真的折成了绝对位。点表跨厂商抄错必须当场被拒，不发帧。
+
+    private static Task KeyenceBinaryReadWrite(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            var d = Code(McProfiles.Keyence, "D");
+            var m = Code(McProfiles.Keyence, "M");
+            model.SeedWord(d, 100, 0x1234);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port, protocol: "keyence-mc-3e");
+            var word = Word("w", "D", 100);
+            var flag = BitDevice("flag", "M", 10);
+            // S 是三菱表里有、KV 手册没有的区域：发上去只会换回 C05C，提前拒绝更可读。
+            var foreign = Word("s", "S", 10);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { word, flag, foreign }, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(4660d, byId["w"].Value!.AsNumber(), "Keyence D100 = 0x1234");
+            t.Equal(QualityType.Normal, byId["w"].Quality, "the word read is normal");
+            t.Equal(false, byId["flag"].Value!.Bool, "M10 starts clear");
+            t.Equal(QualityType.DataTypeError, byId["s"].Quality, "S is not a Keyence device");
+            t.Contains(byId["s"].Error ?? string.Empty, "keyence", "the message names the vendor table");
+            t.Equal(2, model.RequestCount,
+                "one word window + one bit window; the bad name never reaches the wire");
+
+            var writes = await conn.WriteAsync(new[] { new WriteCommand(flag, DataValue.Boolean(true)) }, t.Ct);
+            t.Ok(writes[0].Ok, $"bit write accepted ({writes[0].Error})");
+            t.Equal(true, model.BitAt(m, 10), "M10 was set through the Keyence table");
+
+            var back = await conn.ReadAsync(new[] { word, flag }, t.Ct);
+            var backById = back.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(4660d, backById["w"].Value!.AsNumber(), "word survives the round trip");
+            t.Equal(true, backById["flag"].Value!.Bool, "the written bit reads back");
+        });
+    }
+
+    private static Task KeyenceAsciiReadWrite(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 「表 × 编码」是两维：基恩士的 ASCII 口用的是同一张 KV 表，只是写成十六进制文本。
+            var model = new McSlaveModel();
+            var d = Code(McProfiles.Keyence, "D");
+            var m = Code(McProfiles.Keyence, "M");
+            model.SeedWord(d, 100, 0x5678);
+            await using var server = await StartSlaveAsync(model, McEncoding.Ascii);
+
+            var (channel, device) = Setup(server.Port, protocol: "keyence-mc-3e-ascii");
+            var word = Word("w", "D", 100);
+            var flag = BitDevice("flag", "M", 7);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { word, flag }, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(22136d, byId["w"].Value!.AsNumber(), "Keyence ASCII D100 = 0x5678");
+            t.Equal(false, byId["flag"].Value!.Bool, "M7 starts clear");
+
+            var writes = await conn.WriteAsync(new[] { new WriteCommand(flag, DataValue.Boolean(true)) }, t.Ct);
+            t.Ok(writes[0].Ok, $"bit write accepted over ASCII ({writes[0].Error})");
+            t.Equal(true, model.BitAt(m, 7), "M7 was set through the ASCII frame");
+
+            var back = await conn.ReadAsync(new[] { word, flag }, t.Ct);
+            var backById = back.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(22136d, backById["w"].Value!.AsNumber(), "word survives the ASCII round trip");
+            t.Equal(true, backById["flag"].Value!.Bool, "the written bit reads back over ASCII");
+        });
+    }
+
+    private static Task PanasonicReadsDtAndRelayBits(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            var dt = Code(McProfiles.Panasonic, "DT");
+            var r = Code(McProfiles.Panasonic, "R");
+            model.SeedWord(dt, 100, 0x1234);
+
+            // 位区是「字号.位号」，线上是绝对位：R0.10 → 10，R10.10 → 170。
+            // 把三处种成不同的值：把 170 错算成 10（忘了 ×16）或 20（字号+位号）都会立刻露馅。
+            model.SeedBit(r, 10, true);
+            model.SeedBit(r, 20, true);
+            model.SeedBit(r, 170, false);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port, protocol: "panasonic-mc-3e");
+            var word = Word("dt", "DT", 100);
+            var low = WordBit("low", "R", 0, 10);    // 绝对位 10
+            var high = WordBit("high", "R", 10, 10); // 绝对位 170
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { word, low, high }, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            foreach (var s in samples)
+                t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality ({s.Error})");
+
+            t.Equal(4660d, byId["dt"].Value!.AsNumber(), "DT100 = 0x1234 (code 0xA8)");
+            t.Equal(true, byId["low"].Value!.Bool, "R0.10 reads absolute bit 10");
+            t.Equal(false, byId["high"].Value!.Bool, "R10.10 reads absolute bit 170, not bit 10");
+
+            // 字窗 1 帧 + 两个不相邻的位窗各 1 帧（字号 0 与 10 折成绝对位后不连续）。
+            t.Equal(3, model.RequestCount, "one word window and two bit windows");
+        });
+    }
+
+    private static Task PanasonicWritesRelayBit(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            var r = Code(McProfiles.Panasonic, "R");
+            model.SeedBit(r, 169, true);
+            model.SeedBit(r, 170, false);
+            model.SeedBit(r, 171, true);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port, protocol: "panasonic-mc-3e");
+            var relay = WordBit("relay", "R", 10, 10); // 绝对位 170
+
+            await using var conn = Open(channel, device);
+            var on = await conn.WriteAsync(new[] { new WriteCommand(relay, DataValue.Boolean(true)) }, t.Ct);
+            t.Ok(on[0].Ok, $"write accepted ({on[0].Error})");
+            t.Equal(true, model.BitAt(r, 170), "absolute bit 170 was set");
+
+            // 相邻位是「字内其它位」，写一个位不能顺手翻动它们。
+            t.Equal(true, model.BitAt(r, 169), "bit 169 is untouched");
+            t.Equal(true, model.BitAt(r, 171), "bit 171 is untouched");
+
+            var off = await conn.WriteAsync(new[] { new WriteCommand(relay, DataValue.Boolean(false)) }, t.Ct);
+            t.Ok(off[0].Ok, $"second write accepted ({off[0].Error})");
+            t.Equal(false, model.BitAt(r, 170), "absolute bit 170 was cleared");
+            t.Equal(true, model.BitAt(r, 169), "neighbours survive the second write");
+            t.Equal(true, model.BitAt(r, 171), "neighbours survive the second write");
+
+            var samples = await conn.ReadAsync(new[] { relay }, t.Ct);
+            t.Equal(false, samples[0].Value!.Bool, "read back the cleared relay");
+        });
+    }
+
+    private static Task PanasonicBitRegionWordRejected(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port, protocol: "panasonic-mc-3e");
+
+            // 位区在本版只有 bool 单点语义：不做「16 点当 1 字」的批量读。
+            var noBit = Word("nobit", "R", 100);
+            var nonBool = new PointRef(
+                "nonbool", AddressText.Format(PointAddress.Register("R", 100, 3)),
+                DataType.UInt16, DataFormat.ABCD, 1);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { noBit, nonBool }, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(QualityType.DataTypeError, byId["nobit"].Quality, "R:100 without .bit is a configuration error");
+            t.Contains(byId["nobit"].Error ?? string.Empty, "<word>.<bit>", "the message shows the word.bit form");
+            t.Equal(QualityType.DataTypeError, byId["nonbool"].Quality, "a bit region takes no word read");
+            t.Contains(byId["nonbool"].Error ?? string.Empty, "only supports bool",
+                "the message says bit regions are bool-only in this version");
+            t.Equal(0, model.RequestCount, "both are configuration errors, no frame sent");
         });
     }
 

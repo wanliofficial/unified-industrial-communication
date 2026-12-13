@@ -291,7 +291,18 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     /// </summary>
     private McAccess Classify(PointRef point)
     {
-        var device = ResolveDevice(point.Address.Area!);
+        // 未知软元件名按点表问题处理：驱动层的其它分类错都落 DataTypeError，
+        // 名字错没理由变成一次「设备异常」——它同样没发帧、也不该污染链路状态。
+        McDeviceInfo device;
+        try
+        {
+            device = ResolveDevice(point.Address.Area!);
+        }
+        catch (DriverException ex)
+        {
+            return McAccess.Invalid(ex.Message);
+        }
+
         var hasBit = point.Address.Bit != -1;
         var offset = point.Address.Offset;
 
