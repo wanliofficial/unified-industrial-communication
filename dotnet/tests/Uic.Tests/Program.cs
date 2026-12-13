@@ -51,6 +51,7 @@ ModbusVariantTests.Register(tests);
 S7CodecTests.Register(tests);
 S7LoopbackTests.Register(tests);
 McCodecTests.Register(tests);
+McAsciiCodecTests.Register(tests);
 McBasicsTests.Register(tests);
 McSlaveTests.Register(tests);
 McLoopbackTests.Register(tests);

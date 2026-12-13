@@ -10,23 +10,29 @@ namespace Uic.Codec.Mitsubishi;
 /// </summary>
 internal static class McGuards
 {
-    public static void GuardRange(McDeviceInfo device, int offset, int count, bool bits, int maxUnits)
+    /// <summary>
+    /// 校验一窗的取值范围。<paramref name="protocol"/> 让二进制与 ASCII 的错误消息
+    /// 各自点名言中的编码——现场同时配两条通道时，这条信息决定了该去查哪条。
+    /// </summary>
+    public static void GuardRange(
+        McDeviceInfo device, int offset, int count, bool bits, int maxUnits,
+        string protocol = McFrame.Protocol)
     {
         if (bits != device.IsBit)
-            throw DriverException.Address(McFrame.Protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 $"{device.Name} is a {(device.IsBit ? "bit" : "word")} device; " +
                 $"{(bits ? "bit" : "word")}-unit access was requested");
 
         if (offset < 0 || offset > 0xFFFFFF)
-            throw DriverException.Address(McFrame.Protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 $"{device.Name}: offset {offset} is outside 0..0xFFFFFF");
 
         if (count < 1 || count > 0xFFFF)
-            throw DriverException.Address(McFrame.Protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 $"{device.Name}: point count {count} is outside 1..65535");
 
         if (count > maxUnits)
-            throw DriverException.Address(McFrame.Protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 $"{device.Name}: {count} point(s) exceed the {maxUnits}-unit request limit; " +
                 "shorten the point length or split the array");
     }

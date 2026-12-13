@@ -1,3 +1,4 @@
+using Uic.Codec.Mitsubishi;
 using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.Mitsubishi;
@@ -19,6 +20,7 @@ internal static class McBasicsTests
         tests.Add(new TestCase("mc/basics_defaults_port_and_station", DefaultsPortAndStation));
         tests.Add(new TestCase("mc/basics_reads_hex_labels", ReadsHexLabels));
         tests.Add(new TestCase("mc/basics_rejects_out_of_range_labels", RejectsOutOfRangeLabels));
+        tests.Add(new TestCase("mc/basics_resolves_encoding_from_protocol", ResolvesEncodingFromProtocol));
     }
 
     private static Task CarriesDeviceId(TestContext t)
@@ -98,6 +100,32 @@ internal static class McBasicsTests
         return Task.CompletedTask;
     }
 
+    private static Task ResolvesEncodingFromProtocol(TestContext t)
+    {
+        // 编码是通道属性：同一条通道只说一种编码，协议名是唯一的声明处。
+        var binary = MitsubishiBasics.From(Device("plc"), Channel());
+        t.Equal(McEncoding.Binary, binary.Encoding, "the binary protocol name means binary frames");
+        t.Equal("mitsubishi-mc-3e", binary.Protocol, "binary protocol name is kept for messages");
+        t.Equal("mitsubishi-mc-3e", binary.ToChannel().Protocol, "the channel view keeps the protocol");
+
+        var ascii = MitsubishiBasics.From(Device("plc"), Channel(protocol: "mitsubishi-mc-3e-ascii"));
+        t.Equal(McEncoding.Ascii, ascii.Encoding, "the ASCII protocol name means ASCII frames");
+        t.Equal("mitsubishi-mc-3e-ascii", ascii.Protocol, "ASCII protocol name is kept for messages");
+        t.Equal("mitsubishi-mc-3e-ascii", ascii.ToChannel().Protocol, "the ASCII channel view keeps its protocol");
+
+        // 两个编码的实例不能落进同一个单例（单例池按公开属性比较）。
+        t.Ok(binary.Encoding != ascii.Encoding, "binary and ASCII configurations are not equal");
+
+        // 装配错工厂（别的协议名）必须当场拒绝：猜一种编码发上去只会得到看不懂的端码。
+        var ex = t.Throws<DriverException>(
+            () => MitsubishiBasics.From(Device("plc"), Channel(protocol: "modbus-tcp")),
+            "an unrelated protocol name is rejected");
+        t.Equal(ErrorKind.Unsupported, ex.Kind, "a protocol mismatch is a configuration error");
+        t.Contains(ex.Message, "modbus-tcp", "the message names the offending protocol");
+
+        return Task.CompletedTask;
+    }
+
     private static Device Device(string id, Dictionary<string, string>? labels = null) => new()
     {
         Id = id,
@@ -105,10 +133,10 @@ internal static class McBasicsTests
         Labels = labels is null ? new(StringComparer.Ordinal) : new(labels, StringComparer.Ordinal),
     };
 
-    private static Channel Channel() => new()
+    private static Channel Channel(string protocol = "mitsubishi-mc-3e") => new()
     {
         Id = "mc-1",
-        Protocol = "mitsubishi-mc-3e",
+        Protocol = protocol,
         Transport = "tcp",
         Host = "127.0.0.1",
         Port = 0,

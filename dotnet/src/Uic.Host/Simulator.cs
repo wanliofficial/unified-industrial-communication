@@ -48,6 +48,7 @@ public sealed class Simulator : IAsyncDisposable
     private readonly S7TcpSlaveServer _s7Server;
     private readonly BacnetUdpSlaveServer _bacnetServer;
     private readonly McTcpSlaveServer _mcServer;
+    private readonly McTcpSlaveServer _mcAsciiServer;
     private readonly FinsSlaveServer _finsServer;
     private readonly AdsSlaveServer _adsServer;
     private readonly Iec104SlaveServer _iec104Server;
@@ -60,7 +61,7 @@ public sealed class Simulator : IAsyncDisposable
 
     public Simulator(
         int port, int s7Port, int bacnetPort, int mcPort, int finsPort, ILogger log,
-        TimeSpan? period = null, int adsPort = 0, int iec104Port = 0)
+        TimeSpan? period = null, int adsPort = 0, int iec104Port = 0, int mcAsciiPort = 0)
     {
         _log = log;
         _period = period ?? TimeSpan.FromSeconds(1);
@@ -83,7 +84,9 @@ public sealed class Simulator : IAsyncDisposable
         _server = new ModbusTcpSlaveServer(IPAddress.Loopback, port, _model, _gate);
         _s7Server = new S7TcpSlaveServer(IPAddress.Loopback, s7Port, _s7Model);
         _bacnetServer = BacnetUdpSlaveServer.Start(_bacnetModel, bacnetPort);
-        _mcServer = new McTcpSlaveServer(IPAddress.Loopback, mcPort, _mcModel);
+        _mcServer = new McTcpSlaveServer(IPAddress.Loopback, mcPort, _mcModel, McEncoding.Binary);
+        // 同一份软元件内存、另一条监听口：ASCII 与二进制看到的是同一台 CPU 的同一个区。
+        _mcAsciiServer = new McTcpSlaveServer(IPAddress.Loopback, mcAsciiPort, _mcModel, McEncoding.Ascii);
         _finsServer = FinsSlaveServer.Start(finsPort, _finsModel);
         _adsServer = new AdsSlaveServer(IPAddress.Loopback, adsPort, _adsModel);
         _iec104Server = Iec104SlaveServer.Start(iec104Port, _iec104Model);
@@ -112,6 +115,9 @@ public sealed class Simulator : IAsyncDisposable
     /// </summary>
     public int McPort { get; private set; }
 
+    /// <summary>MC 3E ASCII 从站的实际监听端口（构造传 0 时由系统分配，<see cref="Start"/> 后才有值）。</summary>
+    public int McAsciiPort { get; private set; }
+
     /// <summary>ADS/AMS 从站的实际监听端口；构造时传 0 时由系统分配，<see cref="Start"/> 后才是真实值。</summary>
     public int AdsPort { get; private set; }
 
@@ -134,6 +140,8 @@ public sealed class Simulator : IAsyncDisposable
         _s7Server.Start();
         _mcServer.Start();
         McPort = _mcServer.Port;
+        _mcAsciiServer.Start();
+        McAsciiPort = _mcAsciiServer.Port;
         _adsServer.Start();
         AdsPort = _adsServer.Port;
         _iec104Server.Start();
@@ -143,6 +151,7 @@ public sealed class Simulator : IAsyncDisposable
         _log.LogInformation("s7 slave listening on 127.0.0.1:{Port}", S7Port);
         _log.LogInformation("bacnet/ip slave listening on 127.0.0.1:{Port}/udp", BacnetPort);
         _log.LogInformation("mc 3e slave listening on 127.0.0.1:{Port}", McPort);
+        _log.LogInformation("mc 3e ascii slave listening on 127.0.0.1:{Port}", McAsciiPort);
         _log.LogInformation("fins slave listening on 127.0.0.1:{Port} (tcp+udp)", FinsPort);
         _log.LogInformation("ads slave listening on 127.0.0.1:{Port} (ams/tcp)", AdsPort);
         _log.LogInformation("iec 104 slave listening on 127.0.0.1:{Port} (iec104)", Iec104Port);
@@ -423,6 +432,7 @@ public sealed class Simulator : IAsyncDisposable
         await _s7Server.DisposeAsync().ConfigureAwait(false);
         await _bacnetServer.DisposeAsync().ConfigureAwait(false);
         await _mcServer.DisposeAsync().ConfigureAwait(false);
+        await _mcAsciiServer.DisposeAsync().ConfigureAwait(false);
         await _finsServer.DisposeAsync().ConfigureAwait(false);
         await _adsServer.DisposeAsync().ConfigureAwait(false);
         await _iec104Server.DisposeAsync().ConfigureAwait(false);

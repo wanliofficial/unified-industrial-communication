@@ -1,0 +1,80 @@
+namespace Uic.Codec.Mitsubishi;
+
+/// <summary>
+/// MC 3E 的两种线上编码。帧结构、命令、端码完全一致，差别只在「字节还是十六进制文本」：
+/// 二进制帧头 9 字节、长度以字节计；ASCII 帧头 18 字符、长度以字符计。
+/// </summary>
+public enum McEncoding
+{
+    /// <summary>Qna-3E 二进制（<c>mitsubishi-mc-3e</c>）。</summary>
+    Binary = 0,
+
+    /// <summary>Qna-3E ASCII（<c>mitsubishi-mc-3e-ascii</c>）。</summary>
+    Ascii = 1,
+}
+
+/// <summary>
+/// 编码策略：把「读一窗 / 写一帧」的语义请求翻成线上字节，再把回包翻回
+/// **二进制规范字节**。
+///
+/// 为什么把差异收在这一层：两种编码的命令、子命令、软元件号、点数、端码语义
+/// 完全相同，只有「文本 ↔ 字节」的表示不同。让驱动按编码分支会把这套区别
+/// 抄进窗口切分、逐点解码、写-改-写三处；收进 codec 后，驱动仍然只面对
+/// 二进制规范字节（字小端、位 2 点/字节），解码路径零改动。
+///
+/// 接口只暴露驱动真正需要的东西：组帧、回包长度探测、回包解析。窗口上限、
+/// 端码分类、字节序这些共用规则仍由 <see cref="McConstants"/>/<see cref="McEndCode"/>/
+/// <see cref="McWords"/> 提供，不在两种编码里各写一份。
+/// </summary>
+public interface IMcCodec
+{
+    McEncoding Encoding { get; }
+
+    /// <summary>错误消息里标识编码的协议名（<c>mc-3e</c> / <c>mc-3e-ascii</c>）。</summary>
+    string Protocol { get; }
+
+    /// <summary>先读多少字节才能算出整帧长度：二进制 9，ASCII 18（长度字段在字符 14..17）。</summary>
+    int HeaderLength { get; }
+
+    byte[] BuildRead(McStation station, McDeviceInfo device, int offset, int count, bool bits);
+
+    /// <summary>
+    /// 组写帧。<paramref name="data"/> 是二进制规范字节（字按 MC 线上小端、位按
+    /// 2 点/字节），由驱动用 <see cref="McWords"/> 排好；本层只负责表示转换。
+    /// </summary>
+    byte[] BuildWrite(
+        McStation station, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data);
+
+    /// <summary>用 <see cref="HeaderLength"/> 字节的头算出「头之后还要读多少字节」。</summary>
+    int ResponseDataLength(ReadOnlySpan<byte> header);
+
+    /// <summary>解析读响应，返回二进制规范字节（与二进制编码的数据完全一致）。</summary>
+    byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits);
+
+    McEndResult ParseWrite(ReadOnlySpan<byte> frame);
+}
+
+/// <summary>编码 → codec 实例。无状态，按编码固定复用。</summary>
+public static class McCodecs
+{
+    public static IMcCodec For(McEncoding encoding) => encoding switch
+    {
+        McEncoding.Ascii => McAsciiCodec.Instance,
+        _ => McBinaryCodec.Instance,
+    };
+
+    /// <summary>协议名 → 编码；不是本族的协议名返回 <c>null</c>。</summary>
+    public static McEncoding? FromProtocol(string protocol) => protocol switch
+    {
+        McBinaryCodec.ProtocolName => McEncoding.Binary,
+        McAsciiCodec.ProtocolName => McEncoding.Ascii,
+        _ => null,
+    };
+
+    /// <summary>编码 → 协议名。</summary>
+    public static string ToProtocol(McEncoding encoding) => encoding switch
+    {
+        McEncoding.Ascii => McAsciiCodec.ProtocolName,
+        _ => McBinaryCodec.ProtocolName,
+    };
+}

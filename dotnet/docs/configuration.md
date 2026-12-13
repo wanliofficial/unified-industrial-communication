@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -305,6 +305,25 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 }
 ```
 
+同一台 PLC 若配置成 **3E ASCII**（三菱手册里的「3E 帧（ASCII）」），把 `protocol` 换成
+`mitsubishi-mc-3e-ascii`，端口与设备标签不变：
+
+```json
+{
+  "id": "mc-ascii-1",
+  "name": "三菱 Q 系列（ASCII）",
+  "protocol": "mitsubishi-mc-3e-ascii",
+  "transport": "tcp",
+  "host": "192.168.1.50",
+  "port": 5000
+}
+```
+
+两种编码是**同一个驱动的两种说法**：命令、软元件表、`addressName` 形状、批量窗口、端码
+映射全部一致，只有线上「字节 ↔ 十六进制文本」不同（请求头 9 字节 vs 18 字符，长度字段
+分别以字节/字符计，字数据分别小端两字节/4 字符高位在前）。点位表可以原样复用。一个端口
+只说一种编码：驱动**不做自动识别**，ASCII 插件接到二进制口会表现为链路失败而不是「读到 0」。
+
 设备 `labels` 里放站参数（都可省略，省略即用默认值；支持十进制、`0x`、`h` 三种写法，
 越界会让驱动创建失败并点名是哪个标签、合法范围是多少）：
 
@@ -351,10 +370,12 @@ Modbus 的 502）。3E 帧没有握手：每条请求自带站参数与监视定
 一帧，跨空洞另起一帧。单个字点自身超过 480 字（如声明 481 个寄存器的数组）无法切窗，
 发帧前就把该点标成 `address_error` 并点名上限，同批其它点照常读。
 
-**`uic sim` 里 MC 从站**：`uic sim` 除了 Modbus/S7/BACnet 从站，还会默认在
-`127.0.0.1:15000` 起一个 MC 3E 从站（端口用 `--mc-port` 改；不占被占的 5000，
-理由同 S7 避开 102）。示例配置（`DemoConfig.Build(enableLocalMc: true)`，即 `uic sim`
-用的那套）里的 `mc-1` 设备直连它，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
+**`uic sim` 里 MC 从站**：`uic sim` 除了 Modbus/S7/BACnet 从站，还会默认起两个 MC 3E
+从站：二进制在 `127.0.0.1:15000`（`--mc-port` 改）、ASCII 在 `127.0.0.1:15001`
+（`--mc-ascii-port` 改；不占被占的 5000，理由同 S7 避开 102）。两个监听口**共用同一份
+软元件内存**——ASCII 不是另一台 PLC，只是同一台 CPU 的另一种说法，所以从 ASCII 通道写进去
+的值能从二进制通道读出来。示例配置（`DemoConfig.Build(enableLocalMc: true)`，即 `uic sim`
+用的那套）里的 `mc-1` 设备直连二进制口，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
 运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
 端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
 

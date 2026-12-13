@@ -10,7 +10,7 @@
 > 当前形态见 `architecture.md` 与 `implementation-notes.md`。
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
-> `IDaq` 自研落地，当前共 16 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
+> `IDaq` 自研落地，当前共 17 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
 > 矩阵见 §3.4。
 
 ## 1. 两套驱动模型对不上的地方
@@ -28,7 +28,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（16 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（17 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -40,6 +40,7 @@
 | `modbus-ascii-over-tcp` | Master | tcp | register, file | 自研，ASCII 帧（`:`/LRC/CRLF）走 TCP 流 |
 | `s7` | Master | tcp | register（symbol 部分） | 自研，符号寻址 0xB2 / S7Plus / TPDU 切片 |
 | `mitsubishi-mc-3e` | Master | tcp | register（软元件名） | 自研，3E 二进制帧；字/位软元件批量读写 + `D:n.bit`，黄金帧 + 内置从站回环 |
+| `mitsubishi-mc-3e-ascii` | Master | tcp | register（软元件名） | 自研，同一套 3E 命令的 ASCII 表示（`IMcCodec` 换编码，窗口/解码零改动）；两个 sim 端口共用一份内存 |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
 | `fins` | Master | tcp, udp | register | 自研，同一 `fins` 按 `transport` 走 FINS/TCP 或 FINS/UDP；0101/0102 字/位读写、连续地址合并成窗 |
 | `ads` | Master | tcp | symbol | 自研，AMS/TCP 符号名 → 句柄 → 值；ReadWrite / ReadState / ReadDeviceInfo，`0x711` 自愈 |
@@ -109,7 +110,7 @@
 | 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | Micro800、DF1 串口 |
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
-| 日系 PLC | 三菱 Mitsubishi | ◐ | UDP/4E、FX Serial/Links、A1E、A3C、A4C、MC R |
+| 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII 均已落地；缺 UDP/4E、FX Serial/Links、A1E、A3C、A4C、MC R |
 | 日系 PLC | 欧姆龙 Omron | ◐ | HostLink / HostLink C-Mode、Omron CIP |
 | 日系 PLC | 基恩士 Keyence | ❌ | KV 系列、Nano、DL-EN1、SR-2000、MC |
 | 日系 PLC | 安川 Yaskawa | ❌ | Memobus TCP/UDP |
@@ -135,7 +136,7 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 16 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 17 个协议（8 个 PLC 现场总线族）。
 > 完全缺失的厂商/规约约 24 类，变体级缺口集中在已覆盖的 4 个厂商（西门子/三菱/罗克韦尔/欧姆龙）——
 > Modbus 的六个传输变体已全部补齐，不再算缺口。
 >

@@ -37,14 +37,19 @@ internal static class McLoopbackTests
         tests.Add(new TestCase("mc/reconnect_after_peer_closes", ReconnectAfterPeerCloses));
         tests.Add(new TestCase("mc/label_out_of_range_is_rejected", LabelOutOfRangeIsRejected));
         tests.Add(new TestCase("mc/devices_do_not_share_a_session", DevicesDoNotShareASession));
+        tests.Add(new TestCase("mc/ascii_read_word_and_bit", AsciiReadWordAndBit));
+        tests.Add(new TestCase("mc/ascii_write_then_read_back", AsciiWriteThenReadBack));
+        tests.Add(new TestCase("mc/ascii_out_of_range_is_address_error", AsciiOutOfRangeIsAddressError));
+        tests.Add(new TestCase("mc/ascii_driver_rejects_binary_port", AsciiDriverRejectsBinaryPort));
     }
 
     private static (Channel Channel, Device Device) Setup(
-        int port, string id = "plc-1", Dictionary<string, string>? labels = null, int connectTimeoutMs = 2000) => (
+        int port, string id = "plc-1", Dictionary<string, string>? labels = null, int connectTimeoutMs = 2000,
+        string protocol = "mitsubishi-mc-3e") => (
         new Channel
         {
             Id = "mc-ch",
-            Protocol = "mitsubishi-mc-3e",
+            Protocol = protocol,
             Transport = "tcp",
             Host = "127.0.0.1",
             Port = port,
@@ -65,13 +70,16 @@ internal static class McLoopbackTests
     private static DaqSession Open(Channel channel, Device device)
         => new(new MitsubishiFactory().Create(device, channel), channel.Protocol);
 
-    private static async Task<McTcpSlaveServer> StartSlaveAsync(McSlaveModel model)
+    private static async Task<McTcpSlaveServer> StartSlaveAsync(
+        McSlaveModel model, McEncoding encoding = McEncoding.Binary)
     {
-        var server = new McTcpSlaveServer(IPAddress.Loopback, 0, model);
+        var server = new McTcpSlaveServer(IPAddress.Loopback, 0, model, encoding);
         server.Start();
         await Task.Yield();
         return server;
     }
+
+    private const string AsciiProtocol = "mitsubishi-mc-3e-ascii";
 
     // 点位构造：字点 Length 是寄存器数（UInt16=1、Int32=2），Count 是元素数。
     private static PointRef Word(string id, string area, int offset) =>
@@ -581,6 +589,134 @@ internal static class McLoopbackTests
                 await daqB.DisposeAsync();
                 await daqA2.DisposeAsync();
             }
+        });
+    }
+
+    // ── ASCII 3E ────────────────────────────────────────────────────────
+    //
+    // ASCII 与二进制共用同一份驱动/窗口/解码，差异只在 codec。这里走真 TCP，
+    // 钉住「ASCII 主站 ↔ ASCII 从站」确实能跑通同一套点位语义；单测已经证明
+    // 两侧的字符格式对得上，回环证明的是装配与分发没错（协议名 → 编码 → 端口）。
+
+    private static Task AsciiReadWordAndBit(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            var d = Code("D");
+            var m = Code("M");
+            model.SeedWord(d, 100, 0x1234);
+            model.SeedWord(d, 101, 0x5678);
+            model.SeedBit(m, 0, true);
+            model.SeedBit(m, 1, false);
+            await using var server = await StartSlaveAsync(model, McEncoding.Ascii);
+
+            var (channel, device) = Setup(server.Port, protocol: AsciiProtocol);
+            var points = new[]
+            {
+                Word("a", "D", 100),
+                Word("b", "D", 101),
+                BitDevice("m0", "M", 0),
+                BitDevice("m1", "M", 1),
+            };
+
+            await using var conn = Open(channel, device);
+            await conn.ProbeAsync(t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(4, samples.Count, "one sample per point over ASCII");
+            t.Equal(4660d, byId["a"].Value!.AsNumber(), "D100 = 0x1234");
+            t.Equal(22136d, byId["b"].Value!.AsNumber(), "D101 = 0x5678");
+            t.Equal(true, byId["m0"].Value!.Bool, "M0 on");
+            t.Equal(false, byId["m1"].Value!.Bool, "M1 off");
+            foreach (var s in samples)
+                t.Equal(QualityType.Normal, s.Quality, $"{s.PointId} quality ({s.Error})");
+
+            // 探活读 1 字 + 字窗 1 帧 + 位窗 1 帧 = 3 帧，说明窗口语义没被编码改变。
+            t.Equal(3, model.RequestCount, "probe plus one word window plus one bit window");
+        });
+    }
+
+    private static Task AsciiWriteThenReadBack(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            var d = Code("D");
+            var m = Code("M");
+            await using var server = await StartSlaveAsync(model, McEncoding.Ascii);
+
+            var (channel, device) = Setup(server.Port, protocol: AsciiProtocol);
+            var point = DWord("setpoint", "D", 50);
+            var flag = BitDevice("flag", "M", 3);
+
+            await using var conn = Open(channel, device);
+            var writes = await conn.WriteAsync(new[]
+            {
+                new WriteCommand(point, DataValue.Number(DataType.Int32, 0x12345678)),
+                new WriteCommand(flag, DataValue.Boolean(true)),
+            }, t.Ct);
+
+            t.Equal(2, writes.Count, "one result per write");
+            foreach (var w in writes) t.Ok(w.Ok, $"write accepted ({w.Error})");
+
+            // ASCII 的「每字 4 字符高位在前」必须还原成三菱低字在前的内存布局。
+            t.Equal((ushort)0x5678, model.WordAt(d, 50), "D50 holds the low word");
+            t.Equal((ushort)0x1234, model.WordAt(d, 51), "D51 holds the high word");
+            t.Equal(true, model.BitAt(m, 3), "M3 was set");
+
+            var samples = await conn.ReadAsync(new[] { point, flag }, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+            t.Equal(305419896d, byId["setpoint"].Value!.AsNumber(), "read back the 32-bit value");
+            t.Equal(true, byId["flag"].Value!.Bool, "read back the written bit");
+        });
+    }
+
+    private static Task AsciiOutOfRangeIsAddressError(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            var model = new McSlaveModel();
+            await using var server = await StartSlaveAsync(model, McEncoding.Ascii);
+
+            var (channel, device) = Setup(server.Port, protocol: AsciiProtocol);
+            var point = Word("missing", "D", 9000);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+            // 端码在 ASCII 里是 4 个字符，但分类必须与二进制完全一致：点表问题 ≠ 链路问题。
+            t.Equal(QualityType.DataTypeError, samples[0].Quality,
+                "an out-of-range address is a configuration problem over ASCII too");
+            t.Contains(samples[0].Error ?? string.Empty, "C056", "the raw end code is preserved");
+            t.Contains(samples[0].Error ?? string.Empty, "mc-3e-ascii",
+                "the error names the ASCII encoding, not the binary one");
+        });
+    }
+
+    private static Task AsciiDriverRejectsBinaryPort(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 二进制从站口收到 ASCII 文本：分帧长度按二进制读出来是天文数字，只能断开。
+            // 驱动必须报链路失败，而不是把「D000…」当成数据静默解出 0。
+            // 这一条同时钉住「不做首字节自动识别」：配置错要暴露成故障。
+            var model = new McSlaveModel();
+            model.SeedWord(Code("D"), 0, 42);
+            await using var binaryServer = await StartSlaveAsync(model, McEncoding.Binary);
+
+            var (channel, device) = Setup(binaryServer.Port, protocol: AsciiProtocol);
+            var point = Word("p", "D", 0);
+
+            await using var conn = Open(channel, device);
+            var samples = await conn.ReadAsync(new[] { point }, t.Ct);
+
+            t.Equal(1, samples.Count, "one sample");
+            t.Equal(QualityType.Exception, samples[0].Quality, "a mis-wired encoding is a link failure");
+            t.Ok(samples[0].Value is null, "no value is fabricated from a foreign frame");
+            t.Equal(0, model.RequestCount, "the binary slave never accepted the ASCII frame");
         });
     }
 

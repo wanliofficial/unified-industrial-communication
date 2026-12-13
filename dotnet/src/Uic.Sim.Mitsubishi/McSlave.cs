@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using Uic.Codec.Mitsubishi;
 using Uic.Driver;
 
@@ -66,6 +67,13 @@ public static class McSlaveHandler
     private const int CountOffset = 19;
     private const int DataOffset = 21;
 
+    /// <summary>语义结果：端码 + 二进制规范数据。两种编码共用，只是各自封成不同的帧。</summary>
+    private readonly record struct Result(ushort EndCode, byte[] Data)
+    {
+        public static Result Ok(byte[] data) => new(0x0000, data);
+        public static Result Error(ushort code) => new(code, Array.Empty<byte>());
+    }
+
     public static byte[] Handle(McSlaveModel model, ReadOnlySpan<byte> request)
     {
         if (request.Length < DataOffset ||
@@ -84,32 +92,88 @@ public static class McSlaveHandler
         var code = request[DeviceCodeOffset];
         var count = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(CountOffset, 2));
 
+        var result = Execute(model, command, subcommand, code, offset, count, request[DataOffset..]);
+        return Response(request, result.EndCode, result.Data);
+    }
+
+    /// <summary>
+    /// ASCII 3E 请求 → ASCII 3E 响应。只做「文本 ↔ 规范字节」的表示转换，
+    /// 语义判定（软元件、命令、越界、端码）全部走与二进制同一个 <see cref="Execute"/>，
+    /// 否则两套编码的内置从站迟早会给出不同的端码。
+    /// </summary>
+    public static byte[] HandleAscii(McSlaveModel model, ReadOnlySpan<byte> request)
+    {
+        if (request.Length < McAsciiCodec.RequestDataOffset ||
+            request[0] != (byte)'5' || request[1] != (byte)'0' ||
+            request[2] != (byte)'0' || request[3] != (byte)'0')
+            return AsciiResponse(request, 0xC05F, ReadOnlySpan<char>.Empty);
+
+        if (!McAsciiCodec.TryParseHex(request.Slice(14, 4), out var length) ||
+            request.Length != McAsciiCodec.AsciiHeaderLength + length)
+            return AsciiResponse(request, 0xC05F, ReadOnlySpan<char>.Empty);
+
+        Interlocked.Increment(ref model.RequestCount);
+
+        if (!McAsciiCodec.TryParseHex(request.Slice(22, 4), out var command) ||
+            !McAsciiCodec.TryParseHex(request.Slice(26, 4), out var subcommand) ||
+            !McAsciiCodec.TryParseHex(request.Slice(30, 6), out var offset) ||
+            !McAsciiCodec.TryParseHex(request.Slice(36, 2), out var code) ||
+            !McAsciiCodec.TryParseHex(request.Slice(38, 4), out var count))
+            return AsciiResponse(request, 0xC05F, ReadOnlySpan<char>.Empty);
+
+        var bits = subcommand == McConstants.SubcommandBit;
+        var data = ReadOnlySpan<byte>.Empty;
+        if (command == McConstants.CommandBatchWrite)
+        {
+            try
+            {
+                data = McAsciiCodec.Instance.TextToData(request[McAsciiCodec.RequestDataOffset..], count, bits);
+            }
+            catch (DriverException)
+            {
+                // 写数据的字符数/十六进制不合法：与二进制「长度字段与内容不符」同一个端码。
+                return AsciiResponse(request, 0xC05F, ReadOnlySpan<char>.Empty);
+            }
+        }
+
+        var result = Execute(model, (ushort)command, (ushort)subcommand, (byte)code, offset, count, data);
+        var text = result.EndCode == 0 && result.Data.Length > 0
+            ? McAsciiCodec.DataToText(result.Data, count, bits)
+            : ReadOnlySpan<char>.Empty;
+
+        return AsciiResponse(request, result.EndCode, text);
+    }
+
+    /// <summary>语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用。</summary>
+    private static Result Execute(
+        McSlaveModel model, ushort command, ushort subcommand, byte code, int offset, int count,
+        ReadOnlySpan<byte> data)
+    {
         if (!TryFindByCode(code, out var device))
-            return Response(request, 0xC05C, ReadOnlySpan<byte>.Empty); // 软元件代码错误
+            return Result.Error(0xC05C); // 软元件代码错误
 
         var bits = subcommand == McConstants.SubcommandBit;
         if (subcommand != McConstants.SubcommandWord && subcommand != McConstants.SubcommandBit)
-            return Response(request, 0xC059, ReadOnlySpan<byte>.Empty);
+            return Result.Error(0xC059);
         if (bits != device.IsBit)
-            return Response(request, 0xC059, ReadOnlySpan<byte>.Empty); // 命令/子命令与设备不符
+            return Result.Error(0xC059); // 命令/子命令与设备不符
 
         return command switch
         {
-            McConstants.CommandBatchRead => Read(model, request, device, offset, count, bits),
-            McConstants.CommandBatchWrite => Write(model, request, device, offset, count, bits),
-            _ => Response(request, 0xC059, ReadOnlySpan<byte>.Empty),
+            McConstants.CommandBatchRead => Read(model, device, offset, count, bits),
+            McConstants.CommandBatchWrite => Write(model, device, offset, count, bits, data),
+            _ => Result.Error(0xC059),
         };
     }
 
-    private static byte[] Read(
-        McSlaveModel model, ReadOnlySpan<byte> request, McDeviceInfo device, int offset, int count, bool bits)
+    private static Result Read(McSlaveModel model, McDeviceInfo device, int offset, int count, bool bits)
     {
-        if (count < 1) return Response(request, 0xC052, ReadOnlySpan<byte>.Empty);
+        if (count < 1) return Result.Error(0xC052);
 
         if (bits)
         {
             var area = model.Bits(device.Code);
-            if (offset + count > area.Length) return Response(request, 0xC056, ReadOnlySpan<byte>.Empty);
+            if (offset + count > area.Length) return Result.Error(0xC056);
 
             var data = new byte[(count + 1) / 2];
             for (var i = 0; i < count; i++)
@@ -119,49 +183,47 @@ public static class McSlaveHandler
                 data[i / 2] |= (byte)(i % 2 == 0 ? 0x10 : 0x01);
             }
 
-            return Response(request, 0x0000, data);
+            return Result.Ok(data);
         }
 
         var words = model.Words(device.Code);
-        if (offset + count > words.Length) return Response(request, 0xC056, ReadOnlySpan<byte>.Empty);
+        if (offset + count > words.Length) return Result.Error(0xC056);
 
         var bytes = new byte[count * 2];
         for (var i = 0; i < count; i++)
             BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(i * 2, 2), words[offset + i]); // 线上小端
 
-        return Response(request, 0x0000, bytes);
+        return Result.Ok(bytes);
     }
 
-    private static byte[] Write(
-        McSlaveModel model, ReadOnlySpan<byte> request, McDeviceInfo device, int offset, int count, bool bits)
+    private static Result Write(
+        McSlaveModel model, McDeviceInfo device, int offset, int count, bool bits, ReadOnlySpan<byte> data)
     {
-        if (count < 1) return Response(request, 0xC052, ReadOnlySpan<byte>.Empty);
-
-        var data = request[DataOffset..];
+        if (count < 1) return Result.Error(0xC052);
 
         if (bits)
         {
             var needed = (count + 1) / 2;
-            if (data.Length < needed) return Response(request, 0xC05F, ReadOnlySpan<byte>.Empty);
+            if (data.Length < needed) return Result.Error(0xC05F);
 
             var area = model.Bits(device.Code);
-            if (offset + count > area.Length) return Response(request, 0xC056, ReadOnlySpan<byte>.Empty);
+            if (offset + count > area.Length) return Result.Error(0xC056);
 
             for (var i = 0; i < count; i++)
                 area[offset + i] = McWords.UnpackBit(data[i / 2], i % 2);
 
-            return Response(request, 0x0000, ReadOnlySpan<byte>.Empty);
+            return Result.Ok(Array.Empty<byte>());
         }
 
-        if (data.Length < count * 2) return Response(request, 0xC05F, ReadOnlySpan<byte>.Empty);
+        if (data.Length < count * 2) return Result.Error(0xC05F);
 
         var words = model.Words(device.Code);
-        if (offset + count > words.Length) return Response(request, 0xC056, ReadOnlySpan<byte>.Empty);
+        if (offset + count > words.Length) return Result.Error(0xC056);
 
         for (var i = 0; i < count; i++)
             words[offset + i] = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(i * 2, 2)); // 线上小端
 
-        return Response(request, 0x0000, ReadOnlySpan<byte>.Empty);
+        return Result.Ok(Array.Empty<byte>());
     }
 
     /// <summary>软元件代码 → 设备信息。codec 只暴露「名字 → 设备」，这里按代码反查一次。</summary>
@@ -196,6 +258,27 @@ public static class McSlaveHandler
         data.CopyTo(frame.AsSpan(McConstants.HeaderLength + 2));
         return frame;
     }
+
+    /// <summary>
+    /// 组 ASCII 响应：<c>D000</c> + 回显站参数(10 字符) + 数据长度(4，端码起算、以字符计) +
+    /// 端码(4) + 数据字符。
+    /// </summary>
+    private static byte[] AsciiResponse(
+        ReadOnlySpan<byte> request, ushort endCode, ReadOnlySpan<char> data)
+    {
+        var chars = new char[McAsciiCodec.AsciiHeaderLength + 4 + data.Length];
+        "D000".CopyTo(chars.AsSpan(0, 4));
+
+        // 回显站参数：请求太短时补 '0'，与二进制响应「长度不足时补 0」保持一致。
+        for (var i = 0; i < 10; i++)
+            chars[4 + i] = 4 + i < request.Length ? (char)request[4 + i] : '0';
+
+        McAsciiCodec.WriteHex(chars.AsSpan(14, 4), 4 + data.Length, 4);
+        McAsciiCodec.WriteHex(chars.AsSpan(18, 4), endCode, 4);
+        data.CopyTo(chars.AsSpan(McAsciiCodec.ResponseDataOffset));
+
+        return Encoding.ASCII.GetBytes(chars);
+    }
 }
 
 /// <summary>
@@ -206,18 +289,25 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
 {
     private readonly TcpListener _listener;
     private readonly McSlaveModel _model;
+    private readonly McEncoding _encoding;
+    private readonly int _headerLength;
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Task> _clients = new();
     private Task? _acceptLoop;
     private int _closed;
 
-    public McTcpSlaveServer(IPAddress address, int port, McSlaveModel model)
+    public McTcpSlaveServer(IPAddress address, int port, McSlaveModel model, McEncoding encoding = McEncoding.Binary)
     {
         _listener = new TcpListener(address, port);
         _model = model;
+        _encoding = encoding;
+        _headerLength = McCodecs.For(encoding).HeaderLength;
     }
 
     public McSlaveModel Model => _model;
+
+    /// <summary>这条监听口说哪种编码。一个端口只说一种：不做首字节自动识别。</summary>
+    public McEncoding Encoding => _encoding;
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -252,7 +342,7 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         {
             client.NoDelay = true;
             var stream = client.GetStream();
-            var header = new byte[McConstants.HeaderLength];
+            var header = new byte[_headerLength];
 
             while (!ct.IsCancellationRequested)
             {
@@ -262,7 +352,9 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                 byte[] response;
                 try
                 {
-                    response = McSlaveHandler.Handle(_model, request);
+                    response = _encoding == McEncoding.Ascii
+                        ? McSlaveHandler.HandleAscii(_model, request)
+                        : McSlaveHandler.Handle(_model, request);
                 }
                 catch (DriverException)
                 {
@@ -275,9 +367,11 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         }
     }
 
-    /// <summary>先读 9 字节头，再按「请求数据长度」（从监视定时器起算）读剩余。</summary>
-    private static async Task<byte[]?> ReadFrameAsync(
-        NetworkStream stream, byte[] header, CancellationToken ct)
+    /// <summary>
+    /// 先读固定头（二进制 9 字节 / ASCII 18 字符），再按头里的「请求数据长度」
+    /// （从监视定时器起算）读剩余。长度字段的编码不同，但「先读头再算总量」的流程一致。
+    /// </summary>
+    private async Task<byte[]?> ReadFrameAsync(NetworkStream stream, byte[] header, CancellationToken ct)
     {
         var read = 0;
         while (read < header.Length)
@@ -287,9 +381,20 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
             read += n;
         }
 
-        var dataLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(7, 2));
-        var total = McConstants.HeaderLength + dataLength;
-        if (total < McConstants.HeaderLength || total > 0x4000) return null;
+        int dataLength;
+        if (_encoding == McEncoding.Ascii)
+        {
+            // ASCII 的长度以字符计；不是十六进制或短得离谱的帧直接放弃这条连接。
+            if (!McAsciiCodec.TryParseHex(header.AsSpan(14, 4), out dataLength) || dataLength < 24)
+                return null;
+        }
+        else
+        {
+            dataLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(7, 2));
+        }
+
+        var total = header.Length + dataLength;
+        if (total < header.Length || total > 0x4000) return null;
 
         var frame = new byte[total];
         header.CopyTo(frame, 0);

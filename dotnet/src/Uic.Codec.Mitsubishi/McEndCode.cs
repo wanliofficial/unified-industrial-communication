@@ -33,11 +33,11 @@ public static class McEndCode
     }
 
     /// <summary>非零端码直接变成对应分类的异常；读路径用它逐窗失败。</summary>
-    public static void ThrowIfFailed(ushort code, string op)
+    public static void ThrowIfFailed(ushort code, string op, string protocol = McFrame.Protocol)
     {
         var result = Classify(code);
         if (result.Ok) return;
 
-        throw new DriverException(result.Kind, McFrame.Protocol, op, result.Description);
+        throw new DriverException(result.Kind, protocol, op, result.Description);
     }
 }

@@ -37,8 +37,8 @@
 | S7comm | 从站 | 已实现（仅仿真） | `Uic.Sim.S7` | FR-COL-04 的自测 |
 | BACnet/IP | 主站 | 已实现（对象读写、RPM、响应分段、COV） | `Uic.Codec.Bacnet` + `Uic.Driver.Bacnet` | FR-CFG-01 的 object 寻址 |
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
-| 三菱 MC 3E | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
-| 三菱 MC 3E | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
+| 三菱 MC 3E（二进制 / ASCII） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐） |
+| 三菱 MC 3E（二进制 / ASCII） | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 3E 的自测 |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
@@ -63,9 +63,9 @@
   （仍是轮询），Basic256Sha256 没有仓内端到端（见 §3.4）。
 - **BACnet/IP 已实现**：对象读写、ReadPropertyMultiple、响应分段重组、COV 订阅、
   数组元素索引与写优先级；COV 通过可选订阅会话提供，采集主路径仍轮询（见 §2.4）。
-- **三菱 MC 3E 已落主站**（Q/L 系列 3E 二进制帧），字/位软元件批量读写 + `D:n.bit` 位寻址，
-  黄金帧与主站↔内置从站回环验证；只有 TCP、只有 3E 变体，无 UDP/4E、`.bit` 写是
-  读-改-写非原子（见 §2.5）。
+- **三菱 MC 3E 已落主站**（Q/L 系列，3E 帧的两个协议名：`mitsubishi-mc-3e` 与
+  `mitsubishi-mc-3e-ascii`），字/位软元件批量读写 + `D:n.bit` 位寻址，黄金帧与主站↔内置
+  从站回环验证；只有 TCP、只有 3E 帧，无 UDP/4E/FX 串行，`.bit` 写是读-改-写非原子（见 §2.5）。
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
   标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
   UDT 结构体与在线变量树、`.acd` 离线解析；不做 Class 1 I/O 与 CIP Security（见 §2.6）。
@@ -239,13 +239,18 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 
 ## 2.5 MC 3E（三菱）主站
 
-`protocol: "mitsubishi-mc-3e"` 表示网关作为主站，走三菱 MC 协议的 **3E 帧（二进制）**。
-只做 TCP + 3E：不做 UDP、不做 4E 的站号扩展头，也不做 FX 串行/A1E 等老变体——
+`protocol: "mitsubishi-mc-3e"` 表示网关作为主站，走三菱 MC 协议的 **3E 帧（二进制）**；
+`protocol: "mitsubishi-mc-3e-ascii"` 是同一套命令的 **3E 帧（ASCII）** 表示。两者共用一份
+驱动与一套窗口/解码逻辑，差异只在 `IMcCodec` 的表示转换：二进制头 9 字节、长度以字节计；
+ASCII 头 18 字符、长度以字符计，字数据每字 4 字符高位在前、位数据每点 1 字符。
+
+只做 TCP + 3E：不做 UDP、不做 4E 的站号扩展头，也不做 FX 串行/1E/A1E/A3C/A4C 等老变体——
 每一种都是另一套帧格式，混在一起会让「看起来支持 MC」变成「支持了其中一小部分」。
 
 | 能力 | 实现情况 |
 |---|---|
 | 帧 | 请求副头 `50 00`、响应副头 `D0 00`；批量读 `0x0401`、批量写 `0x1401`；子命令 `0x0000` 字 / `0x0001` 位 |
+| 编码 | 二进制（`mitsubishi-mc-3e`）/ ASCII（`mitsubishi-mc-3e-ascii`）；命令、软元件、窗口、端码一致，只有字节 ↔ 十六进制文本不同。**一个端口只认一种编码，不做自动识别**（配置错要表现为链路失败） |
 | 站参数 | 设备标签 `networkNo`/`pcNo`/`ioNo`/`stationNo`/`monitorTimer`，默认 `00`/`FF`/`0x03FF`/`00`/`0x0010`；十进制、`0x`、`h` 都收，越界报 `Unsupported` |
 | 软元件 | 字：D/W/R/ZR/Z/TN/CN/SD/SW；位：M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/CS。未列出的名字在组帧前被拒，不静默降级成某个字区 |
 | 地址 | `addressName` 形如 `<device>:<number>[.bit]`，如 `D:100`、`D:100.3`、`M:0`；数字默认十进制，`0x` 前缀或 `h` 后缀为十六进制 |
@@ -262,10 +267,12 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 回写覆盖。需要严格原子性的场景请把该字当整体读写，或由 PLC 侧保证单写者。
 
 **从站也接进了 `uic sim`**：`Uic.Sim.Mitsubishi` 是进程内 MC 3E 从站，
-`uic sim` 默认在 `127.0.0.1:15000` 起一个（`--mc-port` 可改，不占被占的 5000，
-理由同 S7 避开 102）。示例配置里的 `mc-1` 设备直连它（D0/D1 温度、D2/D3
-压力、D4/D5 计数、M0 运行状态，与 Modbus/S7/BACnet 同一份脉搏，只是软元件
-内存与它们不同源）。这样「示例配置 → 真实从站 → 真实主站」对 MC 也通了，
+`uic sim` 默认在 `127.0.0.1:15000` 起二进制口（`--mc-port` 可改）、在
+`127.0.0.1:15001` 起 ASCII 口（`--mc-ascii-port` 可改；不占被占的 5000，
+理由同 S7 避开 102）。两个口共用同一份软元件内存——ASCII 与二进制看的是同一台
+CPU 的同一个区，从一侧写、另一侧立刻能读到。示例配置里的 `mc-1` 设备直连二进制口
+（D0/D1 温度、D2/D3 压力、D4/D5 计数、M0 运行状态，与 Modbus/S7/BACnet 同一份脉搏，
+只是软元件内存与它们不同源）。这样「示例配置 → 真实从站 → 真实主站」对 MC 也通了，
 与另外三协议对齐。
 
 证据：`mc/read_word_request_frame`、`mc/read_bit_request_frame`、`mc/write_word_request_frame`、
@@ -278,10 +285,18 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 `mc/array_point_reads_all_elements`、`mc/many_words_split_into_windows`、
 `mc/oversized_single_point_names_limit`、`mc/silent_slave_times_out`、
 `mc/reconnect_after_peer_closes`、`mc/label_out_of_range_is_rejected`、
-`mc/devices_do_not_share_a_session`；`uic sim` 端到端
-`mc/sim_mode_demo_config_reads_every_point`。
+`mc/devices_do_not_share_a_session`；ASCII 侧黄金帧
+`mc/ascii_read_word_request_frame`、`mc/ascii_read_bit_request_frame`、
+`mc/ascii_write_request_frames`、`mc/ascii_read_word_response_decodes`、
+`mc/ascii_read_bit_response_packs_nibbles`、`mc/ascii_write_ok_response`、
+`mc/ascii_rejects_malformed_response`，以及「同一份数据两种编码解析出同一串规范字节」的
+`mc/ascii_matches_binary_canonical_bytes`；ASCII 回环
+`mc/ascii_read_word_and_bit`、`mc/ascii_write_then_read_back`、
+`mc/ascii_out_of_range_is_address_error`、`mc/ascii_driver_rejects_binary_port`（编码配错
+必须失败而不是静默读出 0）；`uic sim` 端到端
+`mc/sim_mode_demo_config_reads_every_point`、`mc/sim_mode_ascii_port_shares_the_same_memory`。
 
-**明确不支持并报错**：UDP、4E 帧、FX 串行/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
+**明确不支持并报错**：UDP、4E 帧、FX 串行/1E/A1E/A3C/A4C、远程控制命令（`0x1001` 等）、
 读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。
 
 ## 2.6 EtherNet/IP + CIP（罗克韦尔/AB）主站

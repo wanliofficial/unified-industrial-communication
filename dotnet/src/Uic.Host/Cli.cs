@@ -38,6 +38,13 @@ public sealed record CliOptions
     public int SimMcPort { get; init; } = 15000;
 
     /// <summary>
+    /// sim 模式内置 MC 3E **ASCII** 从站端口。同一份软元件内存、另一条监听口：
+    /// 一个端口只说一种编码，配置错了要表现为「连不上/超时」而不是被自动识别掩盖。
+    /// 默认 15001（紧挨二进制口），同样避开标准的 5000。
+    /// </summary>
+    public int SimMcAsciiPort { get; init; } = 15001;
+
+    /// <summary>
     /// sim 模式内置 FINS 从站端口（TCP 与 UDP 共用同一个端口号）。默认 9601 而不是
     /// 标准的 9600：后者常被别的仿真/联调工具占着，而「端口被占」表现为读超时，
     /// 最容易被误判成驱动坏了。
@@ -63,7 +70,7 @@ public sealed record CliOptions
 
         用法:
           uic run   [--config <file>] [--data <dir>] [--listen <host:port>] [--web <dir>] [-v]
-          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--fins-port <fins-port>] [--ads-port <ads-port>] [--iec104-port <iec104-port>] [--data <dir>] [--listen <host:port>] [-v]
+          uic sim   [--port <modbus-port>] [--s7-port <s7-port>] [--bacnet-port <bacnet-port>] [--mc-port <mc-port>] [--mc-ascii-port <mc-ascii-port>] [--fins-port <fins-port>] [--ads-port <ads-port>] [--iec104-port <iec104-port>] [--data <dir>] [--listen <host:port>] [-v]
           uic check [--config <file>]
           uic secret keygen [--out <file>]          # 生成 32 字节密封密钥（0600）
           uic secret seal [--key-file <file>]       # 从 stdin 读明文，输出 enc:v1:...
@@ -80,7 +87,8 @@ public sealed record CliOptions
           --port <n>        sim 模式内置 Modbus 从站端口，默认 15020
           --s7-port <n>     sim 模式内置 S7 从站端口，默认 15102
           --bacnet-port <n> sim 模式内置 BACnet/IP 从站端口（UDP），默认 47810
-          --mc-port <n>     sim 模式内置 MC 3E 从站端口，默认 15000
+          --mc-port <n>     sim 模式内置 MC 3E 二进制从站端口，默认 15000
+          --mc-ascii-port <n>  sim 模式内置 MC 3E ASCII 从站端口，默认 15001
           --fins-port <n>   sim 模式内置 FINS 从站端口（TCP 与 UDP 共用），默认 9601
           --ads-port <n>    sim 模式内置 ADS/AMS 从站端口，默认 48898
           --iec104-port <n> sim 模式内置 IEC 60870-5-104 从站端口，默认 2404
@@ -112,6 +120,7 @@ public sealed record CliOptions
         var s7Port = 15102;
         var bacnetPort = 47810;
         var mcPort = 15000;
+        var mcAsciiPort = 15001;
         var finsPort = 9601;
         var adsPort = 48898;
         var iec104Port = 2404;
@@ -205,6 +214,10 @@ public sealed record CliOptions
                     mcPort = int.TryParse(Next(args, ref i, arg), out var mp) ? mp : mcPort;
                     break;
 
+                case "--mc-ascii-port":
+                    mcAsciiPort = int.TryParse(Next(args, ref i, arg), out var map) ? map : mcAsciiPort;
+                    break;
+
                 case "--fins-port":
                     finsPort = int.TryParse(Next(args, ref i, arg), out var fp) ? fp : finsPort;
                     break;
@@ -231,6 +244,8 @@ public sealed record CliOptions
                         s7Port = int.TryParse(arg["--s7-port=".Length..], out var sp2) ? sp2 : s7Port;
                     else if (arg.StartsWith("--mc-port=", StringComparison.Ordinal))
                         mcPort = int.TryParse(arg["--mc-port=".Length..], out var mp2) ? mp2 : mcPort;
+                    else if (arg.StartsWith("--mc-ascii-port=", StringComparison.Ordinal))
+                        mcAsciiPort = int.TryParse(arg["--mc-ascii-port=".Length..], out var map2) ? map2 : mcAsciiPort;
                     else if (arg.StartsWith("--fins-port=", StringComparison.Ordinal))
                         finsPort = int.TryParse(arg["--fins-port=".Length..], out var fp2) ? fp2 : finsPort;
                     else if (arg.StartsWith("--ads-port=", StringComparison.Ordinal))
@@ -262,6 +277,7 @@ public sealed record CliOptions
             SimS7Port = s7Port,
             SimBacnetPort = bacnetPort,
             SimMcPort = mcPort,
+            SimMcAsciiPort = mcAsciiPort,
             SimFinsPort = finsPort,
             SimAdsPort = adsPort,
             SimIec104Port = iec104Port,

@@ -28,6 +28,15 @@ public sealed class MitsubishiBasics
     public string? Host { get; init; }
     public int Port { get; init; } = DefaultPort;
 
+    /// <summary>
+    /// 线上编码。它是**连接属性**而不是点位属性：同一条通道要么全说二进制、要么全说 ASCII，
+    /// 一个端口不会两种都答。放进单例键里，二进制与 ASCII 两条通道才不会共用同一个实例。
+    /// </summary>
+    public McEncoding Encoding { get; init; } = McEncoding.Binary;
+
+    /// <summary>协议名（<c>mitsubishi-mc-3e</c> / <c>mitsubishi-mc-3e-ascii</c>），用于错误消息与分帧层。</summary>
+    public string Protocol { get; init; } = McBinaryCodec.ProtocolName;
+
     public byte Network { get; init; } = McConstants.DefaultNetwork;
     public byte Pc { get; init; } = McConstants.DefaultPc;
     public ushort IoModule { get; init; } = McConstants.DefaultIoModule;
@@ -38,26 +47,49 @@ public sealed class MitsubishiBasics
 
     public McStation ToStation() => new(Network, Pc, IoModule, Station, MonitorTimer);
 
-    /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。越界/非法标签在构造期拒绝。</summary>
-    public static MitsubishiBasics From(Device device, Channel channel) => new()
-    {
-        DeviceId = device.Id,
-        Host = channel.Host,
-        Port = ResolvePort(channel),
-        Network = (byte)ParseLabel(device, "networkNo", McConstants.DefaultNetwork, 0, 0xFF),
-        Pc = (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF),
-        IoModule = (ushort)ParseLabel(device, "ioNo", McConstants.DefaultIoModule, 0, 0xFFFF),
-        Station = (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 0xFF),
-        MonitorTimer = (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF),
-        ConnectTimeout = channel.ConnectTimeout,
-    };
+    public IMcCodec Codec() => McCodecs.For(Encoding);
 
-    private static int ResolvePort(Channel channel)
+    /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。越界/非法标签在构造期拒绝。</summary>
+    public static MitsubishiBasics From(Device device, Channel channel)
+    {
+        var encoding = ResolveEncoding(channel.Protocol);
+        var protocol = McCodecs.ToProtocol(encoding);
+        return new()
+        {
+            DeviceId = device.Id,
+            Host = channel.Host,
+            Port = ResolvePort(channel, protocol),
+            Encoding = encoding,
+            Protocol = protocol,
+            Network = (byte)ParseLabel(device, "networkNo", McConstants.DefaultNetwork, 0, 0xFF, protocol),
+            Pc = (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol),
+            IoModule = (ushort)ParseLabel(device, "ioNo", McConstants.DefaultIoModule, 0, 0xFFFF, protocol),
+            Station = (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 0xFF, protocol),
+            MonitorTimer = (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF, protocol),
+            ConnectTimeout = channel.ConnectTimeout,
+        };
+    }
+
+    /// <summary>
+    /// 通道上的协议名 → 编码。空协议名按二进制（驱动单测直接构造通道时的常态）；
+    /// 别的协议名说明装配错了工厂，明确拒绝而不是猜一种编码发到线上。
+    /// </summary>
+    private static McEncoding ResolveEncoding(string? protocol)
+    {
+        if (string.IsNullOrEmpty(protocol)) return McEncoding.Binary;
+
+        return McCodecs.FromProtocol(protocol)
+            ?? throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                $"protocol '{protocol}' is not an MC 3E encoding " +
+                $"({McBinaryCodec.ProtocolName} or {McAsciiCodec.ProtocolName})");
+    }
+
+    private static int ResolvePort(Channel channel, string protocol)
     {
         if (channel.Port == 0) return DefaultPort;
 
         if (channel.Port is < 1 or > 65535)
-            throw new DriverException(ErrorKind.Unsupported, "mitsubishi-mc-3e", "open",
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 $"channel.port must be 1..65535, got {channel.Port}");
 
         return channel.Port;
@@ -67,13 +99,14 @@ public sealed class MitsubishiBasics
     /// 解析并校验设备级标签。取值越界时点名是哪个标签、给出合法范围；支持十进制与
     /// <c>0x</c>/<c>h</c> 十六进制——I/O 号在三菱手册里通常写作十六进制。
     /// </summary>
-    private static int ParseLabel(Device device, string key, int fallback, int min, int max)
+    private static int ParseLabel(
+        Device device, string key, int fallback, int min, int max, string protocol)
     {
         var raw = device.Label(key);
         if (raw is null) return fallback;
 
         if (!TryParseNumber(raw, out var value) || value < min || value > max)
-            throw new DriverException(ErrorKind.Unsupported, "mitsubishi-mc-3e", "open",
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 $"labels.{key} must be {min}..{max} (decimal, 0x-hex, or h-suffixed hex), got '{raw}'");
 
         return value;
@@ -96,7 +129,7 @@ public sealed class MitsubishiBasics
     public Channel ToChannel() => new()
     {
         Id = DeviceId,
-        Protocol = "mitsubishi-mc-3e",
+        Protocol = Protocol,
         Transport = "tcp",
         Host = Host,
         Port = Port,

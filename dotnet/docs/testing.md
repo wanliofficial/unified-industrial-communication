@@ -19,16 +19,25 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-13，Modbus 传输矩阵变体收口）
+## 当前全量基线（2026-12-13，三菱 MC 3E ASCII 变体收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  834 passed, 0 failed, 5 skipped · 174.1 s
---opcua     839 passed, 0 failed, 0 skipped · 199.0 s
+无 --opcua  849 passed, 0 failed, 5 skipped · 180.3 s
+--opcua     854 passed, 0 failed, 0 skipped · 203.0 s
 ```
 
-本轮（+6 条）的改动是**纯增量**：Modbus 传输 × 分帧两维解耦，新增 `modbus-udp` /
+本轮（+15 条）的改动是**纯增量**：把三菱 MC 3E 的 ASCII 编码做成第 17 个协议
+（`mitsubishi-mc-3e-ascii`）。新增 `IMcCodec` 抽象（`McBinaryCodec` 包既有二进制实现、
+`McAsciiCodec` 做「文本 ↔ 二进制规范字节」转换），驱动/窗口/逐点解码零改动。
+用例分布：`mc/ascii_*` 黄金帧 9 条、主站↔ASCII 从站回环 4 条、`uic sim` 两个端口共用一份
+内存 1 条、`mc/basics_resolves_encoding_from_protocol` 1 条。`contract/drivers_expose_registered_protocols`
+的协议数断言随注册第二个 MC 协议从 16 改为 17。四条独立扰动（请求数据长度基数 24→20、
+字回包改大端、位打包高低四位互换、sim 忽略 encoding 一律走二进制 handler）都只让相关用例
+失败，还原后全绿。明细见 `protocol-status.md` §2.5。
+
+前一轮（+6 条）的改动是**纯增量**：Modbus 传输 × 分帧两维解耦，新增 `modbus-udp` /
 `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` 三个变体（`modbus-*/*` 共 6 条）。
 `RtuFraming`/`AsciiFraming` 从「绑死串口」改为依赖 `IFramingChannel`
 （`SerialFramingChannel` 带总线互斥 + 3.5 字符静默、`StreamFramingChannel` 走 TCP 无静默），
