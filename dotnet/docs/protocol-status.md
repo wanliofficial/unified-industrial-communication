@@ -706,6 +706,8 @@ CIP 已经按这条路落地，算是一次复杂度更高的验证：三套寻�
   `Program.cs` 里 `drivers.Register(...)` 是驱动清单的唯一事实来源。
 - 需求层：[requirements-traceability.md](requirements-traceability.md) 的 FR-COL 表逐条标注了
   「已实现 / 部分实现 / 刻意没做」及证据用例。
+- 厂商层：[plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md) 按 ThingsGateway 的
+  「PLC 与控制器」51 个协议页逐页标注 ✅/◐/❌，回答「还差哪些厂商、差的是帧还是变体」。
 - 测试层：`dotnet run --project tests/Uic.Tests -- --list` 能看到全部用例名；
   `docs/testing.md` 有分组说明。
 - 追溯矩阵的用例引用已对着 `--list` 全量核对过一遍，并**全部点名到具体用例**——不再用
