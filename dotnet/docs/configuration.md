@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-rtu` / `modbus-ascii` / `s7` / `mitsubishi-mc-3e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none` |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -600,6 +600,35 @@ NetId 的六个八位组越界（>255）或个数不对在配置校验阶段拒�
 转发）、符号浏览（`0xF009` SYM_INFO 仅常量保留未接驱动）、事件/日志/文件等其它命令族。
 边界见 [protocol-status.md](protocol-status.md) §2.8。
 
+### `protocol: "iec104"`（IEC 60870-5-104 主站）
+
+网关作为主站（控制站），走 IEC 60870-5-104 遥测/遥控。APDU 直接承载于 TCP 字节流
+（起始字节 `0x68` + 1 字节长度自定界，**没有 TPKT、COTP 或 CR/CC 握手**——那些是 S7comm
+的 ISO-on-TCP 封装，不是 104）。端口默认 **2404**（IANA 注册）。
+
+```json
+{
+  "id": "temperature",
+  "name": "温度",
+  "channelId": "iec104-1",
+  "addressName": "1:2",
+  "dataType": "float",
+  "byteOrder": "dcba"
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `addressName` | `ca:ioa`——公共地址 CA（十进制 1..65534）+ 信息对象地址 IOA（0..0xFFFFFF，3 字节小端）。一个 IOA 就是一个点，**没有 word.bit 位寻址**（写 `.位号` 会被驱动拒绝） |
+| `byteOrder` | 值点位用 `dcba`：104 是 Mode 1（小端在前），`ValueCodec` 按 DCBA 还原；`string`/`bytes` 不受影响 |
+| 读 | 每次按 CA 发一次总召唤（C_IC_NA_1）收整站快照，逐点位按 `DataType` 选 TypeID（Bool→1 / 16 位→9 / 32 位与浮点→13）；快照里没有的 IOA 记坏点（DataTypeError），不猜 |
+| 写 | Bool→单点命令 C_SC_NA_1(45)、32 位/浮点→短浮点设定 C_SE_NC_1(50)，等激活确认（COT=7 且 P/N=0）；否定确认记失败。**命令不自动重发**（合闸/分闸有副作用） |
+
+`uic sim` 也能跑通这条链路：`sim` 模式会在 `127.0.0.1:2404` 上起一个 104 从站
+（`--iec104-port` 可改），与其它从站共用一份脉搏。示例配置的 `iec104-1` 设备点位覆盖
+IOA 1（bool 单点）、IOA 2/4（float 短浮点）、IOA 3（uint32 计数）。`iec104/sim_mode_demo_config_reads_iec104_points`
+把「示例配置 → 真实从站 → 真实主站」串起来跑一遍。边界见 [protocol-status.md](protocol-status.md) §2.9。
+
 ## 设备 `devices[]`
 
 | 字段 | 默认 | 说明 |
@@ -743,6 +772,7 @@ NetId 的六个八位组越界（>255）或个数不对在配置校验阶段拒�
 "addressName": "N7:0"                               // EtherNet/IP：文件地址（SLC/PLC-5）
 "addressName": "object:1:1:3"                       // EtherNet/IP：Class:Instance:Attribute
 "addressName": "file:1:0"                           // 文件记录：file:文件号:记录号[:记录内偏移]
+"addressName": "1:2"                                // IEC 104：ca:ioa（公共地址:信息对象地址）
 ```
 
 `byteOrder` 仍在设备/点位级控制 32/64 位重排，与 `addressName` 的语法无关。旧配置里的结构化

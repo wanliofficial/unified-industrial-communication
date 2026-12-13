@@ -19,17 +19,25 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-12，ADS/AMS 主站收口）
+## 当前全量基线（2026-12-13，IEC 60870-5-104 主站收口）
 
 本提交的完整实测（工作区干净）：
 
 ```
-无 --opcua  783 passed, 0 failed, 5 skipped · 193.7 s
---opcua     788 passed, 0 failed, 0 skipped · 196.0 s
+无 --opcua  828 passed, 0 failed, 5 skipped · 184.2 s
+--opcua     833 passed, 0 failed, 0 skipped · 207.7 s
 ```
 
-`ads/*` 当前 35 条；子项目增量拆分与各项扰动验证见下方「子项目 4：ADS/AMS 主站」。
-本轮（35 条）的改动是**纯增量**：新增 Beckhoff TwinCAT ADS/AMS 主站与仿真从站。编解码 19 条
+`iec104/*` 当前 45 条；子项目增量拆分与各项扰动验证见下方「子项目 5：IEC 60870-5-104 主站」。
+本轮（45 条）的改动是**纯增量**：新增 IEC 60870-5-104 主站与仿真从站。编解码/地址 21 条
+（`Uic.Codec.Iec104`：APDU 起始字节+长度自定界、APCI I/S/U 帧与 15 位序号、ASDU 头与
+VSQ/COT、type 1/9/13/45/50/100/103 黄金帧、CP56Time2a、质量位映射、`ca:ioa` 地址）、
+主站回环/读/写 24 条（`Uic.Driver.Iec104` + `Uic.Sim.Iec104`：STARTDT/STOPDT/TESTFR、总召唤
+快照、逐点位类型映射与质量聚合、断线重连、单点/设定命令与否定确认、从站纯函数 handler）、
+`uic sim` 端到端 1 条。另外 `contract/drivers_expose_registered_protocols` 的协议数断言随
+注册了 `iec104` 从 12 改为 13。
+
+前一轮（35 条）的改动是**纯增量**：新增 Beckhoff TwinCAT ADS/AMS 主站与仿真从站。编解码 19 条
 （`Uic.Codec.Ads`：NetId 文本↔6 字节、32 字节 AMS 头黄金帧与响应位、Read/Write/ReadWrite/
 ReadState/ReadDeviceInfo/GET_SYMHANDLE 请求黄金帧、错误码→`ErrorKind`、`0x711` 可重建、
 `AdsBasics` 通道标签）、主站假流 7 条（`Uic.Driver.Ads`：符号读/写/ReadWrite、InvokeId
@@ -288,7 +296,7 @@ CIP Security、多维数组与写对象属性。
 `read_does_not_merge_across_gap_or_area` 钉住，后者在 `WriteAsync` 里逐点发帧、由
 `driver_writes_word_and_bit` 的请求计数钉住。
 
-### 子项目 4：ADS/AMS 主站（当前基线）
+### 子项目 4：ADS/AMS 主站（该轮结束时基线）
 
 按「纯自研」补齐 Beckhoff TwinCAT ADS/AMS 主站与仿真从站后，`ads/*` 共 **35** 条：
 
@@ -327,6 +335,52 @@ CIP Security、多维数组与写对象属性。
 **值点位必须 `DCBA`** 与**只做整段反转**是本轮另一处取舍：ADS 线上是 PLC 原生小端，
 驱动只做「整段字节翻转」，数组逐元素重排交给 `Uic.Driver.ValueCodec`，不写第二份数组
 字节序实现。
+
+### 子项目 5：IEC 60870-5-104 主站（当前基线）
+
+按「纯自研」补齐 IEC 60870-5-104 主站与仿真从站后，`iec104/*` 共 **45** 条：
+
+| 层 | 数量 | 内容 |
+|---|---:|---|
+| codec / 地址（`Uic.Codec.Iec104`） | 21 | APDU 起始字节+长度自定界（无 TPKT/COTP）；APCI I/S/U 帧、15 位序号编解与回绕；ASDU 头 VSQ/COT/CA；type 1/9/13/45/50/100/103 编解码黄金帧；CP56Time2a 七字节；SIQ/QDS 质量位→`QualityType`；`ca:ioa` 地址与 `ca`/`ioa` 越界拒绝 |
+| 从站纯函数（`Uic.Sim.Iec104.Iec104SlaveHandler`） | 5 | 总召唤→激活确认+COT=20 快照+S 帧结束标记；单点命令应用+激活确认；设定命令应用+确认；时钟同步确认；未命中 IOA→COT=47 否定确认 |
+| 主站连接/回环（`Uic.Driver.Iec104` + `Uic.Sim.Iec104`） | 21 | STARTDT/STOPDT/TESTFR、总召唤探活、断线重连；总召唤快照→逐点位类型映射（Bool/16 位/32 位与浮点）；数组按连续 IOA + `ValueCodec` DCBA；缺失 IOA 坏点；IV/NT 质量映射；读重连；单点/设定命令与否定确认、命令不自动重发（共 24 条主站侧用例） |
+| `uic sim` 端到端 | 1 | 示例配置的 `iec104-1` 设备经真实从站 `Probe` + 读全部点位（温度/压力合理区间、计数 UInt32、运行状态 Bool） |
+| **合计** | **45** | |
+
+回环/读/写用例都通过真实 `Iec104Factory`/`Iec104Daq`、`DaqSession` 与
+`Iec104SlaveServer`（APDU 直载 TCP，端口取 0 由系统分配）运行。该轮结束时全量实测：
+默认 828 passed / 5 skipped，`--opcua` 833 passed / 0 skipped。
+`contract/drivers_expose_registered_protocols` 的协议数断言随 `iec104` 注册从 12 改为 13。
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| 快照 key 用 CA 而非 IOA | `iec104/driver_reads_single_and_measured_points` |
+| 数组元素丢 `+i`（都读同一 IOA） | `iec104/driver_reads_numeric_array_with_value_codec` |
+| 质量恒为 Normal（抹掉 QDS 位） | `iec104/driver_read_quality_maps_bad_and_uncertain` |
+| 去掉 Connection 重连分支 | `iec104/driver_read_reconnects_on_link_failure` |
+| 缺失 IOA 不记坏点 | `iec104/driver_marks_missing_ioa_as_bad` |
+| 漏判 P/N（否定确认当成功） | `iec104/driver_write_rejects_negative_confirm` |
+| 单点命令值取反 | `iec104/driver_writes_single_command` |
+| 设定值编码错值 | `iec104/driver_writes_setpoint_float` |
+| 命令自动重发一次 | `iec104/driver_write_does_not_autoretry` |
+| 从站快照漏发 S 帧结束标记 | `iec104/slave_interrogation_returns_snapshot_and_end_marker` |
+| 从站命令不回确认 | `iec104/slave_single_command_applies_and_confirms` |
+| 从站否定确认不带 P/N 位 | `iec104/slave_unknown_ioa_rejects_with_cot_47` |
+| 从站不应用设定值 | `iec104/slave_setpoint_applies_and_confirms` |
+| 从站时钟同步不回确认 | `iec104/slave_clock_sync_confirms` |
+| `DemoConfig` 温度点指向不存在的 IOA | `iec104/sim_mode_demo_config_reads_iec104_points` |
+| 驱动不把 `UInt32` 映射到 type 13 | `iec104/sim_mode_demo_config_reads_iec104_points`（计数点坏质量） |
+
+**APDU 直载 TCP**（`0x68`+长度自定界）是本轮的结构性修正：IEC 104 **没有 TPKT、没有 COTP、
+没有 CR/CC 握手**——那些属于 S7comm 的 ISO-on-TCP 封装。这一点在 spec/plan 早期曾写错，已在
+`b482138` 一并改正，并由 `Iec104Apdu`/`Iec104Apci` 的分帧黄金帧钉死。
+
+**每次读都重发总召唤**是本轮读模型的取舍：网关是轮询模型，跨调用缓存快照会返回陈旧值；
+每轮按 CA 重发一次、从整站快照逐点位取值，才能保证「同一时刻的一致性」。`iec104/*` 的读用例
+全部对着从站实际发出的线上字节断言，不靠内部状态对拍。
 
 ### 历史增长日志（1c 之前）
 
@@ -509,6 +563,7 @@ TCP 半包、写字与位、UDP 超时作用域、TCP 断线重连、错 SID 拒
 合帧/空洞/切窗/数组占窗）；1 条 `uic sim` 示例配置 TCP+UDP 端到端。当前完整增量与扰动记录见
 上方「子项目 2：FINS 主站」。|
 | `ads/*` | 35 | Beckhoff ADS/AMS：19 条 codec/地址/配置纯函数（NetId 文本↔6 字节与坏八位组拒绝、32 字节 AMS 头黄金帧与响应位/字段/短帧、Read/Write/ReadWrite 请求黄金帧、Read 响应与错误码、ReadState/ReadDeviceInfo 响应黄金帧、GET_SYMHANDLE/SYMVAL/RELEASE 请求黄金帧、句柄响应解析、错误码→`ErrorKind`、0x711 可重建、`AdsBasics` 通道标签与默认源端口/NetId）；7 条主站假流（工厂注册、符号读/写/ReadWrite、InvokeId 错配丢弃、0x711 重建句柄、ReadState 探活）；5 条主站↔从站真 TCP 回环（小端 Int32 解码 + 句柄缓存、写入回读、0x711 自愈、未知符号坏点、丢响应超时）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 4：ADS/AMS 主站」。|
+| `iec104/*` | 45 | IEC 60870-5-104：21 条 codec/地址（`0x68`+长度自定界、APCI I/S/U 帧与 15 位序号、ASDU 头 VSQ/COT/CA、type 1/9/13/45/50/100/103 黄金帧、CP56Time2a、SIQ/QDS 质量位→`QualityType`、`ca:ioa` 地址与越界拒绝）；24 条主站回环/读/写（STARTDT/STOPDT/TESTFR、总召唤快照逐点位类型映射与质量聚合、断线重连、单点/设定命令与否定确认、命令不自动重发）；5 条从站纯函数 handler（总召唤快照+S 帧标记、单点/设定/时钟同步、COT=47）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 5：IEC 60870-5-104 主站」。|
 | `mqtt/*` | 42 | 测试内 broker：CONNECT/SUBSCRIBE 字段、QoS0/1、主题渲染、重连补发、**重连退避的算术（`reconnect_backoff_doubles_then_caps`：`MqttClient.NextReconnectDelay` 纯函数，逐次翻倍、16s×2 截到 30s——此前这段 `Math.Min(30_000, delay*2)` 零断言，把上限改小会让 Broker 重启时被整批网关瞬间打崩、去掉翻倍则失去错峰，两条断言各做过扰动验证：去掉 `*2` → `expected <00:00:01>, got <00:00:00.5>`，上限改 60s → `expected <00:00:30>, got <00:00:32>`）**、`publishedSnapshotOnStart` 真正控制已知状态回放（`snapshot_replay_can_be_disabled` 用同一套测试 broker 钉住——关掉开关后重连仍补发 `$birth`（retained 会被 Broker 清掉，在线标记必须重发），但已知 `$state` 不再回放，用 2.5 s 稳定窗口确认「确实没发生」而不是恰好没取样）、**下线设备清 retained `$state`**、**命令去重窗口用单调时钟（校时跳变不会重复执行命令）**、**过期判定用单调「多久没收到报文」（校时跳变不伪造也不放过过期）**、TLS 发布与不可信 CA 拒绝、**证书链可信但主机名不符仍拒绝**（`mqtt/tls_rejects_hostname_mismatch`：用 SAN 只含 `broker.local`、不含 `127.0.0.1` 的证书当信任根，客户端连 `127.0.0.1`——链能建起来，但主机名必须让握手失败；这是防中间人的关键，§3.2 明写「校验证书链与主机名」，此前只测了「链不可信」这一半。非空验证把重建链后的 `errors &= ~RemoteCertificateChainErrors` 改成 `errors = None`，主机名不符的 broker 立刻被连上、用例 FAIL）；南向驱动：主题通配匹配、JSON 字段/类型/信封取值、首次读数前报 `Bad`（旧 `stale`）、QoS0/1 取数、点位字段覆盖、坏载荷与恢复、断线重订阅、标签越界与非布尔拒绝（`mqtt/options_reject_out_of_range_labels`：qos 0..1、keepAlive 5..600、reconnect 500..300000、staleAfter 0..86400 越界明确报错、tlsEnabled 非布尔报错，纯构造不连 Broker）、南向凭据与「CA 无 TLS」拒绝、订阅被 ACL 拒绝、**`config.rollback` 与 `outbox.drop` 在匿名 MQTT 通道上都固定被拒 `command.forbidden`**（文档明列这两个是「必须留在可挂 Bearer Token 的 REST 上的破坏性动作」；`command_privileged_action_is_forbidden` 与 `command_destructive_drop_is_forbidden` 各钉一条——尤其 `outbox.drop`：删掉 `CommandExecutor` 里那道 `Require(scope, OutboxDrop)` 守卫，匿名通道就能清空待投递数据，而带 confirm:true 发送时它退化成「not implemented」无 error 字段，实测 FAIL `expected <command.forbidden>, got <null>`，证明这道门真的在、且先于 confirm 检查触发） |
 | `template/*` | 4 | 50 实例批量生成、参数类型/缺失/未知参数拒绝、未声明占位符拒绝；**同一模板产出 Modbus 与 S7 两台设备并同时通过校验**（FR-CFG-01 验收口径） |
 | `csv/*` | 7 | 地址表达式（参考号/区域偏移/分列）、按 id 合并与冲突行号、死区模式与量程列、点位周期列、数组元素个数列、**dataType 接受线名/40 值别名并拒绝拼错的类型（不静默降级成 uint16）** |

@@ -42,7 +42,8 @@
 | FINS（欧姆龙） | 从站 | 已实现（仅仿真） | `Uic.Sim.Fins` | FINS 的自测 |
 | ADS/AMS（Beckhoff TwinCAT） | 主站 | 已实现（AMS/TCP、符号读写、ReadWrite） | `Uic.Codec.Ads` + `Uic.Driver.Ads` | FR-COL-16（PRD 之外，Wave 2 第四个补齐） |
 | ADS/AMS | 从站 | 已实现（仅仿真） | `Uic.Sim.Ads` | ADS 的自测 |
-| IEC 60870-5-104 | 主站 | 未实现 | — | PRD §6.1 明确不做 |
+| IEC 60870-5-104 | 主站 | 已实现（APDU 直载 TCP、总召唤读、单点/设定写、时钟同步） | `Uic.Codec.Iec104` + `Uic.Driver.Iec104` | FR-COL（Wave 2 第五个补齐） |
+| IEC 60870-5-104 | 从站 | 已实现（仅仿真） | `Uic.Sim.Iec104` | IEC 104 的自测 |
 | IEC 61850 | 客户端 | 未实现 | — | Wave 3 |
 | PROFINET IO | 主站/从站 | 不适合本架构 | — | 全局明确不做 |
 | EtherCAT | 主站 | 不适合本架构 | — | 全局明确不做 |
@@ -71,8 +72,11 @@
 - **ADS/AMS 已落主站**（Beckhoff TwinCAT，AMS over TCP）：符号名 → 句柄 → 值的标准路径、
   标量/数组读写、ReadWrite 与 ReadState/ReadDeviceInfo 探活、0x711 在线变更自愈；
   不做订阅（AddNotification）、UDP 承载、AMS 路由与符号浏览（见 §2.8）。
-- **IEC 104 是 PRD §6.1 明确不做**，属于产品范围决定；MC 3E、CIP、FINS 与 ADS 不在其列——它们
-  已经在 §2.5、§2.6、§2.7、§2.8 实现了。
+- **IEC 60870-5-104 已落主站**（电力 RTU/站内远动）：APDU 直接承载于 TCP 字节流
+  （`0x68`+长度自定界，**没有 TPKT/COTP**）、STARTDT/STOPDT/TESTFR、总召唤快照逐点位取值、
+  单点（C_SC_NA_1）与短浮点设定（C_SE_NC_1）命令 + 激活确认、时钟同步（C_CS）确认；
+  值字节序为 Mode 1（小端在前）→ `DataFormat.DCBA`，复用 `ValueCodec`；不做
+   TCP 连接外的 TPKT/COTP、文件传输（FT1.2）与带时标类型（见 §2.9）。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -449,6 +453,38 @@ codec 负责——驱动只做「整段翻转」这一件事，不重复实现�
 `ads/loopback_times_out_when_server_drops`；`uic sim` 端到端
 `ads/sim_mode_demo_config_reads_points`。共 35 条。
 
+### 2.9 IEC 60870-5-104（电力 RTU/站内远动）主站
+
+`protocol: "iec104"` 表示网关作为主站（控制站），走 IEC 60870-5-104 遥测/遥控
+（W3/WA/WS 等命令族）。APDU **直接承载于 TCP 字节流**：起始字节 `0x68` + 1 字节长度自定界，
+**没有 TPKT、没有 COTP、没有 CR/CC 握手**——那些是 S7comm 的 ISO-on-TCP 封装，不是 104。
+端口默认 **2404**（IANA 注册）。值字节序为 Mode 1（小端在前），驱动侧映射到
+`DataFormat.DCBA`，交 `Uic.Driver.ValueCodec` 解码，不写第二份字节序实现。
+
+寻址复用 `PointAddress` 的 `area:offset` 结构：`addressName = "ca:ioa"`，Area 是十进制
+公共地址 CA（1..65534），Offset 是信息对象地址 IOA（0..0xFFFFFF，3 字节小端）。IEC 104 没有
+word.bit 寻址——一个 IOA 就是一个点。
+
+| 能力 | 实现情况 |
+|---|---|
+| 分帧 / 序号 | `0x68`+长度自定界；APCI I/S/U 帧、15 位模 32768 N(S)/N(R) |
+| 连接 | STARTDT act/con、STOPDT、TESTFR act/con；建链先发 STARTDT 等 con 才认为传输启动 |
+| 读 | 每次按 CA 发一次总召唤（C_IC_NA_1）收整站快照，逐点位按 `DataType` 选 TypeID（Bool→1 / 16 位→9 / 32 位与浮点→13）解码；收 S 帧（结束标记）或读空闲超时收齐；缺失 IOA 记 `DataTypeError` |
+| 写 | 单点命令 C_SC_NA_1(45)、短浮点设定 C_SE_NC_1(50)，等激活确认（COT=7 且 P/N=0）；否定确认或错误原因记失败；**命令不自动重发** |
+| 时钟同步 | C_CS_NA_1(103) 本期只确认、不校正 |
+| 不做 | TPKT/COTP 封装、FT1.2 文件传输、带时标类型（CP56Time2a 只解码、不发送）、累积量/步位置/双点等类型 |
+
+从站 `Uic.Sim.Iec104` 也接进了 `uic sim`：`--iec104-port`（默认 2404）上起一个 104 从站，
+与前面七条链路共用一份正弦脉搏。示例配置 `iec104-1` 设备点位覆盖 Bool（IOA 1 单点）、
+Float（IOA 2/4 短浮点）、UInt32（IOA 3 短浮点承载原始计数），地址 `1:IOA`。
+
+证据：`iec104/apdu_wraps_control_and_asdu`、`iec104/apdu_rejects_bad_start_and_length`、`iec104/apci_*`（I/S/U 帧与序号回绕）、
+`iec104/asdu_*`（type 1/9/13/45/50/100/103 黄金帧与 VSQ/COT）、`iec104/cp56time2a_*`、
+`iec104/quality_*`、`iec104/address_*`（纯函数）；从站纯函数 `iec104/slave_*`（总召唤快照 +
+S 帧标记、单点/设定/时钟同步、COT=47）；主站连接/读/写 `iec104/driver_*`（STARTDT、断线重连、
+逐点位类型映射、缺失 IOA、质量映射、命令与否定确认、命令不重发）；`uic sim` 端到端
+`iec104/sim_mode_demo_config_reads_iec104_points`。共 45 条。
+
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
 ### 3.1 REST + SSE
@@ -598,13 +634,12 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 | 协议 | 计划 | 依据 |
 |---|---|---|
 | BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
-| IEC 60870-5-104 | Wave 2 | 同上 |
 
-**MC 3E（三菱）、EtherNet/IP + CIP、FINS 与 ADS/AMS 已在本版落地**，不再是路线图缺口，
-见 §2.5、§2.6、§2.7、§2.8。
-本表的计划标记记录原路线图，不代表当前实现状态；BACnet/IP 已在本轮补齐，见 §2.4。
-FINS 与 ADS 两行已从本表移出：它们原本标的是 Wave 2 的「计划」，现在已经实现，留在「不做」
-的表里会与 §1、§2.7、§2.8 自相矛盾。
+**MC 3E（三菱）、EtherNet/IP + CIP、FINS、ADS/AMS 与 IEC 60870-5-104 已在本版落地**，
+不再是路线图缺口，见 §2.5、§2.6、§2.7、§2.8、§2.9。本表的计划标记记录原路线图，
+不代表当前实现状态；BACnet/IP 与 IEC 104 均已补齐，见 §2.4、§2.9。
+FINS、ADS 与 IEC 104 三行已从本表移出：它们原本标的是 Wave 2 的「计划」，现在已经实现，
+留在「不做」的表里会与 §1、§2.7、§2.8、§2.9 自相矛盾。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
 北向或 UI。差别只在协议本身的复杂度（104 的遥测/遥信分类）。
