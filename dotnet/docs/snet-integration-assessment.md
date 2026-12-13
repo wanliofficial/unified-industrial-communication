@@ -10,7 +10,7 @@
 > 当前形态见 `architecture.md` 与 `implementation-notes.md`。
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
-> `IDaq` 自研落地，当前共 13 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
+> `IDaq` 自研落地，当前共 16 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
 > 矩阵见 §3.4。
 
 ## 1. 两套驱动模型对不上的地方
@@ -28,13 +28,16 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（13 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（16 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
 | `modbus-tcp` | Master | tcp | register, file | 自研，黄金帧 + 内置从站回环验证 |
 | `modbus-rtu` | Master | serial | register, file | 同上 |
 | `modbus-ascii` | Master | serial | register, file | 同上 |
+| `modbus-udp` | Master | udp | register, file | 自研，MBAP over 数据报（一条数据报即一整帧） |
+| `modbus-rtu-over-tcp` | Master | tcp | register, file | 自研，RTU 帧（CRC16）走 TCP 流 |
+| `modbus-ascii-over-tcp` | Master | tcp | register, file | 自研，ASCII 帧（`:`/LRC/CRLF）走 TCP 流 |
 | `s7` | Master | tcp | register（symbol 部分） | 自研，符号寻址 0xB2 / S7Plus / TPDU 切片 |
 | `mitsubishi-mc-3e` | Master | tcp | register（软元件名） | 自研，3E 二进制帧；字/位软元件批量读写 + `D:n.bit`，黄金帧 + 内置从站回环 |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
@@ -56,7 +59,7 @@
 
 | Snet 包 | 与你现有 | 结论 |
 |---|---|---|
-| `Snet.Modbus` | modbus-tcp/rtu/ascii | 重叠，保留自研 |
+| `Snet.Modbus` | modbus-tcp/udp/rtu/ascii + over-tcp 变体 | 重叠，保留自研（传输×分帧两维已补齐） |
 | `Snet.Siemens` | s7 | 重叠，保留自研（且你已明确不做 S7-300/400） |
 | `Snet.Opc` | opcua | 重叠，你南向已用官方栈 |
 
@@ -71,7 +74,7 @@
 | `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 | 中：缺 S7-200 的 PPI、FetchWrite、S7Plus（1200/1500 优化协议） |
 | `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址） | 中：缺 Micro800（MicroCip）、DF1 串口 |
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP） | 中：缺 HostLink / HostLink C-Mode、Omron CIP |
-| `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/RTU/ASCII 主站 | 低：补 UDP 与 OverTcp 变体即可 |
+| `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 主站 | ✅ 已补齐（三变体均有用例） |
 | `Snet.Keyence` | 基恩士 MC/KV Nano（5 变体） | 无 | 中 |
 | `Snet.Delta` | 台达 DVP/AS（5 变体） | 无 | 中 |
 | `Snet.Panasonic` | 松下 MEWTOCOL（3 变体） | 无 | 中 |
@@ -119,7 +122,7 @@
 | 国产 PLC | 台达 Delta | ❌ | DVP/AS |
 | 国产 PLC | 麦格米特 / 丰炜 / 维控 / 永宏 | ❌ | 各 2~3 变体 |
 | 其他 | 科伺 / 西蒙 / LS 产电 / 英威腾 / 山武 / 图尔克 / 发那科 | ❌ | 各 1~2 变体（发那科为 FOCAS2 机器人/CNC） |
-| 通用 | Modbus | ◐ | UDP、RTUOverTcp、ASCIIOverTcp |
+| 通用 | Modbus | ✅ | （TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 全矩阵） |
 | 电力/仪表 | IEC 61850（MMS/SCL/GOOSE/SV/PTP/录波） | ❌ | 整块（列 Wave 3） |
 | 电力/仪表 | IEC 60870-5-101 / 103、被动监视/取证/回放 | ❌ | 串口 101、保护 103、取证 |
 | 电力/仪表 | PQDIF 电能质量 | ❌ | 整块 |
@@ -132,8 +135,9 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 13 个协议（8 个 PLC 现场总线族）。
-> 完全缺失的厂商/规约约 24 类，变体级缺口集中在已覆盖的 5 个厂商（西门子/三菱/罗克韦尔/欧姆龙/Modbus）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 16 个协议（8 个 PLC 现场总线族）。
+> 完全缺失的厂商/规约约 24 类，变体级缺口集中在已覆盖的 4 个厂商（西门子/三菱/罗克韦尔/欧姆龙）——
+> Modbus 的六个传输变体已全部补齐，不再算缺口。
 
 ## 4. 三条集成路径对比
 

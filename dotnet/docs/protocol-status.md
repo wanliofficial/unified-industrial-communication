@@ -19,8 +19,11 @@
 | 协议 | 角色 | 状态 | 代码位置 | 对应需求 |
 |---|---|---|---|---|
 | Modbus TCP | 主站 | 已实现 | `Uic.Driver.Modbus` | FR-COL-01 |
+| Modbus UDP | 主站 | 已实现（MBAP over 数据报） | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-01 |
 | Modbus RTU | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
 | Modbus ASCII | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
+| Modbus RTU over TCP | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
+| Modbus ASCII over TCP | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
 | Modbus TCP | 从站 | 已实现（仅仿真） | `Uic.Sim.Modbus` | FR-COL-03 |
 | Modbus RTU/ASCII | 从站 | 未实现 | — | FR-COL-03 的延伸 |
 | 虚拟设备 | 主站侧 | 已实现 | `Uic.Driver.Virtual` | FR-COL-07 |
@@ -51,7 +54,7 @@
 
 先给结论：
 
-- **能用的是 Modbus 三个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
+- **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
   三菱 MC 3E 主站 + EtherNet/IP CIP 主站 + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
@@ -82,9 +85,9 @@
 
 ## 2. Modbus：唯一做透的协议族
 
-### 2.1 主站（TCP / RTU / ASCII）
+### 2.1 主站（TCP / UDP / RTU / ASCII / RTU-over-TCP / ASCII-over-TCP）
 
-三个驱动共用同一份 PDU 编解码（`Uic.Codec.Modbus`），差异只在分帧：
+六个变体共用同一份 PDU 编解码（`Uic.Codec.Modbus`），差异只在分帧与传输：
 
 | 能力 | 实现情况 |
 |---|---|
@@ -98,8 +101,11 @@
 | 数据类型 | Snet 40 值（标量 23 + 数组 17）：bool/byte、有/无符号 16/32/64（含 `short`/`uint` 等别名）、float32/float64（`Float`/`Double`）、string、bytes（`ByteArray`）、datetime/date/time（8 字节 int64 Unix 毫秒 UTC）；BCD 已退出 |
 | 数组 | 定宽数值类型可配 `count`（元素个数）成定长数组；逐元素套字节序与缩放，单点位上限 125 寄存器 |
 | TCP | MBAP + 事务号校验；事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果） |
+| UDP | MBAP over 数据报：一条数据报即一整帧，不能按长度二次读；事务号/单元号校验与 TCP 同，丢包即失败、不重传 |
 | RTU | CRC16；帧边界按功能码/字节数推导；发送前清空输入缓冲；3.5 字符帧间静默；同一串口半双工串行 |
 | ASCII | `:` 起始、LRC 校验、CRLF 结束 |
+| RTU over TCP | 同一份 RTU 帧（CRC16、无 MBAP）走 TCP 流；TCP 有序可靠，不做 3.5 字符静默 |
+| ASCII over TCP | 同一份 ASCII 帧（`:`/LRC/CRLF）走 TCP 流；同样不做帧间静默 |
 | 串口参数 | 端口、300–921600 波特率、数据位、`none/odd/even/mark/space` 校验、`one/onePointFive/two` 停止位、读超时 |
 | 超时与重试 | 设备级 `timeout` + `retries`（只重试临时性失败）；重试前断开重连 |
 | 探活 | 连接建立时读一个保持寄存器，确认链路与会话都可用 |
@@ -109,6 +115,11 @@
 同一根 RS-485 上多台从站交替发请求时也共享这段静默；超时后同样重新计时，
 避免迟到响应撞进下一次事务。帧边界仍由长度字段/功能码与 CRC 判定。
 
+分帧与链路的解耦点是 `IFramingChannel`（`Uic.Driver.Modbus` 内部）：`SerialFramingChannel` 包一条
+物理串口（总线互斥 + 3.5 字符静默），`StreamFramingChannel` 包一条 TCP 字节流（无互斥、无静默），
+`RtuFraming`/`AsciiFraming` 只依赖这个接口。所以 RTU/ASCII over TCP 不是复制了一份帧逻辑，而是
+同一份帧逻辑换了一条字节来源；UDP 另起 `UdpFraming`，因为「一条数据报即一整帧」是读语义上的差异。
+
 测试证据：`golden/*`（24 份 Modbus 黄金帧，含 4 份数组帧与 4 份文件记录帧）、`codec/*`、
 `serial/rtu_golden_frame_over_pty`、`serial/ascii_golden_frame_over_pty`、
 `serial/half_duplex_does_not_cross_responses`、`serial/rtu_waits_between_frames`、`loopback/*`；
@@ -116,7 +127,9 @@
 `codec/file_record_write_frame_shape`、`codec/file_record_decode_rejects_bad_frames`，
 主从回环与 RTU 链路见 `loopback/file_record_read_and_write_round_trip`、
 `loopback/file_record_write_past_length_is_rejected`（FC21 超出定型长度回 02、记录不被撑长或改值）、
-`loopback/missing_file_record_maps_to_address_error`、`serial/rtu_file_record_round_trip`。
+`loopback/missing_file_record_maps_to_address_error`、`serial/rtu_file_record_round_trip`；
+三个新增变体各由一组用例钉住：`modbus-rtu-over-tcp/*`（RTU 帧过流、无 MBAP 头）、
+`modbus-ascii-over-tcp/*`（`:`/CRLF 过流）、`modbus-udp/*`（一条数据报装整帧、进程内 UDP 从站回环）。
 
 ### 2.2 从站（仿真）
 

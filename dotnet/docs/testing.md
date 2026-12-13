@@ -19,14 +19,23 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-13，IEC 60870-5-104 主站收口）
+## 当前全量基线（2026-12-13，Modbus 传输矩阵变体收口）
 
-本提交的完整实测（工作区干净）：
+本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  828 passed, 0 failed, 5 skipped · 184.2 s
---opcua     833 passed, 0 failed, 0 skipped · 207.7 s
+无 --opcua  834 passed, 0 failed, 5 skipped · 174.1 s
+--opcua     839 passed, 0 failed, 0 skipped · 199.0 s
 ```
+
+本轮（+6 条）的改动是**纯增量**：Modbus 传输 × 分帧两维解耦，新增 `modbus-udp` /
+`modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` 三个变体（`modbus-*/*` 共 6 条）。
+`RtuFraming`/`AsciiFraming` 从「绑死串口」改为依赖 `IFramingChannel`
+（`SerialFramingChannel` 带总线互斥 + 3.5 字符静默、`StreamFramingChannel` 走 TCP 无静默），
+UDP 另起 `UdpFraming`（一条数据报即一整帧）。既有 TCP/RTU/ASCII 语义不变：
+`loopback/*` 20、`serial/*` 10（真实伪终端）仍全绿；`contract/drivers_expose_registered_protocols`
+的协议数断言随注册三个新 id 从 13 走到 16（每个变体单独一次提交、只递增一格）。
+各用例的独立扰动见下方「子项目 6：Modbus 传输矩阵」。
 
 `iec104/*` 当前 45 条；子项目增量拆分与各项扰动验证见下方「子项目 5：IEC 60870-5-104 主站」。
 本轮（45 条）的改动是**纯增量**：新增 IEC 60870-5-104 主站与仿真从站。编解码/地址 21 条
@@ -382,6 +391,36 @@ CIP Security、多维数组与写对象属性。
 每轮按 CA 重发一次、从整站快照逐点位取值，才能保证「同一时刻的一致性」。`iec104/*` 的读用例
 全部对着从站实际发出的线上字节断言，不靠内部状态对拍。
 
+### 子项目 6：Modbus 传输矩阵（当前基线）
+
+把「怎么收发一帧」从帧格式里抽出来（`IFramingChannel`），再补三个链路变体后，
+`modbus-rtu-over-tcp/*`、`modbus-ascii-over-tcp/*`、`modbus-udp/*` 各 2 条：
+
+| 分组 | 数量 | 内容 |
+|---|---:|---|
+| `modbus-rtu-over-tcp/*` | 2 | `rtu_frame_round_trip_over_stream`：`LoopbackStream` 注入 `StreamFramingChannel`，从站按 `ModbusRtuFrame` 回包，断言写出首字节是站号（不是 MBAP 事务号）、长度 = unit+pdu+crc16、返回 PDU 正确；`basics_maps_transport_to_tcp`：transport=tcp、协议 id、无 serial 选项、分帧层是 `StreamFramingChannel` |
+| `modbus-ascii-over-tcp/*` | 2 | `ascii_frame_round_trip_over_stream`：写出以 `:` 起、CRLF 收、PDU 正确；`basics_maps_transport_to_tcp` 同上 |
+| `modbus-udp/*` | 2 | `mbap_over_datagram_round_trip`：进程内 `UdpClient` 从站复用 `ModbusTcpFrame`，断言协议 id 0、单元号、PDU 与单条数据报装整帧；`basics_maps_transport_to_udp`：transport=udp、`UdpFraming` |
+
+关键扰动（每项独立改坏、只跑相关用例确认 FAIL，再还原）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| `ProtocolOf(RtuOverTcp)` 返回 `modbus-rtu` | `modbus-rtu-over-tcp/basics_maps_transport_to_tcp` |
+| `CreateFraming(RtuOverTcp)` 换成 `TcpFraming`（MBAP） | `modbus-rtu-over-tcp/basics_maps_transport_to_tcp` |
+| `RtuFraming` 改写出 MBAP 帧 | `modbus-rtu-over-tcp/rtu_frame_round_trip_over_stream` |
+| `ProtocolOf(AsciiOverTcp)` 返回 `modbus-ascii` | `modbus-ascii-over-tcp/basics_maps_transport_to_tcp` |
+| `CreateFraming(AsciiOverTcp)` 换成 `SerialFramingChannel` | `modbus-ascii-over-tcp/basics_maps_transport_to_tcp` |
+| ASCII 帧带错单元号 | `modbus-ascii-over-tcp/ascii_frame_round_trip_over_stream` |
+| `CreateFraming(RtuOverTcp)` 换成 `SerialFramingChannel` | `modbus-rtu-over-tcp/basics_maps_transport_to_tcp` |
+| `ProtocolOf(Udp)` 返回 `modbus-tcp` | `modbus-udp/basics_maps_transport_to_udp` |
+| `ToChannel()` 不再把 Udp 映射成 `udp` | `modbus-udp/basics_maps_transport_to_udp` |
+| `UdpFraming` 按 TCP 式「先读头再读 body」 | `modbus-udp/mbap_over_datagram_round_trip`（10 s 守卫判负） |
+
+前两条 ascii/rtu 的 basics 用例最初只断言「分帧类是 RtuFraming/AsciiFraming」，
+错接 `SerialFramingChannel` 仍能通过——那正是变体最容易接错的地方，故给两个分帧类加了
+`internal Channel` 访问器，断言改成查通道类型；上表「换成 SerialFramingChannel」两行即由此捕获。
+
 ### 历史增长日志（1c 之前）
 
 以下逐轮记录保留原貌。1c 收口把质量码 9→6、`DataType` 14→40、地址从结构化对象改成
@@ -553,6 +592,9 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `host/*` | 1 | host 入口装配：`host/web_root_precedence` 钉前端静态目录的三级优先级（`--web` > `staticRoot` 配置 > 宿主目录下 `wwwroot`）与「目录里必须有 `index.html` 才启用静态服务」的门槛。这段选择只在 `Program.RunAsync` 里发生，进程内契约用例构造的是 `RestApi`、走不到它，所以抽成 `Program.ResolveWebRoot` 纯函数用宿主真实调用的同一份逻辑断言——删掉配置层（`staticRoot` 失效退回 `wwwroot`）、删掉 `index.html` 门槛（空目录把 SPA 首页整页 404）都有用例 FAIL；非空验证删配置层后实测 FAIL，`expected <.../configured>, got <.../wwwroot>` |
 | `loopback/*` | 20 | Modbus 主站 ↔ 内置从站的真实链路；含**指向未监听端口的真实连接拒绝**（`SocketException` → `comm_error`、可重试、消息带出端点、且立即返回而不是等到 `connectTimeout`）；**写超时折成逐条 `timeout` 质量而不是抛异常**（`write_to_silent_slave_times_out`：向只 accept、永不回包的从站写入 → `ok=false`、`Quality.Timeout`——写入三态 `ok`/`disabled`/`timeout` 里前两态已有用例（写后回读、写只读区），但超时这态此前零断言，`silent_slave_times_out` 只测了读；驱动若把传输层的 `DriverException.Timeout` 直接往上抛，调用方拿到的是异常而不是带 `timeout` 质量的结果，前端无法逐点显示「这台从站慢了」；非空验证把 Modbus 驱动 `catch (DriverException)` 里的 `QualityMap.From(ex.Kind)` 改成 `Quality.Bad` → FAIL `expected <Timeout>, got <Bad>`，恢复后 2.6 s PASS）；**TCP 事务号校验**（`wrong_transaction_is_rejected`：`protocol-status.md` 承诺「事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果）」，但分片用例只主动回显事务号、从没让事务号不匹配过——用原始 `TcpListener` 回一个**值完全合法、只有事务号不对**的响应（探活读保持寄存器 0、数量 1，回单寄存器值 10 本可完美解码成 Good），断言 `ProbeAsync` 抛 `DriverException` 且 `Kind=Protocol`、消息点名 `transaction mismatch`；这正是「只看值不看事务号」的实现在线上最危险的后果——一次超时后的迟到响应被下一次读吞掉、值看起来对其实张冠李戴；非空验证把 `TcpFraming.RoundTripAsync` 的 `if (gotTx != tx)` 改成 `if (false && gotTx != tx)` → 该响应被当成 10 读成功、用例 FAIL `must not be accepted`，恢复后 215 ms PASS）；**FC21 超出定型长度被拒**（`file_record_write_past_length_is_rejected`：`protocol-status.md` §2.2 明写「FC21 首次写入定型记录长度，之后只允许写前一段，超出长度回 02」，从站 `TryWriteFileRecord` 也是这么实现的，但唯一那条文件记录回环 `file_record_read_and_write_round_trip` 只写记录**内部**的前两段、长度足够，从不越过定型长度——「超出 → 02」这半条分支此前零断言，把 `values.Length > existing.Length` 那道判断删掉、写入会被静默接受用例照常全绿；允许「写多长就长多长」的后果是同一记录在不同时刻长度不一、回读按点位声明的长度取到错位的一段（值看着是合法数字、实为静默错位），比直接失败难查。用一条定型为 2 寄存器、却声明 4 寄存器的点位写过去，断言逐点 `ok=false` + `Quality.AddressError`（02 是地址类错误、落 `address_error`，与 03 非法值走协议类要区分开；1c 起地址错同样按 `retries` 重试并计入熔断）+ 记录长度仍为 2 + 已有寄存器值未被改动。四条断言**各做扰动**：接受增长 → FAIL `not ok`；只增长记录但仍回 02 → FAIL `expected <2>, got <4>`；先污染再拒 → FAIL `expected <100>, got <7>`；把 02 改 03 → FAIL `expected <AddressError>, got <Bad>`，各自独立、恢复后 152 ms PASS） |
 | `s7/*` | 33 | S7comm：17 条手算黄金帧与地址解析（TPKT/COTP 握手、PDU 协商、读/写/位读写、长度字段按传输尺寸解释（0x03–0x07 位 / 0x09 字节）、错误分类、地址字段上限、**项数字段只有一字节（256 项当场失败而不是静默截断）**），15 条主站 ↔ 内置从站回环（探活、DB/I/Q/M 读、位读写、写输入区被拒、越界落 `address_error`、bool 缺 bit 被拒、数组、按 PDU 切片、单点装不下点名失败、沉默 PLC 超时、断线重连），设备标签越界拒绝（`s7/label_out_of_range_is_rejected`：rack 0..7、slot 0..31、pduSize 240..960 越界时明确报 Unsupported、不静默截断；边界值被接受），以及**返回码 → 质量码的四条映射逐码钉住**（`s7/return_code_maps_to_quality`：`S7Write.QualityFor` 的 switch 0xFF→Good、0x05/0x0A→`address_error`、0x03→`disabled`、兜底→`Bad`；此前全库只有 `read_response_error_code_keeps_other_items` 顺带断言了 0x05→`address_error` 一处，0x0A/0x03/兜底三个分支从没被断言过——三处分野是上层「要不要熔断」的依据（address_error 是点表写错、disabled 是 CPU 保护、bad 才是链路故障），塌成一条也无人红；四条断言逐条扰动验证：挪走 0x0A → `expected <AddressError>, got <Bad>`，删 0x03 分支 → `expected <Disabled>, got <Bad>`，兜底改落 address_error → `expected <Bad>, got <AddressError>`，恢复后 4 ms PASS） |
+| `modbus-rtu-over-tcp/*` | 2 | RTU 帧过 TCP 流：写出是站号+PDU+CRC16、**没有 MBAP 7 字节头**，`basics` 断言 transport=tcp、协议 id、分帧层拿到 `StreamFramingChannel`（错接串口通道会被抓住） |
+| `modbus-ascii-over-tcp/*` | 2 | ASCII 帧过 TCP 流：写出以 `:` 起、CRLF 收，`basics` 同上（查通道类型而非只查分帧类） |
+| `modbus-udp/*` | 2 | MBAP over 数据报：进程内 UDP 从站复用 `ModbusTcpFrame` 解/组报文，断言协议 id 0、单元号、PDU、**一条数据报装整帧**；用例自带 10 s 守卫，分帧若退化成 TCP 式先读头再读 body 会快速判负而不是拖满 180 s |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
 | `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
 | `fins/*` | 36 | 欧姆龙 FINS：14 条 codec/地址纯函数（区名↔区代码字/位两套、地址越界拒绝、
