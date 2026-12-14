@@ -48,6 +48,7 @@ AuthTests.Register(tests);
 LimiterTests.Register(tests);
 LoopbackTests.Register(tests);
 ModbusVariantTests.Register(tests);
+ModbusProfileTests.Register(tests);
 S7CodecTests.Register(tests);
 S7LoopbackTests.Register(tests);
 McCodecTests.Register(tests);
