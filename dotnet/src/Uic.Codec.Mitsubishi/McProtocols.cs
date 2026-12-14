@@ -2,11 +2,12 @@ using Uic.Driver;
 
 namespace Uic.Codec.Mitsubishi;
 
-/// <summary>协议名解析出的「厂商表 + 线上编码」。</summary>
-public readonly record struct McDialect(McProfile Profile, McEncoding Encoding)
+/// <summary>协议名解析出的「厂商表 + 线上编码 + 帧代际」。</summary>
+public readonly record struct McDialect(
+    McProfile Profile, McEncoding Encoding, McFrameKind Frame = McFrameKind.Qna3E)
 {
     /// <summary>反查协议名（注册表与错误消息用）。</summary>
-    public string Protocol => McProtocols.ToProtocol(Profile, Encoding);
+    public string Protocol => McProtocols.ToProtocol(this);
 }
 
 /// <summary>
@@ -24,6 +25,9 @@ public static class McProtocols
     public const string KeyenceAscii = "keyence-mc-3e-ascii";
     public const string PanasonicBinary = "panasonic-mc-3e";
 
+    /// <summary>A 兼容 1E 二进制（A 系列世代；没有长度字段、软元件码 2 字节）。</summary>
+    public const string MitsubishiA1e = "mitsubishi-a1e";
+
     private static readonly (string Protocol, McDialect Dialect)[] Table =
     {
         (MitsubishiBinary, new McDialect(McProfiles.Melsec, McEncoding.Binary)),
@@ -31,6 +35,7 @@ public static class McProtocols
         (KeyenceBinary, new McDialect(McProfiles.Keyence, McEncoding.Binary)),
         (KeyenceAscii, new McDialect(McProfiles.Keyence, McEncoding.Ascii)),
         (PanasonicBinary, new McDialect(McProfiles.Panasonic, McEncoding.Binary)),
+        (MitsubishiA1e, new McDialect(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E)),
     };
 
     /// <summary>注册名，顺序固定（契约用例按它断言存在性）。</summary>
@@ -68,14 +73,27 @@ public static class McProtocols
         return false;
     }
 
-    /// <summary>表 + 编码 → 协议名。松下没有 ASCII 形态，组合不成立时明确拒绝。</summary>
-    public static string ToProtocol(McProfile profile, McEncoding encoding)
+    /// <summary>
+    /// 方言 → 协议名。帧代际也参与匹配：1E 的软元件表与二进制 3E 的编码值相同，
+    /// 只按「表 + 编码」找会把 1E 错认成 <c>mitsubishi-mc-3e</c>。
+    /// </summary>
+    public static string ToProtocol(McDialect dialect)
     {
-        foreach (var (name, dialect) in Table)
-            if (ReferenceEquals(dialect.Profile, profile) && dialect.Encoding == encoding)
+        foreach (var (name, known) in Table)
+            if (ReferenceEquals(known.Profile, dialect.Profile) &&
+                known.Encoding == dialect.Encoding &&
+                known.Frame == dialect.Frame)
                 return name;
 
-        throw new DriverException(ErrorKind.Unsupported, profile.Name, "open",
-            $"{profile.Name} MC has no {encoding} dialect; supported: {string.Join(", ", Names)}");
+        throw new DriverException(ErrorKind.Unsupported, dialect.Profile.Name, "open",
+            $"{dialect.Profile.Name} MC has no {dialect.Encoding}/{dialect.Frame} dialect; " +
+            $"supported: {string.Join(", ", Names)}");
     }
+
+    /// <summary>
+    /// 表 + 编码 → **3E** 协议名（既有的厂商 × 编码调用点用）。
+    /// 1E 只能走 <see cref="ToProtocol(McDialect)"/>：它的编码也是 Binary，按二元组找会撞车。
+    /// </summary>
+    public static string ToProtocol(McProfile profile, McEncoding encoding)
+        => ToProtocol(new McDialect(profile, encoding, McFrameKind.Qna3E));
 }

@@ -46,6 +46,14 @@ public sealed class McAsciiCodec : IMcCodec
 
     public int HeaderLength => AsciiHeaderLength;
 
+    public int MaxReadWords => McConstants.MaxReadWords;
+
+    public int MaxReadBits => McConstants.MaxReadBits;
+
+    public int MaxWriteWords => McConstants.MaxWriteWords;
+
+    public int MaxWriteBits => McConstants.MaxWriteBits;
+
     // ── 组帧 ────────────────────────────────────────────────────────────
 
     public byte[] BuildRead(
@@ -53,6 +61,7 @@ public sealed class McAsciiCodec : IMcCodec
         string? protocol = null)
     {
         McGuards.GuardRange(device, offset, count, bits, Limit(bits), protocol ?? Protocol);
+        McGuards.Guard3eDevice(device, protocol ?? Protocol);
         return Build(station, McConstants.CommandBatchRead, device, offset, count, bits, ReadOnlySpan<char>.Empty);
     }
 
@@ -61,6 +70,7 @@ public sealed class McAsciiCodec : IMcCodec
         ReadOnlySpan<byte> data, string? protocol = null)
     {
         McGuards.GuardRange(device, offset, count, bits, Limit(bits), protocol ?? Protocol);
+        McGuards.Guard3eDevice(device, protocol ?? Protocol);
 
         var expected = DataBytes(count, bits);
         if (data.Length != expected)
@@ -98,6 +108,11 @@ public sealed class McAsciiCodec : IMcCodec
     }
 
     // ── 回包 ────────────────────────────────────────────────────────────
+
+    /// <summary>ASCII 头里就有长度字段（以字符计）：原样返回，请求点数只用于后续校验。</summary>
+    public int ResponseBodyLength(
+        ReadOnlySpan<byte> header, int expectedDataBytes, string? protocol = null)
+        => ResponseDataLength(header, protocol);
 
     public int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null)
     {
@@ -227,7 +242,7 @@ public sealed class McAsciiCodec : IMcCodec
         return data;
     }
 
-    public static int DataBytes(int count, bool bits) => bits ? (count + 1) / 2 : count * 2;
+    public static int DataBytes(int count, bool bits) => McWords.DataBytes(count, bits);
 
     private static int Limit(bool bits) => bits ? McConstants.MaxReadBits : McConstants.MaxReadWords;
 

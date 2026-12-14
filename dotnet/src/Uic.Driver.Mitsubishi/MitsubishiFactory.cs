@@ -12,26 +12,35 @@ namespace Uic.Driver.Mitsubishi;
 /// 走单例池而不是每次 <c>new</c>：TCP 会话必须跨轮采集存活，断线重连由实例内的
 /// <c>EnsureSession</c> 负责；每次采集都新建等于每轮重连一次。
 ///
-/// 厂商与编码各是一维：三菱/基恩士 × 二进制/ASCII，松下只有二进制。每一组合是
-/// 一个协议名、一个工厂实例；注册表按协议名分发，具体方言由
+/// 方言是三维的：厂商表 × 线上编码 × 帧代际。三菱/基恩士 × 二进制/ASCII 是 3E 的
+/// 四种组合，松下只有二进制 3E，`mitsubishi-a1e` 是 A 兼容 1E（只有二进制）——
+/// 共六个协议名、六个工厂实例。注册表按协议名分发，具体方言由
 /// <see cref="MitsubishiBasics.From"/> 从通道协议名解析——工厂不替通道猜厂商或编码。
+///
+/// 帧代际必须进工厂而不是靠编码推断：1E 的编码也是二进制，只按「厂商 + 编码」反查
+/// 会把它错认成 `mitsubishi-mc-3e`，注册表里两个协议名就会指向同一个工厂。
 /// </summary>
 public sealed class MitsubishiFactory : IDaqFactory
 {
     private readonly McProfile _profile;
     private readonly McEncoding _encoding;
+    private readonly McFrameKind _frame;
 
     public MitsubishiFactory() : this(McProfiles.Melsec, McEncoding.Binary) { }
 
     public MitsubishiFactory(McEncoding encoding) : this(McProfiles.Melsec, encoding) { }
 
     public MitsubishiFactory(McProfile profile, McEncoding encoding)
+        : this(profile, encoding, McFrameKind.Qna3E) { }
+
+    public MitsubishiFactory(McProfile profile, McEncoding encoding, McFrameKind frame)
     {
         _profile = profile;
         _encoding = encoding;
+        _frame = frame;
     }
 
-    public string Protocol => McProtocols.ToProtocol(_profile, _encoding);
+    public string Protocol => McProtocols.ToProtocol(new McDialect(_profile, _encoding, _frame));
 
     public IDaq Create(Device device, Channel channel)
         => MitsubishiDaq.InstanceAsync(MitsubishiBasics.From(device, channel)).GetAwaiter().GetResult();

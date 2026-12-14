@@ -15,13 +15,14 @@ public static class McRead
     {
         McGuards.GuardRange(device, offset, count, bits,
             bits ? McConstants.MaxReadBits : McConstants.MaxReadWords, protocol);
+        McGuards.Guard3eDevice(device, protocol);
 
         var body = new byte[10];
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(0, 2), McConstants.CommandBatchRead);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(2, 2),
             bits ? McConstants.SubcommandBit : McConstants.SubcommandWord);
         McGuards.WriteDevice(body.AsSpan(4, 3), offset);
-        body[7] = device.Code;
+        body[7] = (byte)device.Code;
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(8, 2), (ushort)count);
 
         return McFrame.BuildRequest(station, body);
@@ -37,5 +38,5 @@ public static class McRead
     }
 
     /// <summary>一次读请求的响应数据字节数：字 2 字节/点，位 2 点/字节。</summary>
-    public static int DataBytes(int count, bool bits) => bits ? (count + 1) / 2 : count * 2;
+    public static int DataBytes(int count, bool bits) => McWords.DataBytes(count, bits);
 }

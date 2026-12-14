@@ -2101,13 +2101,13 @@ internal static class ContractTests
             var items = document.RootElement.GetProperty("items");
             var ids = items.EnumerateArray().Select(d => d.GetProperty("id").GetString()).ToArray();
 
-            t.Equal(20, ids.Length, "all registered protocols are listed");
+            t.Equal(21, ids.Length, "all registered protocols are listed");
             t.Ok(ids.Contains("virtual") && ids.Contains("modbus-tcp") && ids.Contains("modbus-rtu") &&
                  ids.Contains("modbus-ascii") && ids.Contains("s7") && ids.Contains("bacnet") &&
                  ids.Contains("mqtt") && ids.Contains("opcua") && ids.Contains("mitsubishi-mc-3e") &&
                  ids.Contains("mitsubishi-mc-3e-ascii") &&
                  ids.Contains("keyence-mc-3e") && ids.Contains("keyence-mc-3e-ascii") &&
-                 ids.Contains("panasonic-mc-3e") &&
+                 ids.Contains("panasonic-mc-3e") && ids.Contains("mitsubishi-a1e") &&
                  ids.Contains("ethernet-ip-cip") && ids.Contains("fins") && ids.Contains("ads") &&
                  ids.Contains("iec104") && ids.Contains("modbus-rtu-over-tcp") &&
                  ids.Contains("modbus-ascii-over-tcp") && ids.Contains("modbus-udp"),

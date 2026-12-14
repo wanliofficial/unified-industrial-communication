@@ -17,6 +17,7 @@ public static class McWrite
     {
         McGuards.GuardRange(device, offset, count, bits,
             bits ? McConstants.MaxWriteBits : McConstants.MaxWriteWords, protocol);
+        McGuards.Guard3eDevice(device, protocol);
 
         var expected = DataBytes(count, bits);
         if (data.Length != expected)
@@ -28,7 +29,7 @@ public static class McWrite
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(2, 2),
             bits ? McConstants.SubcommandBit : McConstants.SubcommandWord);
         McGuards.WriteDevice(body.AsSpan(4, 3), offset);
-        body[7] = device.Code;
+        body[7] = (byte)device.Code;
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(8, 2), (ushort)count);
         data.CopyTo(body.AsSpan(10));
 
@@ -46,5 +47,5 @@ public static class McWrite
         return McEndCode.Classify(endCode);
     }
 
-    public static int DataBytes(int count, bool bits) => bits ? (count + 1) / 2 : count * 2;
+    public static int DataBytes(int count, bool bits) => McWords.DataBytes(count, bits);
 }

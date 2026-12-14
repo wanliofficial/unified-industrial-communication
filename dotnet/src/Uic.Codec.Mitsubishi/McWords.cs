@@ -22,6 +22,12 @@ public static class McWords
             (raw[i], raw[i + 1]) = (raw[i + 1], raw[i]);
     }
 
+    /// <summary>
+    /// 一次读请求的响应数据字节数：位 2 点/字节、字 2 字节/点。
+    /// 3E 与 1E 的位/字打包完全一致，所以这条公式两代共用（驱动按它算收帧长度）。
+    /// </summary>
+    public static int DataBytes(int count, bool bits) => bits ? (count + 1) / 2 : count * 2;
+
     /// <summary>取大端 16 位字（已 <see cref="SwapInPlace"/> 之后的缓冲）。</summary>
     public static ushort ReadWord(ReadOnlySpan<byte> two) => BinaryPrimitives.ReadUInt16BigEndian(two);
 

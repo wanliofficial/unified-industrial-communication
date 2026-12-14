@@ -39,6 +39,20 @@ internal static class McGuards
                 "shorten the point length or split the array");
     }
 
+    /// <summary>
+    /// 3E 帧的软元件代码只有 1 字节；1E 的码是 2 字节 ASCII（<c>D</c> = <c>4420H</c>）。
+    /// 走到 3E 组帧说明调用方把 1E 的表接错了帧代际——静默窄化会把 <c>D</c> 写成 <c>0x20</c>，
+    /// 设备端只报「软元件代码错误」，现场根本查不到是配置层配错了帧。
+    /// </summary>
+    public static void Guard3eDevice(McDeviceInfo device, string? protocol = null)
+    {
+        if (device.Code <= 0xFF) return;
+
+        throw DriverException.Address(protocol ?? McFrame.Protocol, "encode",
+            $"{device.Name}: 2-byte device code 0x{device.Code:X4} cannot be used in a 3E frame " +
+            "(it belongs to the A-compatible 1E frame)");
+    }
+
     public static void WriteDevice(Span<byte> three, int offset)
     {
         three[0] = (byte)(offset & 0xFF);

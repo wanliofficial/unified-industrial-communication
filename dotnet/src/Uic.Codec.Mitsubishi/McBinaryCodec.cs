@@ -21,6 +21,14 @@ public sealed class McBinaryCodec : IMcCodec
 
     public int HeaderLength => McConstants.HeaderLength;
 
+    public int MaxReadWords => McConstants.MaxReadWords;
+
+    public int MaxReadBits => McConstants.MaxReadBits;
+
+    public int MaxWriteWords => McConstants.MaxWriteWords;
+
+    public int MaxWriteBits => McConstants.MaxWriteBits;
+
     public byte[] BuildRead(
         McStation station, McDeviceInfo device, int offset, int count, bool bits, string? protocol = null)
         => McRead.BuildRequest(station, device, offset, count, bits, protocol);
@@ -30,7 +38,9 @@ public sealed class McBinaryCodec : IMcCodec
         ReadOnlySpan<byte> data, string? protocol = null)
         => McWrite.BuildRequest(station, device, offset, count, bits, data, protocol);
 
-    public int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null)
+    /// <summary>3E 头里就有长度字段：原样返回，<paramref name="expectedDataBytes"/> 留给解析阶段比对。</summary>
+    public int ResponseBodyLength(
+        ReadOnlySpan<byte> header, int expectedDataBytes, string? protocol = null)
         => McFrame.ResponseDataLength(header, protocol);
 
     public byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits, string? protocol = null)

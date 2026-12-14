@@ -41,6 +41,13 @@ public sealed class MitsubishiBasics
     public McEncoding Encoding { get; init; } = McEncoding.Binary;
 
     /// <summary>
+    /// 帧代际（3E / A 兼容 1E）。同样是**连接属性**：一个端口只认一代帧，
+    /// 3E 的 <c>50 00</c> 打到 1E 端口上是「连上了但永远无响应」。
+    /// 放进单例键里，1E 与 3E 两条通道才不会共用一条会话。
+    /// </summary>
+    public McFrameKind Frame { get; init; } = McFrameKind.Qna3E;
+
+    /// <summary>
     /// 协议名（<c>mitsubishi-mc-3e</c> / <c>keyence-mc-3e-ascii</c> / …），用于错误消息与分帧层。
     /// </summary>
     public string Protocol { get; init; } = McProtocols.MitsubishiBinary;
@@ -55,13 +62,20 @@ public sealed class MitsubishiBasics
 
     public McStation ToStation() => new(Network, Pc, IoModule, Station, MonitorTimer);
 
-    public IMcCodec Codec() => McCodecs.For(Encoding);
+    /// <summary>
+    /// 按帧代际选 codec。1E 只有二进制（见 <see cref="Mc1eCodec"/>），
+    /// 所以 <see cref="Encoding"/> 在 1E 下不参与选择——这也是它必须与帧代际分开的原因。
+    /// </summary>
+    public IMcCodec Codec() => Frame == McFrameKind.A1E ? Mc1eCodec.Instance : McCodecs.For(Encoding);
 
     /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。越界/非法标签在构造期拒绝。</summary>
     public static MitsubishiBasics From(Device device, Channel channel)
     {
         var dialect = McProtocols.Resolve(channel.Protocol);
         var protocol = dialect.Protocol;
+
+        if (dialect.Frame == McFrameKind.A1E) Guard1eLabels(device, protocol);
+
         return new()
         {
             DeviceId = device.Id,
@@ -69,6 +83,7 @@ public sealed class MitsubishiBasics
             Port = ResolvePort(channel, protocol),
             Profile = dialect.Profile,
             Encoding = dialect.Encoding,
+            Frame = dialect.Frame,
             Protocol = protocol,
             Network = (byte)ParseLabel(device, "networkNo", McConstants.DefaultNetwork, 0, 0xFF, protocol),
             Pc = (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol),
@@ -77,6 +92,24 @@ public sealed class MitsubishiBasics
             MonitorTimer = (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF, protocol),
             ConnectTimeout = channel.ConnectTimeout,
         };
+    }
+
+    /// <summary>
+    /// 1E 的帧头只有 PC 号与监视定时器：**没有**网络号、I/O 号、目标站号。
+    ///
+    /// 从 3E 配置抄过来的 <c>networkNo: 1</c> 若被静默丢掉，现场会以为跨网访问生效了，
+    /// 实际打的是本站——最难查的一类错。所以这里明确拒绝，并在消息里点名该删哪个标签。
+    /// </summary>
+    private static void Guard1eLabels(Device device, string protocol)
+    {
+        foreach (var key in new[] { "networkNo", "ioNo", "stationNo" })
+        {
+            if (device.Label(key) is null) continue;
+
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                $"labels.{key} does not exist in an A-compatible 1E frame; " +
+                "1E has only pcNo (network module station) and monitorTimer");
+        }
     }
 
     private static int ResolvePort(Channel channel, string protocol)

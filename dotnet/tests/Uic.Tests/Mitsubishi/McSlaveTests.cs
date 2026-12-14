@@ -89,13 +89,13 @@ internal static class McSlaveTests
         }
     }
 
-    private static McDeviceInfo Device(byte code)
+    private static McDeviceInfo Device(ushort code)
         => McAddress.TryResolve(CodeName(code), out var device) ? device : throw new InvalidOperationException();
 
-    private static byte Code(string name)
+    private static ushort Code(string name)
         => McAddress.TryResolve(name, out var device) ? device.Code : throw new InvalidOperationException(name);
 
-    private static string CodeName(byte code)
+    private static string CodeName(ushort code)
     {
         foreach (var name in McAddress.SupportedDeviceNames)
             if (McAddress.TryResolve(name, out var device) && device.Code == code)

@@ -14,7 +14,7 @@ internal static class McProfileTests
 {
     public static void Register(List<TestCase> tests)
     {
-        tests.Add(new TestCase("mc/profile_resolves_five_protocols", ResolvesFiveProtocols));
+        tests.Add(new TestCase("mc/profile_resolves_six_protocols", ResolvesSixProtocols));
         tests.Add(new TestCase("mc/keyence_device_table", KeyenceDeviceTable));
         tests.Add(new TestCase("mc/panasonic_device_table", PanasonicDeviceTable));
         tests.Add(new TestCase("mc/panasonic_word_bit_maps_to_absolute", PanasonicWordBit));
@@ -22,26 +22,40 @@ internal static class McProfileTests
         tests.Add(new TestCase("mc/keyence_frames_are_identical_to_mitsubishi", FramesAreIdentical));
     }
 
-    private static Task ResolvesFiveProtocols(TestContext t)
+    private static Task ResolvesSixProtocols(TestContext t)
     {
-        var expected = new (string Protocol, string Profile, McEncoding Encoding)[]
+        var expected = new (string Protocol, string Profile, McEncoding Encoding, McFrameKind Frame)[]
         {
-            ("mitsubishi-mc-3e", "mitsubishi", McEncoding.Binary),
-            ("mitsubishi-mc-3e-ascii", "mitsubishi", McEncoding.Ascii),
-            ("keyence-mc-3e", "keyence", McEncoding.Binary),
-            ("keyence-mc-3e-ascii", "keyence", McEncoding.Ascii),
-            ("panasonic-mc-3e", "panasonic", McEncoding.Binary),
+            ("mitsubishi-mc-3e", "mitsubishi", McEncoding.Binary, McFrameKind.Qna3E),
+            ("mitsubishi-mc-3e-ascii", "mitsubishi", McEncoding.Ascii, McFrameKind.Qna3E),
+            ("keyence-mc-3e", "keyence", McEncoding.Binary, McFrameKind.Qna3E),
+            ("keyence-mc-3e-ascii", "keyence", McEncoding.Ascii, McFrameKind.Qna3E),
+            ("panasonic-mc-3e", "panasonic", McEncoding.Binary, McFrameKind.Qna3E),
+            // 1E 的编码也是二进制：只按「表 + 编码」反查会撞成 mitsubishi-mc-3e。
+            ("mitsubishi-a1e", "mitsubishi-1e", McEncoding.Binary, McFrameKind.A1E),
         };
 
-        foreach (var (protocol, profile, encoding) in expected)
+        foreach (var (protocol, profile, encoding, frame) in expected)
         {
             var dialect = McProtocols.Resolve(protocol);
             t.Equal(profile, dialect.Profile.Name, $"{protocol}: vendor table");
             t.Equal(encoding, dialect.Encoding, $"{protocol}: encoding");
+            t.Equal(frame, dialect.Frame, $"{protocol}: frame generation");
             t.Equal(protocol, dialect.Protocol, $"{protocol}: name round-trips");
-            t.Equal(protocol, McProtocols.ToProtocol(dialect.Profile, dialect.Encoding),
+            t.Equal(protocol, McProtocols.ToProtocol(dialect), $"{protocol}: dialect maps back");
+        }
+
+        // 二元组重载只认 3E：1E 的编码同为二进制，它不能把 1E 表认成 3E 协议名。
+        foreach (var (protocol, profile, encoding, frame) in expected)
+        {
+            if (frame != McFrameKind.Qna3E) continue;
+            t.Equal(protocol, McProtocols.ToProtocol(McProtocols.Resolve(protocol).Profile, encoding),
                 $"{protocol}: profile+encoding maps back");
         }
+
+        t.Throws<DriverException>(
+            () => McProtocols.ToProtocol(Mc1eProfiles.Melsec, McEncoding.Binary),
+            "the 1E table is not reachable through the two-argument overload");
 
         // 空协议名是「驱动单测直接构造通道」的常态：按三菱二进制，不猜厂商。
         var fallback = McProtocols.Resolve(null);
@@ -60,8 +74,9 @@ internal static class McProfileTests
             () => McProtocols.ToProtocol(McProfiles.Panasonic, McEncoding.Ascii),
             "Panasonic has no ASCII dialect");
 
-        t.Equal(5, McProtocols.Names.Count, "five MC protocol ids are registered");
+        t.Equal(6, McProtocols.Names.Count, "six MC protocol ids are registered");
         t.Ok(McProtocols.Names.Contains("keyence-mc-3e-ascii"), "the ASCII Keyence id is listed");
+        t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E id is listed");
 
         return Task.CompletedTask;
     }

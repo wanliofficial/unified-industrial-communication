@@ -16,7 +16,8 @@ namespace Uic.Driver.Mitsubishi;
 /// <see cref="EnsureSessionAsync"/> 自动重连。与 Modbus 的不同在地址模型：软元件
 /// （D/M/X…）+ 偏移是 MC 自己的寻址，<c>addressName</c> 由本驱动解释。
 ///
-/// 读路径按软元件分组、首尾相接地合并窗口（字 ≤480 点/帧、位 ≤3584 点/帧）；
+/// 读路径按软元件分组、首尾相接地合并窗口（每帧上限问 <see cref="IMcCodec"/>：
+/// 3E 字 ≤480 / 位 ≤3584，1E 四项都是 256）；
 /// 逐点失败不拖垮同窗其它点，整窗链路失败则交上层重试。写路径：字点批量写、位点单帧、
 /// 字软元件的 <c>.bit</c> 走读-改-写（非原子，见方法注释）。
 ///
@@ -28,8 +29,11 @@ namespace Uic.Driver.Mitsubishi;
 /// 松下的位区按「字号.位号」书写，驱动在分类阶段折成绝对位号（<see cref="McAccess"/>），
 /// 之后的窗口切分、组帧、切片解码都只面对线上数字——厂商差异不会漏进这三处。
 ///
-/// 明确不支持（本版，配置校验或运行期明确报错，不静默降级）：3E 之外的帧型
-/// （1E/4E/2C-4C）、UDP、远程密码、标签通信。
+/// 帧代际也是方言的一维：`mitsubishi-a1e` 走 A 兼容 1E（没有长度字段、软元件码 2 字节），
+/// 其余走 QnA 兼容 3E。两代的位/字打包完全一致，所以窗口切分与逐点解码共用。
+///
+/// 明确不支持（本版，配置校验或运行期明确报错，不静默降级）：4E / 2C-4C 帧、
+/// 1E ASCII、UDP、远程密码、标签通信。
 /// </summary>
 public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 {
@@ -64,7 +68,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             // 产线设备状态，不可接受。读一个点即确认整条路径（分帧 + 端码 + 值解码）都通。
             var probe = _codec.BuildRead(
                 _basics.ToStation(), _basics.Profile.ProbeDevice, 0, 1, bits: false, protocol: Protocol);
-            await RoundTripAsync(probe, token).ConfigureAwait(false);
+            await RoundTripAsync(probe, McWords.DataBytes(1, bits: false), token).ConfigureAwait(false);
             _connected = true;
             return SnetData.OperateResult.CreateSuccessResult("on");
         }
@@ -120,11 +124,11 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
             // 单个字点超过 MC 一帧的读上限：切不了窗（AppendWindows 会产出空窗，随后的
             // slice[0] 直接崩）。必须在建窗之前点名拒绝，并把上限写进消息。
-            if (access.Kind == McAccessKind.Word && point.Length > McConstants.MaxReadWords)
+            if (access.Kind == McAccessKind.Word && point.Length > _codec.MaxReadWords)
             {
                 result[point.Id] = Bad(point.Id, QualityType.DataTypeError,
-                    $"{point.AddressName}: {point.Length} registers exceed the {McConstants.MaxReadWords}-register " +
-                    "MC 3E single-request read limit");
+                    $"{point.AddressName}: {point.Length} registers exceed the {_codec.MaxReadWords}-register " +
+                    $"{Protocol} single-request read limit");
                 continue;
             }
 
@@ -384,7 +388,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     private void AppendWindows(
         List<McWindow> windows, (PointRef Point, McAccess Access)[] ordered, bool bits)
     {
-        var limit = bits ? McConstants.MaxReadBits : McConstants.MaxReadWords;
+        var limit = bits ? _codec.MaxReadBits : _codec.MaxReadWords;
         var i = 0;
 
         while (i < ordered.Length)
@@ -422,7 +426,11 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             : window.Points.Max(p => p.Access.Offset + Math.Max(1, p.Point.Length)) - window.StartOffset;
 
         var frame = _codec.BuildRead(station, device, window.StartOffset, count, window.Bits, protocol: Protocol);
-        var response = await RoundTripAsync(frame, token).ConfigureAwait(false);
+
+        // 1E 的回包没有长度字段，只能按「这一窗要多少字节」推算；3E 忽略这个值
+        // （它自己的头里有长度），所以两条路共用一次调用。
+        var expected = McWords.DataBytes(count, window.Bits);
+        var response = await RoundTripAsync(frame, expected, token).ConfigureAwait(false);
         return _codec.ParseRead(response, count, window.Bits, protocol: Protocol);
     }
 
@@ -484,7 +492,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
                 $"{point.AddressName}: bit write value is not boolean");
             var frame = _codec.BuildWrite(station, device, access.Offset, 1, bits: true,
                 new[] { McWords.PackSingleBit(on) }, protocol: Protocol);
-            var response = await RoundTripAsync(frame, token).ConfigureAwait(false);
+            var response = await RoundTripAsync(frame, expectedDataBytes: 0, token).ConfigureAwait(false);
             _codec.ParseWrite(response, protocol: Protocol);
             return;
         }
@@ -500,7 +508,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
         McWords.SwapInPlace(bytes);
         var frameW = _codec.BuildWrite(station, device, access.Offset,
             Math.Max(1, point.Length), bits: false, bytes, protocol: Protocol);
-        var responseW = await RoundTripAsync(frameW, token).ConfigureAwait(false);
+        var responseW = await RoundTripAsync(frameW, expectedDataBytes: 0, token).ConfigureAwait(false);
         _codec.ParseWrite(responseW, protocol: Protocol);
     }
 
@@ -519,7 +527,8 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             $"{point.AddressName}: .bit write value is not boolean");
 
         var readFrame = _codec.BuildRead(station, device, point.Address.Offset, 1, bits: false, protocol: Protocol);
-        var readResponse = await RoundTripAsync(readFrame, token).ConfigureAwait(false);
+        var readResponse = await RoundTripAsync(
+            readFrame, McWords.DataBytes(1, bits: false), token).ConfigureAwait(false);
         var wordBytes = _codec.ParseRead(readResponse, 1, bits: false, protocol: Protocol);
         McWords.SwapInPlace(wordBytes); // 线上小端 → 大端寄存器序列
         var word = McWords.ReadWord(wordBytes);
@@ -532,7 +541,8 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
         McWords.WriteWordLittleEndian(payload, next); // MC 线上小端
         var writeFrame = _codec.BuildWrite(station, device, point.Address.Offset, 1, bits: false, payload,
             protocol: Protocol);
-        var writeResponse = await RoundTripAsync(writeFrame, token).ConfigureAwait(false);
+        var writeResponse = await RoundTripAsync(
+            writeFrame, expectedDataBytes: 0, token).ConfigureAwait(false);
         _codec.ParseWrite(writeResponse, protocol: Protocol);
     }
 
@@ -548,10 +558,15 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     }
 
     /// <summary>
-    /// 发一帧收一帧：先读 <see cref="IMcCodec.HeaderLength"/> 字节头算长度，再按头里的
-    /// 数据长度读剩余。二进制 9 字节头、ASCII 18 字符头，流程一致。
+    /// 发一帧收一帧：先读 <see cref="IMcCodec.HeaderLength"/> 字节头，再问 codec
+    /// 「头之后还要读多少」。
+    ///
+    /// 两种口径都在 codec 里：3E 头里有数据长度（二进制 9 字节头、ASCII 18 字符头），
+    /// 1E **没有长度字段**，只能按结束码 + 请求点数推算——所以读窗口必须把自己
+    /// 期望的字节数（<paramref name="expectedDataBytes"/>）传进来，写帧传 0。
     /// </summary>
-    private async Task<byte[]> RoundTripAsync(byte[] request, CancellationToken token)
+    private async Task<byte[]> RoundTripAsync(
+        byte[] request, int expectedDataBytes, CancellationToken token)
     {
         var stream = _stream ?? throw DriverException.Connection(Protocol, "write", "connection is not open");
 
@@ -559,7 +574,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
         var header = new byte[_codec.HeaderLength];
         await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
-        var dataLength = _codec.ResponseDataLength(header, Protocol);
+        var dataLength = _codec.ResponseBodyLength(header, expectedDataBytes, Protocol);
 
         var rest = new byte[dataLength];
         await stream.ReadExactlyAsync(rest, token).ConfigureAwait(false);

@@ -19,16 +19,18 @@ public sealed class McSlaveModel
 {
     private const int AreaSize = 8192;
 
-    private readonly ConcurrentDictionary<byte, ushort[]> _words = new();
-    private readonly ConcurrentDictionary<byte, bool[]> _bits = new();
+    // 区键是 ushort 而不是 byte：3E 的软元件码 1 字节，1E 是 2 字节 ASCII
+    // （D = 4420H）。同一个模型要能同时伺候两代从站，键就必须放得下 1E 的码。
+    private readonly ConcurrentDictionary<ushort, ushort[]> _words = new();
+    private readonly ConcurrentDictionary<ushort, bool[]> _bits = new();
 
     /// <summary>已处理的请求数。用例用它断言「确实发过帧 / 切了几窗」。</summary>
     public int RequestCount;
 
-    public ushort[] Words(byte code) => _words.GetOrAdd(code, _ => new ushort[AreaSize]);
-    public bool[] Bits(byte code) => _bits.GetOrAdd(code, _ => new bool[AreaSize]);
+    public ushort[] Words(ushort code) => _words.GetOrAdd(code, _ => new ushort[AreaSize]);
+    public bool[] Bits(ushort code) => _bits.GetOrAdd(code, _ => new bool[AreaSize]);
 
-    public void SeedWord(byte code, int offset, ushort value)
+    public void SeedWord(ushort code, int offset, ushort value)
     {
         var area = Words(code);
         if ((uint)offset >= (uint)area.Length)
@@ -36,7 +38,7 @@ public sealed class McSlaveModel
         area[offset] = value;
     }
 
-    public void SeedBit(byte code, int offset, bool value)
+    public void SeedBit(ushort code, int offset, bool value)
     {
         var area = Bits(code);
         if ((uint)offset >= (uint)area.Length)
@@ -44,11 +46,11 @@ public sealed class McSlaveModel
         area[offset] = value;
     }
 
-    public ushort WordAt(byte code, int offset) => Words(code)[offset];
-    public bool BitAt(byte code, int offset) => Bits(code)[offset];
+    public ushort WordAt(ushort code, int offset) => Words(code)[offset];
+    public bool BitAt(ushort code, int offset) => Bits(code)[offset];
 
-    internal bool TryWordArea(byte code, out ushort[] area) => _words.TryGetValue(code, out area!);
-    internal bool TryBitArea(byte code, out bool[] area) => _bits.TryGetValue(code, out area!);
+    internal bool TryWordArea(ushort code, out ushort[] area) => _words.TryGetValue(code, out area!);
+    internal bool TryBitArea(ushort code, out bool[] area) => _bits.TryGetValue(code, out area!);
 }
 
 /// <summary>
@@ -92,7 +94,10 @@ public static class McSlaveHandler
         var code = request[DeviceCodeOffset];
         var count = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(CountOffset, 2));
 
-        var result = Execute(model, command, subcommand, code, offset, count, request[DataOffset..]);
+        if (!TryFindByCode(McProfiles.Melsec, code, out var device))
+            return Response(request, 0xC05C, ReadOnlySpan<byte>.Empty); // 软元件代码错误
+
+        var result = Execute(model, command, subcommand, device, offset, count, request[DataOffset..]);
         return Response(request, result.EndCode, result.Data);
     }
 
@@ -136,7 +141,10 @@ public static class McSlaveHandler
             }
         }
 
-        var result = Execute(model, (ushort)command, (ushort)subcommand, (byte)code, offset, count, data);
+        if (!TryFindByCode(McProfiles.Melsec, (ushort)code, out var device))
+            return AsciiResponse(request, 0xC05C, ReadOnlySpan<char>.Empty);
+
+        var result = Execute(model, (ushort)command, (ushort)subcommand, device, offset, count, data);
         var text = result.EndCode == 0 && result.Data.Length > 0
             ? McAsciiCodec.DataToText(result.Data, count, bits)
             : ReadOnlySpan<char>.Empty;
@@ -144,14 +152,93 @@ public static class McSlaveHandler
         return AsciiResponse(request, result.EndCode, text);
     }
 
-    /// <summary>语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用。</summary>
+    // ── A 兼容 1E ───────────────────────────────────────────────────────
+
+    private const int A1ePcOffset = 1;
+    private const int A1eDeviceOffset = 4;
+    private const int A1eDeviceCodeOffset = 8;
+    internal const int A1eCountOffset = 10;
+    private const int A1eFixedOffset = 11;
+    private const int A1eDataOffset = 12;
+
+    /// <summary>
+    /// A 兼容 1E 请求 → 响应。返回 <c>null</c> 表示「这条请求不能服务，断开连接」。
+    ///
+    /// 为什么用 <c>null</c> 而不是编一个结束码：1E 的结束码就是**模块自己的错误码**
+    /// （手册 p.395 只说「参考所用模块的手册」），本章不列码表。内置从站没有那个模块的
+    /// 码表，就只回答它能确定服务的请求；唯一带码的失败是手册写明的 <c>5BH</c> +
+    /// 异常码 <c>10H</c>（PC 号错误），因为那个语义是确定的。
+    /// </summary>
+    public static byte[]? Handle1e(McSlaveModel model, ReadOnlySpan<byte> request)
+    {
+        const int headerLength = Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength;
+        if (request.Length < headerLength) return null;
+
+        var command = request[0];
+        if (command > Mc1eConstants.CommandWriteWords) return null;
+
+        // ACPU 站号：FFH = 本站，01H–40H = 其它站（p.393）。0 与 >40H 是确定的 PC 号错误。
+        var pc = request[A1ePcOffset];
+        if (pc != McConstants.DefaultPc && (pc == 0 || pc > 0x40))
+            return A1eResponse(command, Mc1eConstants.EndCodeAbnormal, ReadOnlySpan<byte>.Empty,
+                Mc1eConstants.AbnormalPcNumber);
+
+        // 固定值域必须是 0；不是 0 说明发帧方把字段拼错了，后面的偏移全不可信。
+        if (request[A1eFixedOffset] != Mc1eConstants.FixedValue) return null;
+
+        var offset = (int)BinaryPrimitives.ReadUInt32LittleEndian(request.Slice(A1eDeviceOffset, 4));
+        var code = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(A1eDeviceCodeOffset, 2));
+        var count = Mc1eConstants.DecodePoints(request[A1eCountOffset]);
+
+        if (!TryFindByCode(Mc1eProfiles.Melsec, code, out var device)) return null;
+
+        var bits = command is Mc1eConstants.CommandReadBits or Mc1eConstants.CommandWriteBits;
+        var write = command is Mc1eConstants.CommandWriteBits or Mc1eConstants.CommandWriteWords;
+
+        var expectedData = bits ? (count + 1) / 2 : count * 2;
+        var expectedLength = A1eDataOffset + (write ? expectedData : 0);
+        if (request.Length != expectedLength) return null;
+
+        var command3e = write
+            ? McConstants.CommandBatchWrite
+            : McConstants.CommandBatchRead;
+        var subcommand = bits ? McConstants.SubcommandBit : McConstants.SubcommandWord;
+
+        Interlocked.Increment(ref model.RequestCount);
+
+        var result = Execute(
+            model, command3e, subcommand, device, offset, count,
+            write ? request[A1eDataOffset..] : ReadOnlySpan<byte>.Empty);
+
+        // 端码非零（越界、命令与软元件不符…）同样没有可写的厂商码：断链。
+        return result.EndCode == 0
+            ? A1eResponse(command, Mc1eConstants.EndCodeNormal, result.Data, abnormal: null)
+            : null;
+    }
+
+    /// <summary>组 1E 响应：<c>副头|0x80</c> + 结束码（1 字节）+ [异常码] + 数据。没有长度字段。</summary>
+    private static byte[] A1eResponse(
+        byte command, byte endCode, ReadOnlySpan<byte> data, byte? abnormal)
+    {
+        var frame = new byte[Mc1eConstants.ResponseHeaderLength + (abnormal is null ? 0 : 1) + data.Length];
+        frame[0] = (byte)(command + Mc1eConstants.ResponseOffset);
+        frame[1] = endCode;
+
+        var at = Mc1eConstants.ResponseHeaderLength;
+        if (abnormal is { } code) frame[at++] = code;
+
+        data.CopyTo(frame.AsSpan(at));
+        return frame;
+    }
+
+    /// <summary>
+    /// 语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用；
+    /// 软元件由调用方按**自己那代帧的码表**反查好再传进来（3E 1 字节、1E 2 字节 ASCII）。
+    /// </summary>
     private static Result Execute(
-        McSlaveModel model, ushort command, ushort subcommand, byte code, int offset, int count,
+        McSlaveModel model, ushort command, ushort subcommand, McDeviceInfo device, int offset, int count,
         ReadOnlySpan<byte> data)
     {
-        if (!TryFindByCode(code, out var device))
-            return Result.Error(0xC05C); // 软元件代码错误
-
         var bits = subcommand == McConstants.SubcommandBit;
         if (subcommand != McConstants.SubcommandWord && subcommand != McConstants.SubcommandBit)
             return Result.Error(0xC059);
@@ -226,12 +313,16 @@ public static class McSlaveHandler
         return Result.Ok(Array.Empty<byte>());
     }
 
-    /// <summary>软元件代码 → 设备信息。codec 只暴露「名字 → 设备」，这里按代码反查一次。</summary>
-    private static bool TryFindByCode(byte code, out McDeviceInfo device)
+    /// <summary>
+    /// 软元件代码 → 设备信息。codec 只暴露「名字 → 设备」，这里按代码反查一次。
+    /// 必须按**对应代的表**反查：两代的 D 是 0xA8 与 0x4420H 两个不同的码，
+    /// 拿 3E 的表去解 1E 报文只会得到「软元件代码错误」。
+    /// </summary>
+    private static bool TryFindByCode(McProfile profile, ushort code, out McDeviceInfo device)
     {
-        foreach (var name in McAddress.SupportedDeviceNames)
+        foreach (var name in profile.SupportedDeviceNames)
         {
-            if (McAddress.TryResolve(name, out var candidate) && candidate.Code == code)
+            if (profile.TryResolve(name, out var candidate) && candidate.Code == code)
             {
                 device = candidate;
                 return true;
@@ -282,32 +373,44 @@ public static class McSlaveHandler
 }
 
 /// <summary>
-/// TCP 从站：MC 3E 没有会话状态，一条连接上一次只服务一个请求即可，
+/// TCP 从站：MC 没有会话状态，一条连接上一次只服务一个请求即可，
 /// 与真实 CPU 的「请求/响应」行为一致。
+///
+/// 一个监听口只说一代帧（3E 或 A 兼容 1E），不做首字节自动识别：真机也不会。
+/// 两代的收帧方式不同——3E 头里有请求数据长度，1E 没有，只能按「命令 + 点数」算。
 /// </summary>
 public sealed class McTcpSlaveServer : IAsyncDisposable
 {
     private readonly TcpListener _listener;
     private readonly McSlaveModel _model;
     private readonly McEncoding _encoding;
+    private readonly McFrameKind _frame;
     private readonly int _headerLength;
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Task> _clients = new();
     private Task? _acceptLoop;
     private int _closed;
 
-    public McTcpSlaveServer(IPAddress address, int port, McSlaveModel model, McEncoding encoding = McEncoding.Binary)
+    public McTcpSlaveServer(
+        IPAddress address, int port, McSlaveModel model,
+        McEncoding encoding = McEncoding.Binary, McFrameKind frame = McFrameKind.Qna3E)
     {
         _listener = new TcpListener(address, port);
         _model = model;
         _encoding = encoding;
-        _headerLength = McCodecs.For(encoding).HeaderLength;
+        _frame = frame;
+        _headerLength = frame == McFrameKind.A1E
+            ? Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength
+            : McCodecs.For(encoding).HeaderLength;
     }
 
     public McSlaveModel Model => _model;
 
     /// <summary>这条监听口说哪种编码。一个端口只说一种：不做首字节自动识别。</summary>
     public McEncoding Encoding => _encoding;
+
+    /// <summary>这条监听口说哪一代帧。1E 只有二进制，所以只由它区分。</summary>
+    public McFrameKind Frame => _frame;
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -349,12 +452,14 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                 var request = await ReadFrameAsync(stream, header, ct).ConfigureAwait(false);
                 if (request is null) return;
 
-                byte[] response;
+                byte[]? response;
                 try
                 {
-                    response = _encoding == McEncoding.Ascii
-                        ? McSlaveHandler.HandleAscii(_model, request)
-                        : McSlaveHandler.Handle(_model, request);
+                    response = _frame == McFrameKind.A1E
+                        ? McSlaveHandler.Handle1e(_model, request)
+                        : _encoding == McEncoding.Ascii
+                            ? McSlaveHandler.HandleAscii(_model, request)
+                            : McSlaveHandler.Handle(_model, request);
                 }
                 catch (DriverException)
                 {
@@ -362,14 +467,20 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                     continue;
                 }
 
+                // 1E 的「无法服务」用断链表达（内置从站没有模块错误码表，见 Handle1e）。
+                if (response is null) return;
+
                 await stream.WriteAsync(response, ct).ConfigureAwait(false);
             }
         }
     }
 
     /// <summary>
-    /// 先读固定头（二进制 9 字节 / ASCII 18 字符），再按头里的「请求数据长度」
-    /// （从监视定时器起算）读剩余。长度字段的编码不同，但「先读头再算总量」的流程一致。
+    /// 先读固定头（3E 二进制 9 字节 / 3E ASCII 18 字符 / 1E 12 字节），再读剩余。
+    ///
+    /// 3E 的剩余长度来自头里的「请求数据长度」；**1E 的请求里没有长度字段**，
+    /// 只能由「命令 + 点数」推：位写 ⌈n/2⌉ 字节、字写 2n 字节、读命令没有写数据。
+    /// 这也是 1E 的请求头必须读满 12 字节才能定总量的原因。
     /// </summary>
     private async Task<byte[]?> ReadFrameAsync(NetworkStream stream, byte[] header, CancellationToken ct)
     {
@@ -382,7 +493,21 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         }
 
         int dataLength;
-        if (_encoding == McEncoding.Ascii)
+        if (_frame == McFrameKind.A1E)
+        {
+            // 1E 没有长度字段：写命令的数据长度只能按「命令 + 点数」算（点数 00H = 256）。
+            var command = header[0];
+            if (command > Mc1eConstants.CommandWriteWords) return null;
+
+            var points = Mc1eConstants.DecodePoints(header[McSlaveHandler.A1eCountOffset]);
+            dataLength = command switch
+            {
+                Mc1eConstants.CommandWriteBits => (points + 1) / 2,
+                Mc1eConstants.CommandWriteWords => points * 2,
+                _ => 0,
+            };
+        }
+        else if (_encoding == McEncoding.Ascii)
         {
             // ASCII 的长度以字符计；不是十六进制或短得离谱的帧直接放弃这条连接。
             if (!McAsciiCodec.TryParseHex(header.AsSpan(14, 4), out dataLength) || dataLength < 24)

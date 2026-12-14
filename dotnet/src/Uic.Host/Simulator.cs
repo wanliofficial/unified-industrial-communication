@@ -403,16 +403,16 @@ public sealed class Simulator : IAsyncDisposable
     /// 三菱 32 位值：低 16 位在低地址字、高 16 位在高地址字（与值的大端字节序配合，
     /// 由驱动侧 `cdab` 还原）。
     /// </summary>
-    private void WriteMcUInt32(byte code, int offset, uint value)
+    private void WriteMcUInt32(ushort code, int offset, uint value)
     {
         _mcModel.SeedWord(code, offset, (ushort)(value & 0xFFFF));
         _mcModel.SeedWord(code, offset + 1, (ushort)(value >> 16));
     }
 
-    private void WriteMcFloat(byte code, int offset, float value)
+    private void WriteMcFloat(ushort code, int offset, float value)
         => WriteMcUInt32(code, offset, BitConverter.SingleToUInt32Bits(value));
 
-    private static byte McCode(string name)
+    private static ushort McCode(string name)
         => McAddress.TryResolve(name, out var device)
             ? device.Code
             : throw new InvalidOperationException($"unknown MC device '{name}'");

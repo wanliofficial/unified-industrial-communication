@@ -106,10 +106,11 @@ internal static class McLoopbackTests
     private static PointRef BitDevice(string id, string area, int offset) =>
         new(id, AddressText.Format(PointAddress.Register(area, offset)), DataType.Bool, DataFormat.ABCD, 1);
 
-    private static byte Code(string name) =>
+    // 软元件码是 ushort：3E 的码 1 字节，1E 的码 2 字节 ASCII。
+    private static ushort Code(string name) =>
         McAddress.TryResolve(name, out var device) ? device.Code : throw new InvalidOperationException(name);
 
-    private static byte Code(McProfile profile, string name) =>
+    private static ushort Code(McProfile profile, string name) =>
         profile.TryResolve(name, out var device) ? device.Code : throw new InvalidOperationException(name);
 
     private static Task ProbeEstablishesSession(TestContext t)

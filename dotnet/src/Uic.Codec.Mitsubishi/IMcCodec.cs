@@ -3,6 +3,9 @@ namespace Uic.Codec.Mitsubishi;
 /// <summary>
 /// MC 3E 的两种线上编码。帧结构、命令、端码完全一致，差别只在「字节还是十六进制文本」：
 /// 二进制帧头 9 字节、长度以字节计；ASCII 帧头 18 字符、长度以字符计。
+///
+/// 1E 没有第三种编码：它只有二进制（见 <see cref="McFrameKind.A1E"/>），
+/// 所以本枚举里没有 <c>A1e</c>——帧代际是另一维，混进来会让「编码」同时表示两件事。
 /// </summary>
 public enum McEncoding
 {
@@ -33,8 +36,20 @@ public interface IMcCodec
     /// <summary>错误消息里标识编码的协议名（<c>mc-3e</c> / <c>mc-3e-ascii</c>）。</summary>
     string Protocol { get; }
 
-    /// <summary>先读多少字节才能算出整帧长度：二进制 9，ASCII 18（长度字段在字符 14..17）。</summary>
+    /// <summary>先读多少字节才能算出整帧长度：二进制 9，ASCII 18（长度字段在字符 14..17），1E 2。</summary>
     int HeaderLength { get; }
+
+    /// <summary>
+    /// 每帧点数上限。3E 取跨型号的保守子集（字 480 / 位 3584）；
+    /// 1E 的点数字段只有 1 字节，所以四项都是 256。驱动按它切窗、按它拒绝超长单点。
+    /// </summary>
+    int MaxReadWords { get; }
+
+    int MaxReadBits { get; }
+
+    int MaxWriteWords { get; }
+
+    int MaxWriteBits { get; }
 
     byte[] BuildRead(
         McStation station, McDeviceInfo device, int offset, int count, bool bits,
@@ -49,8 +64,17 @@ public interface IMcCodec
         McStation station, McDeviceInfo device, int offset, int count, bool bits,
         ReadOnlySpan<byte> data, string? protocol = null);
 
-    /// <summary>用 <see cref="HeaderLength"/> 字节的头算出「头之后还要读多少字节」。</summary>
-    int ResponseDataLength(ReadOnlySpan<byte> header, string? protocol = null);
+    /// <summary>
+    /// 收帧计划：已读到的头之后还要读多少字节。
+    ///
+    /// 3E 把头里的长度字段原样返回（<paramref name="expectedDataBytes"/> 只用于后续校验）；
+    /// **1E 没有长度字段**，只能按「结束码 + 请求点数」推算——先看结束码：
+    /// 非零时数据一个都不发（<c>5BH</c> 例外，它后面跟 1 字节异常码），
+    /// 为零时才按 <paramref name="expectedDataBytes"/> 读。这条公式写错的表现是
+    /// 「把结束码当长度低字节」，一次就会把后面的字节流全部错位。
+    /// </summary>
+    int ResponseBodyLength(
+        ReadOnlySpan<byte> header, int expectedDataBytes, string? protocol = null);
 
     /// <summary>解析读响应，返回二进制规范字节（与二进制编码的数据完全一致）。</summary>
     byte[] ParseRead(ReadOnlySpan<byte> frame, int count, bool bits, string? protocol = null);
