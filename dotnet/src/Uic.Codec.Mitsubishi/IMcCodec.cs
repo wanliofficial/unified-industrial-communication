@@ -51,6 +51,15 @@ public interface IMcCodec
 
     int MaxWriteBits { get; }
 
+    /// <summary>
+    /// 一次请求在**线上**占多少数据字符（不是二进制规范字节）。
+    ///
+    /// 3E/1E 的在线表示就是字节（二进制编码），1C 是 ASCII：位 1 字符/点、字 4 字符/点。
+    /// 1C 的回包没有长度字段，<c>STX</c> 形态的剩余字节数只能用这个值算；3E/1E 的
+    /// <see cref="ResponseBodyLength"/> 走头里的长度字段，此值只用于后续长度校验。
+    /// </summary>
+    int WireDataLength(int count, bool bits);
+
     byte[] BuildRead(
         McStation station, McDeviceInfo device, int offset, int count, bool bits,
         string? protocol = null);

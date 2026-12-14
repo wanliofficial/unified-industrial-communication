@@ -6,7 +6,9 @@ namespace Uic.Codec.Mitsubishi;
 /// <summary>
 /// MC 的帧代际。同一族协议里，帧头与命令的「代」决定线上字节：
 /// <see cref="Qna3E"/> 有 9 字节头与长度字段、软元件码 1 字节；
-/// <see cref="A1E"/> 只有 4 字节站头、**没有长度字段**、软元件码 2 字节。
+/// <see cref="A1E"/> 只有 4 字节站头、**没有长度字段**、软元件码 2 字节；
+/// <see cref="Mc1C"/> 是串行模块的**计算机链接**帧：控制码（<c>ENQ/ACK/NAK/STX/ETX</c>）
+/// 划界、ASCII 文本、和校验两位十六进制，既没有副头也没有长度字段。
 ///
 /// 它是**连接属性**（一个端口只说一代），不是点位属性，所以随方言进单例键。
 /// </summary>
@@ -17,6 +19,9 @@ public enum McFrameKind
 
     /// <summary>A 兼容 1E（<c>mitsubishi-a1e</c>）。</summary>
     A1E = 1,
+
+    /// <summary>计算机链接 1C（<c>mitsubishi-1c</c>，串行）。</summary>
+    Mc1C = 2,
 }
 
 /// <summary>3E 帧头里的站参数。默认「本机直连」：网络 0、PC 0xFF、I/O 0x03FF、站 0。</summary>

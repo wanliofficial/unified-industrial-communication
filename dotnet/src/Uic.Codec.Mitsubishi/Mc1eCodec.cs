@@ -36,6 +36,9 @@ public sealed class Mc1eCodec : IMcCodec
 
     public int MaxWriteBits => Mc1eConstants.MaxPoints;
 
+    /// <summary>1E 的在线表示就是字节（只有二进制）；此值只用于长度校验。</summary>
+    public int WireDataLength(int count, bool bits) => McWords.DataBytes(count, bits);
+
     // ── 组帧 ────────────────────────────────────────────────────────────
 
     public byte[] BuildRead(

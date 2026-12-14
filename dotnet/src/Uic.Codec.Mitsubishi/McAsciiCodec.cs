@@ -54,6 +54,9 @@ public sealed class McAsciiCodec : IMcCodec
 
     public int MaxWriteBits => McConstants.MaxWriteBits;
 
+    /// <summary>3E ASCII 的数据区是十六进制文本：位每点 1 字符、字每字 4 字符。</summary>
+    public int WireDataLength(int count, bool bits) => bits ? count : count * 4;
+
     // ── 组帧 ────────────────────────────────────────────────────────────
 
     public byte[] BuildRead(

@@ -28,6 +28,12 @@ public static class McProtocols
     /// <summary>A 兼容 1E 二进制（A 系列世代；没有长度字段、软元件码 2 字节）。</summary>
     public const string MitsubishiA1e = "mitsubishi-a1e";
 
+    /// <summary>
+    /// 计算机链接 1C 帧（串行；ASCII 控制码 + 和校验，没有长度字段、没有副头）。
+    /// 只有 format 1 与串口两种形态，见 <see cref="Mc1cConstants"/>。
+    /// </summary>
+    public const string Mitsubishi1c = "mitsubishi-1c";
+
     private static readonly (string Protocol, McDialect Dialect)[] Table =
     {
         (MitsubishiBinary, new McDialect(McProfiles.Melsec, McEncoding.Binary)),
@@ -36,6 +42,7 @@ public static class McProtocols
         (KeyenceAscii, new McDialect(McProfiles.Keyence, McEncoding.Ascii)),
         (PanasonicBinary, new McDialect(McProfiles.Panasonic, McEncoding.Binary)),
         (MitsubishiA1e, new McDialect(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E)),
+        (Mitsubishi1c, new McDialect(Mc1cProfiles.Melsec, McEncoding.Binary, McFrameKind.Mc1C)),
     };
 
     /// <summary>注册名，顺序固定（契约用例按它断言存在性）。</summary>

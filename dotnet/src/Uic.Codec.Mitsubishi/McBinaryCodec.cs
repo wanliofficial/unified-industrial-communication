@@ -29,6 +29,9 @@ public sealed class McBinaryCodec : IMcCodec
 
     public int MaxWriteBits => McConstants.MaxWriteBits;
 
+    /// <summary>3E 二进制每字节一个数据字节；此值只用于长度校验。</summary>
+    public int WireDataLength(int count, bool bits) => McWords.DataBytes(count, bits);
+
     public byte[] BuildRead(
         McStation station, McDeviceInfo device, int offset, int count, bool bits, string? protocol = null)
         => McRead.BuildRequest(station, device, offset, count, bits, protocol);
