@@ -70,7 +70,7 @@ public static class McSlaveHandler
     private const int DataOffset = 21;
 
     /// <summary>语义结果：端码 + 二进制规范数据。两种编码共用，只是各自封成不同的帧。</summary>
-    private readonly record struct Result(ushort EndCode, byte[] Data)
+    internal readonly record struct Result(ushort EndCode, byte[] Data)
     {
         public static Result Ok(byte[] data) => new(0x0000, data);
         public static Result Error(ushort code) => new(code, Array.Empty<byte>());
@@ -235,7 +235,7 @@ public static class McSlaveHandler
     /// 语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用；
     /// 软元件由调用方按**自己那代帧的码表**反查好再传进来（3E 1 字节、1E 2 字节 ASCII）。
     /// </summary>
-    private static Result Execute(
+    internal static Result Execute(
         McSlaveModel model, ushort command, ushort subcommand, McDeviceInfo device, int offset, int count,
         ReadOnlySpan<byte> data)
     {
