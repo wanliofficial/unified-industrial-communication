@@ -479,6 +479,14 @@
    但同样是手算十六进制逐字节比对；
 5. 配置里 `channel.protocol` 写工厂的 `Protocol`。
 
+**厂商地址变体先想「标签 + 表」，别急着开新协议。** Modbus 的台达 / 汇川 / 信捷 / 麦格米特
+四页是同一份报文、只是「软元件名 → 区域 + 偏移」的换算表不同，做法是设备标签 `profile` +
+驱动内一张表（`ModbusProfile`/`ModbusAddress`），**帧层零改动、协议数不变**。归一化只落在
+`ModbusDaq.CollectPoints` 与 `WriteAsync` 两处：把 `addressName` 换成标准 `area:offset[.bit]`
+回填，`Id` 与回显不动；换算失败逐点收进 `failed`（标 `DataTypeError`），**不抛整轮**——
+一个错地址触发熔断比一个坏点贵得多。`profile` 缺省时必须完全不重写地址文本，否则既有
+配置的解析时机与错误消息会变。同理，MC 的基恩士/松下是 `McProfile`（换表），不是新驱动。
+
 分层照 S7 的三段走最省事：`Uic.Codec.<proto>`（纯编解码，能被黄金帧直接调用）+
 `Uic.Driver.<proto>`（会话与驱动）+ `Uic.Sim.<proto>`（进程内从站，供回环与
 `uic sim`）。值编解码（字节序/数组/40 值类型）直接复用 `Uic.Driver/ValueCodec.cs`，

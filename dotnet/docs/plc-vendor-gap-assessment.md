@@ -4,10 +4,11 @@
 > 的「03 数据采集 → 协议插件配置 → PLC 与控制器」章节，**20 个厂商组 / 51 个协议页**（2026-12 快照）。
 > 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（20 个协议）。
 >
-> 结论先行：**51 页里真正落地的有 11 页（11 个协议各 1 页），9 页是「协议族已在、变体没做」，
-> 剩下 31 页（10 个厂商）一个字节都没实现。**
+> 结论先行：**51 页里真正落地的有 15 页（15 个协议/映射各 1 页），5 页是「协议族已在、变体没做」，
+> 剩下 31 页（9 个厂商）一个字节都没实现。**
 > 其中「同一帧换编码」的变体（三菱 1E ASCII/R、欧姆龙 CIP、汇川 CIP）成本最低，应该在写新厂商
-> 之前先吃掉；「同一帧换软元件表」的变体（基恩士 MC ×2、松下 MC）已随 MC profile 化一次吃完。
+> 之前先吃掉；「同一帧换软元件表」的变体（基恩士 MC ×2、松下 MC）已随 MC profile 化一次吃完；
+> 「同一份 Modbus 报文换地址表」的四页（台达 / 汇川 / 信捷 / 麦格米特）已按设备标签 `profile` 落地（§3.5）。
 > EDPF-NT 与 DL-EN1/SR-2000 不是「缺驱动」，是**采集模型对不上**（见 §4 的 D 档）。
 
 与 [snet-integration-assessment.md](snet-integration-assessment.md) §3.4 的分工：那份按 Snet 的
@@ -21,7 +22,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 状态 | 含义 |
 |---|---|
 | ✅ | 该页描述的帧格式与地址形态已落地，有黄金帧 + 主站↔内置从站回环 |
-| ◐ | 协议族已在，但该页的帧编码 / 承载 / 软元件表 / 厂商地址映射没做 |
+| ◐ | 协议族已在，但该页的帧编码 / 承载 / 软元件表没做 |
 | ❌ | 该厂商一个字节都没实现 |
 
 **「一页」不等于「一个协议」**，这是本文最重要的一条口径：
@@ -32,7 +33,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 - 基恩士 6 页里，`MC Binary / MC ASCII` 复用三菱 3E 的帧层，只换软元件表（已落地）；`DL-EN1`
   （传感器命令）与 `SR-2000`（读码器触发）根本不是 PLC 轮询。
 - 台达 / 汇川 / 信捷 / 麦格米特 的「Modbus」页**不是新协议**，是同一份 Modbus 报文上的
-  **厂商逻辑地址映射**（`D100` → 保持寄存器偏移）。
+  **厂商逻辑地址映射**（`D100` → 保持寄存器偏移）；已按设备标签 `profile`（8 档）落地（§3.5）。
 
 所以工作量按「帧格式」估，不按「页」估。
 
@@ -47,29 +48,29 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 富士电机 Fuji | 3 | ❌ | — | Command Setting（二进制 TCP）、SPB（ASCII 串口）、SPH（Ethernet Loader） |
 | 国能智深 EDPF-NT | 1 | ❌ | — | UDP 单向接收（**采集模型对不上**，见 §5） |
 | 横河 Yokogawa | 1 | ❌ | — | FA-M3 二进制上位链接（TCP 12291） |
-| 汇川 Inovance | 4 | ◐ | `ethernet-ip-cip`（connected） | Computer Link 格式 4、EasyNet、AM/H3U/H5U 的 Modbus 地址映射 |
+| 汇川 Inovance | 4 | ◐ | `ethernet-ip-cip`（connected）+ `modbus-*`（profile） | Computer Link 格式 4、EasyNet |
 | 基恩士 Keyence | 6 | ◐ | `keyence-mc-3e` / `keyence-mc-3e-ascii` | 旧 KV、Nano Upper Link、DL-EN1、SR-2000（MC 名之外的工程名别名不做） |
 | 捷太格特 TOYOPUC | 1 | ❌ | — | 计算机链接（TCP，字/位按十六进制） |
 | 罗克韦尔 AB | 6 | ◐ | `ethernet-ip-cip` | DF1 串行、CSP Ethernet（TCP 2222）、CIP `Execute PCCC`（0x1F） |
-| 麦格米特 Megmeet | 1 | ◐ | `modbus-*` | MC 系列 Modbus 地址映射 |
+| 麦格米特 Megmeet | 1 | ✅ | `modbus-*`（profile: megmeet-mc） | 其余软元件区基址未公布（明确拒绝） |
 | 欧姆龙 Omron | 5 | ◐ | `fins` | Host Link（串行 FA/FINS）、Host Link C-Mode、Omron CIP（非连接式/连接式） |
 | 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` | 1E Binary/ASCII、R Binary、A3C、FX Links、FX Serial、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
-| 台达 Delta | 1 | ◐ | `modbus-*` | DVP / AS300 地址映射 |
+| 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
 | 西门子 Siemens | 3 | ◐ | `s7` | Fetch/Write（CP343-1/CP443-1）、PPI（S7-200 RS-485） |
-| 信捷 Xinje | 2 | ◐ | `modbus-*` | 内部 TCP 24 位地址、XC/XD/XL 地址映射 |
+| 信捷 Xinje | 2 | ◐ | `modbus-*`（profile） | 内部 TCP 24 位地址 |
 | 永宏 Fatek | 1 | ❌ | — | 标准 ASCII 协议（Port0/2） |
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
 | GE | 1 | ❌ | — | SRTP（TCP 18245） |
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
-| **合计** | **51** | **1 ✅ / 10 ◐ / 9 ❌ 厂商** | | **31 页全缺** |
+| **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **31 页全缺** |
 
-> 统计口径：**按页**算 ✅ 11 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、Keyence MC Binary、
-> Keyence MC ASCII、松下 MC、S7、Logix CIP、ControlLogix CIP、Micro CIP），◐ 9 页（三菱 3
-> （1E Binary / 1E ASCII / R Binary）+ 汇川 2 + AB PCCC 1 + 麦格米特 1 + 台达 1 + 信捷 Modbus 1），
-> ❌ 31 页。**按厂商**算只有倍福是 ✅（一页不少地落地）；汇川 / 基恩士 / AB / 麦格米特 / 欧姆龙 /
-> 三菱 / 松下 / 台达 / 西门子 / 信捷 10 家是 ◐；丰炜 / 富士 / 智深 / 横河 / TOYOPUC / 永宏 /
-> CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
+> 统计口径：**按页**算 ✅ 15 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、Keyence MC Binary、
+> Keyence MC ASCII、松下 MC、S7、Logix CIP、ControlLogix CIP、Micro CIP、台达 Modbus、汇川 Modbus、
+> 信捷 Modbus、麦格米特 Modbus），◐ 5 页（三菱 3（1E Binary / 1E ASCII / R Binary）+ 汇川
+> Connected CIP 1 + AB PCCC 1），❌ 31 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
+> 汇川 / 基恩士 / AB / 欧姆龙 / 三菱 / 松下 / 西门子 / 信捷 8 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
+> TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
 ### 2.2 页级明细
 
@@ -82,7 +83,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 富士 | Fuji SPH | SPH Ethernet 二进制 Loader | ❌ | — |
 | 智深 | EDPF-NT | UDP 单向推送 | ❌ | —（需被动接收，见 §4 D 档） |
 | 横河 | Yokogawa Link | FA-M3 二进制上位链接，TCP 12291 | ❌ | — |
-| 汇川 | 汇川 Modbus | Modbus + AM/H3U/H5U 映射 | ◐ | `modbus-*`（无厂商映射） |
+| 汇川 | 汇川 Modbus | Modbus + AM/H3U/H5U 映射 | ✅ | `modbus-*` + 设备标签 `profile`（8 档，见 §3.5） |
 | 汇川 | 汇川 Computer Link | ASCII Computer Link 格式 4，串口 | ❌ | — |
 | 汇川 | 汇川 EasyNet | 专用二进制，TCP 客户端 | ❌ | — |
 | 汇川 | 汇川 Connected CIP | EtherNet/IP 连接式显式报文 + 符号标签 | ◐ | `ethernet-ip-cip` `transport=connected`（GVL 前缀/1444B 上限未验证） |
@@ -99,7 +100,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | AB | PCCC | EtherNet/IP 封装 PCCC 文件表 | ◐ | 文件表地址（`N7:0`）走标签路径；`Execute PCCC`(0x1F) 未实现 |
 | AB | DF1 串行 | DF1 半双工 + DLE/SOH + CRC/BCC | ❌ | — |
 | AB | SLC Ethernet | 旧式 CSP 文件表会话，TCP 2222 | ❌ | — |
-| 麦格米特 | 麦格米特 | Modbus + D/M/X/Y 映射 | ◐ | `modbus-*`（无厂商映射） |
+| 麦格米特 | 麦格米特 | Modbus + D/M/X/Y 映射 | ✅ | `modbus-*` + `profile: megmeet-mc`（D/R/M，其余区明确拒绝） |
 | 欧姆龙 | 欧姆龙 FINS | FINS/TCP + FINS/UDP | ✅ | `fins` |
 | 欧姆龙 | 欧姆龙 Host Link | 串行 Host Link FA/FINS | ❌ | — |
 | 欧姆龙 | 欧姆龙 Host Link C-Mode | ASCII RD/RR/RC/RG | ❌ | — |
@@ -116,11 +117,11 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 三菱 | 三菱 CIP | 4CH/4DH 符号标签，TCP 44818 | ❌ | CIP 层可复用 `ethernet-ip-cip` |
 | 松下 | 松下 MC | QnA 兼容 3E 二进制（FP7 内置 LAN） | ✅ | `panasonic-mc-3e`（DT/LD 表 + `字号.位号` 位寻址） |
 | 松下 | 松下 MEWTOCOL | MEWTOCOL-COM ASCII | ❌ | — |
-| 台达 | 台达 Modbus | Modbus + DVP/AS300 映射 | ◐ | `modbus-*`（无厂商映射） |
+| 台达 | 台达 Modbus | Modbus + DVP/AS300 映射 | ✅ | `modbus-*` + `profile: delta-dvp` / `delta-as300`（含分段区） |
 | 西门子 | Siemens S7 | ISO-on-TCP 102 | ✅ | `s7`（rack/slot/pduSize） |
 | 西门子 | Siemens Fetch/Write | 普通 TCP，CP 被动连接 | ❌ | 独立帧（16 字节头 + 读写区） |
 | 西门子 | Siemens PPI | PPI RS-485（S7-200） | ❌ | P0 Part C 已评估 |
-| 信捷 | 信捷 Modbus | Modbus + XC/XD/XL 映射 | ◐ | `modbus-*`（无厂商映射） |
+| 信捷 | 信捷 Modbus | Modbus + XC/XD/XL 映射 | ✅ | `modbus-*` + `profile: xinje-xc` / `xinje-xd`（含分段区） |
 | 信捷 | 信捷内部 | 24 位逻辑地址，TCP 502 | ❌ | — |
 | 永宏 | 永宏 Program | 标准 ASCII 协议 | ❌ | — |
 | CIMON | CIMON HMI | 专用以太网协议（TCP/UDP） | ❌ | — |
@@ -178,15 +179,25 @@ MC 3E 已按「编码 × 软元件表」两层拆开：`IMcCodec` 收二进制/A
   已实现），缺的是 NJ/NX 的**类型表**与「GVL 或无前缀」两种标签模式、单标签 1000/1444 字节上限。
 - 已明确不做：跨网络层路由（FINS 的 `DNA/DA1/DA2` 多跳）。
 
-### 3.5 Modbus 厂商地址映射（台达 / 汇川 / 信捷 / 麦格米特）
+### 3.5 Modbus 厂商地址映射（台达 / 汇川 / 信捷 / 麦格米特）—— 已落地
 
 四个厂商页是**同一份 Modbus 报文 + 四张逻辑地址表**（`D`/`M`/`X`/`Y` → 保持/线圈/离散偏移）。
-本项目 `addressName` 只有 `holding:100` / `coil:0` 四种区域写法，没有「软元件名 → 区域+偏移」
-这一层。
+本项目 `addressName` 原本只有 `holding:100` / `coil:0` 四种区域写法，没有「软元件名 → 区域+偏移」
+这一层。**已按设备标签 `profile` + 驱动内偏移表补齐**（不是四个新驱动，帧层零改动）：
 
-**这是便利性缺口，不是协议缺口**：现场把 `D100` 写成 `holding:100` 一样能跑通。
-真正的成本在点表迁移与可读性，不在能否接入。若要做，正确形态是设备标签 `profile:
-delta-dvp|inovance-am|xinje-xd|...` + 驱动内一张偏移表，**不是**四个新驱动。
+- **8 个 profile 标签**：`delta-dvp`、`delta-as300`、`xinje-xc`、`xinje-xd`（XD/XL 共用）、
+  `inovance-h3u`、`inovance-h5u`、`inovance-am`、`megmeet-mc`。`profile` 缺省（`None`）时既有
+  `area:offset` 文法行为逐字节不变；未知值在设备创建时抛错并列出合法集合。
+- **位/字按 `DataType` 分叉**：同名 `T0` 的 `bool` 走触点（FC1/FC2），数值走当前值（FC3/FC4）。
+- **分段区按厂商公式实现**：台达 DVP `M≥1536`/`D≥4096`、信捷 XC `M≥8000`/`D≥8000`；
+  麦格米特 `M≥2048` 未公布第二段基址 → 拒绝。
+- **未确认区一律拒绝**：麦格米特 `X/Y/SM/S/T/C/Z/SD`、信捷 XD `TD/CD/HD/SD/ID/QD/FD`、
+  汇川 H5U `M/SM/TB/TW/CB/CW`、汇川 AM `SM/SD`、信捷 XC `F/E`——拒绝消息列出该 profile 支持集合。
+- **字内位（`D100.3`）只读**：Modbus 无「位写保持寄存器」功能码，写被拒绝（不实现读改写）。
+- **逐点站号覆盖（`s=2;D100`）与 `data=`/`len=`/`bcd=` 不支持**：出现即报错。
+
+证据：`modbus-profile/*` 23 条（8 张表 + 文法/拒绝/标签 + 回环），设计与换算表见
+`specs/2026-12-14-modbus-vendor-profiles-design.md` §3.3。
 
 ### 3.6 三菱 3E 帧的复用面（已落地：一次解锁 3 页）
 
@@ -221,8 +232,8 @@ delta-dvp|inovance-am|xinje-xd|...` + 驱动内一张偏移表，**不是**四�
 | **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Links、FX Serial、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、Siemens Fetch/Write、信捷内部、汇川 Computer Link、富士 SPB | 21 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪 |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
-| **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | 4 | 便利性缺口，不影响能否接入；一张偏移表即可，不建议做成四个驱动 |
-| **小计** | | **40** = 51 − 11 ✅ | |
+| **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
+| **小计** | | **36** = 51 − 15 ✅ | |
 
 > A 档 6 页的合计工作量，大致等于 B 档里 1–2 个协议——先做 A 档仍是明显的性价比。
 
@@ -240,8 +251,10 @@ delta-dvp|inovance-am|xinje-xd|...` + 驱动内一张偏移表，**不是**四�
    协议数 17 → 20；它同时是三菱 R Binary 的前置。
 4. **建议新增 P2：Siemens Fetch/Write**。16 字节头的极简帧，是「老 S7-300/400 + CP 模块」
    现场唯一的接法；S7comm 接不上这类 CP 的被动连接。
-5. **不建议现在做**：Modbus 厂商映射（§3.5，便利性缺口）、EDPF-NT / DL-EN1 / SR-2000（§4 D 档）、
-   TCP 服务端（除非有明确的「设备主动连网关」现场）。
+5. **已完成 P1 后续（本版）**：Modbus 厂商地址映射（§3.5）按设备标签 `profile` + 偏移表落地，
+   覆盖台达 / 汇川 / 信捷 / 麦格米特 4 页（8 档），协议数仍 20。
+6. **不建议现在做**：EDPF-NT / DL-EN1 / SR-2000（§4 D 档）、TCP 服务端（除非有明确的
+   「设备主动连网关」现场）。
 
 ## 6. 与 Snet 文档的差异
 

@@ -15,6 +15,10 @@
 >
 > **P1 第二步（2026-12）**：MC 3E 按「编码 × 软元件表」拆层，同一帧层再解锁基恩士 MC
 > （二进制 / ASCII）与松下 MC，协议数 17 → 20；日系两家的状态由此从 ❌ 转 ◐。
+>
+> **P0 后续（2026-12）**：Modbus 厂商地址映射按设备标签 `profile`（8 档：台达 DVP/AS300、
+> 汇川 H3U/H5U/AM、信捷 XC/XD、麦格米特 MC）落地，帧层零改动、**协议数仍 20**，
+> 台达 / 麦格米特两个厂商的状态由此从 ◐ 转 ✅（证据 `modbus-profile/*` 23 条）。
 
 ## 1. 两套驱动模型对不上的地方
 
@@ -35,7 +39,7 @@
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
-| `modbus-tcp` | Master | tcp | register, file | 自研，黄金帧 + 内置从站回环验证 |
+| `modbus-tcp` | Master | tcp | register, file（+ 厂商软元件名） | 自研，黄金帧 + 内置从站回环验证；设备标签 `profile` 选 8 档厂商地址表 |
 | `modbus-rtu` | Master | serial | register, file | 同上 |
 | `modbus-ascii` | Master | serial | register, file | 同上 |
 | `modbus-udp` | Master | udp | register, file | 自研，MBAP over 数据报（一条数据报即一整帧） |
@@ -83,13 +87,13 @@
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP） | 中：缺 HostLink / HostLink C-Mode、Omron CIP |
 | `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 主站 | ✅ 已补齐（三变体均有用例） |
 | `Snet.Keyence` | 基恩士 MC/KV Nano（5 变体） | 无 | 中 |
-| `Snet.Delta` | 台达 DVP/AS（5 变体） | 无 | 中 |
+| `Snet.Delta` | 台达 DVP/AS（5 变体） | Modbus 地址映射（`profile: delta-dvp`/`delta-as300`） | 低：5 个变体里 Modbus 映射已落，其余为专有帧 |
 | `Snet.Panasonic` | 松下 MEWTOCOL（3 变体） | 无 | 中 |
 | `Snet.Fuji` | 富士 SPH/SPB（4 变体） | 无 | 中 |
 | `Snet.Yaskawa` | 安川 Memobus TCP/UDP | 无 | 中 |
 | `Snet.Yokogawa` | 横河 FA-M3 Link | 无 | 中 |
 | `Snet.GE` | GE SRTP | 无 | 中 |
-| 国产（Inovance/XinJE/MegMeet/Vigor/WeCon/Fatek/Kossi/Cimon/LSis/Invt/Yamatake/Turck） | 各异 | 无 | 中 |
+| 国产（Inovance/XinJE/MegMeet/Vigor/WeCon/Fatek/Kossi/Cimon/LSis/Invt/Yamatake/Turck） | 各异 | Modbus 地址映射（`profile`：汇川 H3U/H5U/AM、信捷 XC/XD、麦格米特 MC） | 中：Modbus 映射已落，缺各家专有帧 |
 | `Snet.Fanuc` | 发那科 FOCAS2（机器人/CNC） | 无 | 中 |
 | `Snet.PQDIF` / 仪器仪表 | DLT645-1997/2007、DLT698、CJT188、IEC101/103、RKC、宇电、DAM3601、DTSU6606、IEC61850 | 无（IEC61850 列 Wave 3） | 中-高（与 PLC 模型差异大） |
 
@@ -124,10 +128,11 @@
 | 日系 PLC | 富士 Fuji | ❌ | SPH/SPB |
 | 日系 PLC | 松下 Panasonic | ◐ | FP7 MC 3E 已落（`panasonic-mc-3e`）；缺 MEWTOCOL-COM/DAT（另属 ASCII 族）与 FP0R 串口 |
 | 日系 PLC | 丰田 Toyota / 东方马达 OrientalMotor | ❌ | Puc Serial / EIP |
-| 国产 PLC | 汇川 Inovance | ❌ | TCP/Serial/ComputerLink/EasyNet |
-| 国产 PLC | 信捷 XinJE | ❌ | XD/XL |
-| 国产 PLC | 台达 Delta | ❌ | DVP/AS |
-| 国产 PLC | 麦格米特 / 丰炜 / 维控 / 永宏 | ❌ | 各 2~3 变体 |
+| 国产 PLC | 汇川 Inovance | ◐ | Modbus 地址映射（H3U/H5U/AM，`profile`）已落；缺 ComputerLink/EasyNet |
+| 国产 PLC | 信捷 XinJE | ◐ | Modbus 地址映射（XC/XD，`profile`）已落；缺内部 TCP 24 位地址 |
+| 国产 PLC | 台达 Delta | ✅ | DVP/AS300 走 Modbus `profile`（含分段区） |
+| 国产 PLC | 麦格米特 Megmeet | ✅ | MC 系列走 Modbus `profile: megmeet-mc`（D/R/M） |
+| 国产 PLC | 丰炜 / 维控 / 永宏 | ❌ | 各 2~3 变体 |
 | 其他 | 科伺 / 西蒙 / LS 产电 / 英威腾 / 山武 / 图尔克 / 发那科 | ❌ | 各 1~2 变体（发那科为 FOCAS2 机器人/CNC） |
 | 通用 | Modbus | ✅ | （TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 全矩阵） |
 | 电力/仪表 | IEC 61850（MMS/SCL/GOOSE/SV/PTP/录波） | ❌ | 整块（列 Wave 3） |
@@ -145,7 +150,8 @@
 > **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 20 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上（三菱/欧姆龙/基恩士/松下/倍福式的「一页不少」只倍福），其余仍缺；
 > 变体级缺口集中在已覆盖的 6 个厂商（西门子/三菱/罗克韦尔/欧姆龙/基恩士/松下）——
-> Modbus 的六个传输变体与 MC 3E 的三个换表变体已全部补齐，不再算缺口。
+> Modbus 的六个传输变体、MC 3E 的三个换表变体、Modbus 的 8 档厂商地址映射已全部补齐，
+> 不再算缺口（协议数仍 20：`profile` 是设备标签，不是新协议）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：

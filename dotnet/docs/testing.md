@@ -19,16 +19,46 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-14，MC 软元件表 profile 化收口）
+## 当前全量基线（2026-12-14，Modbus 厂商地址映射收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  862 passed, 0 failed, 5 skipped · 181.5 s
---opcua     867 passed, 0 failed, 0 skipped · 201.8 s
+无 --opcua  885 passed, 0 failed, 5 skipped · 185.1 s
+--opcua     890 passed, 0 failed, 0 skipped · 205.1 s
 ```
 
-本轮（+13 条）的改动是**纯增量**：把 MC 3E 的「软元件表」从写死的三菱表拆成按厂商选的
+本轮（+23 条）的改动是**纯增量**：给 Modbus 主站加「厂商地址映射」——设备标签 `profile`
+（8 档：`delta-dvp`/`delta-as300`/`xinje-xc`/`xinje-xd`/`inovance-h3u`/`inovance-h5u`/
+`inovance-am`/`megmeet-mc`）+ 驱动内偏移表，`addressName` 可直接写 `D100`/`X10`/`MW100`。
+**帧层、功能码、窗口合并、异常码分类一行不改，协议数仍 20**（`contract/*` 不动）。
+用例分布：表级/文法/拒绝 15 条（`modbus-profile/profile_names`、各厂商 `*_table`、
+`delta_dvp_word_bit`、`delta_as300_word_bit_requires_type`、`*_rejects`、`octal_and_unknown_area`）、
+设备标签与单例键 2 条（`device_label_selects_profile`、`unknown_profile_fails_fast`）、
+内置从站回环 6 条（`delta_dvp_round_trip`、`delta_dvp_bit_read`、`delta_dvp_bit_write_rejected`、
+`as300_x_y_words`、`bad_address_is_point_quality`、`am_md_mx_read`）。`modbus-profile/` 整组 23 条。
+扰动逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原）：
+
+| 改坏点 | 命中用例与报错 |
+|---|---|
+| DVP `M` 基址 `0x0800` → `0x0000` | `delta_dvp_table` 的 `M0 offset: expected <2048>, got <0>` |
+| DVP `D` 去掉 `D≥4096` 分段 | `delta_dvp_table` 的 `D4096 offset: expected <36864>, got <8192>` |
+| `X`/`Y` 八进制改成十进制 | `delta_dvp_table` + `octal_and_unknown_area` 两条 FAIL |
+| `T0` 不按 `DataType` 分叉（数值也走 coil） | `delta_dvp_table` 的 `T0 area: expected <"coil">, got <"holding">` |
+| AS300 `WordBit` 去掉 `×16` | `delta_as300_table` 的 `X1.3 offset: expected <24595>, got <24580>` |
+| AM `MD` 去掉 `×2` | `inovance_am_table` 的 `MD100 offset: expected <200>, got <100>` |
+| 麦格米特 `M` 去掉 `+2000` | `megmeet_table` 的 `M0 offset: expected <2000>, got <0>` |
+| 未知区静默按 `holding:0` | 5 条拒绝用例 FAIL（`xinje_xd_rejects`/`inovance_h5u_table`/`inovance_am_rejects`/`megmeet_rejects`/`octal_and_unknown_area`） |
+| `Profile` 写死 `None` | `device_label_selects_profile` 的 `expected <DeltaDvp>, got <None>` |
+| `Parse` 对未知值返回 `None` | `unknown_profile_fails_fast` 的 `expected DriverException, nothing was thrown` |
+| `CollectPoints` 坏点改成 `throw` | `bad_address_is_point_quality` 抛 `DriverException ... unknown device 'Z'` |
+| 归一化结果不回填 `AddressName` | 5 条回环 FAIL（`delta_dvp_round_trip`/`delta_dvp_bit_read`/`as300_x_y_words`/`bad_address_is_point_quality`/`am_md_mx_read`） |
+| `WriteAsync` 不做归一化 | `delta_dvp_round_trip`/`delta_dvp_bit_write_rejected`/`as300_x_y_words` 3 条 FAIL |
+
+**字内位（`D100.3`）本版只读**：Modbus 没有「位写保持寄存器」功能码，写会在编码阶段被拒绝
+（`delta_dvp_bit_write_rejected` 钉住「写被拒 + 从站寄存器不变」），不做读改写。
+
+前一轮（+13 条）的改动是**纯增量**：把 MC 3E 的「软元件表」从写死的三菱表拆成按厂商选的
 `McProfile`（+ `McBitAddressing` 两种位寻址口径），帧层不动，一次注册三个新协议
 （`keyence-mc-3e`、`keyence-mc-3e-ascii`、`panasonic-mc-3e`，17 → 20）。用例分布：
 `address/hex_bit_variants` + `address/hex_bit_rejects_bad` 2 条（位号复用偏移的 `0x`/`h` 规则，
@@ -455,6 +485,22 @@ CIP Security、多维数组与写对象属性。
 错接 `SerialFramingChannel` 仍能通过——那正是变体最容易接错的地方，故给两个分帧类加了
 `internal Channel` 访问器，断言改成查通道类型；上表「换成 SerialFramingChannel」两行即由此捕获。
 
+### 子项目 7：Modbus 厂商地址映射（`modbus-profile/*` 23 条）
+
+`profile` 是**设备标签**，不是新协议：`addressName` 写 `D100` / `X10` / `MW100`，驱动在
+「收集点位」与「写点位」两处把名字归一化成 `area:offset[.bit]`，帧层零改动。测试分三层：
+
+| 层 | 数量 | 内容 |
+|---|---:|---|
+| 表级 / 文法 | 15 | 8 档 profile 的 `*_table`（基址、分段、八进制、位/字分叉）、`*_rejects`（未确认区 / 越界 / 位号语义）、`octal_and_unknown_area`（`X8` 拒绝、未知区消息带支持集合） |
+| 标签 / 单例键 | 2 | `device_label_selects_profile`（`labels.profile` → 档位；缺省/空白 → None）、`unknown_profile_fails_fast`（拼错 → `Unsupported` 且列 8 个合法值） |
+| 内置从站回环 | 6 | `delta_dvp_round_trip`（D100/X10/Y10）、`delta_dvp_bit_read`（字内位按位取）、`delta_dvp_bit_write_rejected`（无位写功能码，明确拒绝）、`as300_x_y_words`（X1 输入字 vs X1.3 离散位、Y1 写保持寄存器）、`bad_address_is_point_quality`（坏点 DataTypeError、不拖垮整轮）、`am_md_mx_read`（MD 双字、MX 字节内位） |
+
+扰动 13 项（每项独立改坏 → 只跑相关用例确认 FAIL → 还原）见本文顶部基线的表格；
+其中「未知区静默按 `holding:0`」「坏点改成抛异常」「归一化不回填 `AddressName`」三项验证的是
+**错误处理形状**，不只是数值对不对——这三处错了会出现「值看着对、读的是别的软元件」或
+「一个错地址触发整轮熔断」。
+
 ### 历史增长日志（1c 之前）
 
 以下逐轮记录保留原貌。1c 收口把质量码 9→6、`DataType` 14→40、地址从结构化对象改成
@@ -629,6 +675,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `modbus-rtu-over-tcp/*` | 2 | RTU 帧过 TCP 流：写出是站号+PDU+CRC16、**没有 MBAP 7 字节头**，`basics` 断言 transport=tcp、协议 id、分帧层拿到 `StreamFramingChannel`（错接串口通道会被抓住） |
 | `modbus-ascii-over-tcp/*` | 2 | ASCII 帧过 TCP 流：写出以 `:` 起、CRLF 收，`basics` 同上（查通道类型而非只查分帧类） |
 | `modbus-udp/*` | 2 | MBAP over 数据报：进程内 UDP 从站复用 `ModbusTcpFrame` 解/组报文，断言协议 id 0、单元号、PDU、**一条数据报装整帧**；用例自带 10 s 守卫，分帧若退化成 TCP 式先读头再读 body 会快速判负而不是拖满 180 s |
+| `modbus-profile/*` | 23 | Modbus 厂商地址映射（设备标签 `profile`，8 档）：表级/文法/拒绝 15 条（各厂商基址、分段区、八进制、位/字按 `DataType` 分叉、未确认区拒绝、未知区消息列出支持集合）、标签与单例键 2 条（`labels.profile` → 档位；拼错 → `Unsupported` 且列合法值）、内置从站回环 6 条（`D100`/`X10`/`Y10` 读写、字内位按位读、字内位写被拒、AS300 `X1` 输入字 vs `X1.3` 离散位、坏地址落 `DataTypeError` 不拖垮整轮、AM `MD` 双字与 `MX` 字节内位）；帧层零改动、协议数仍 20 |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
 | `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
 | `fins/*` | 36 | 欧姆龙 FINS：14 条 codec/地址纯函数（区名↔区代码字/位两套、地址越界拒绝、

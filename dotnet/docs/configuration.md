@@ -944,6 +944,40 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
   单个点位本身就装不下时**只让那个点位失败**并说明 PDU 上限，不拖垮整窗。
 - S7 只走寄存器式 `area:offset[.bit]`；符号/对象寻址在 S7 上未实现，配成那样会在运行期明确报错。
 
+#### Modbus 厂商 `profile`
+
+四家 PLC（台达 / 汇川 / 信捷 / 麦格米特）的现场点表写的是软元件名（`D100`、`M100`、
+`X10`、`T0`、`MW100`），但线上一份 Modbus 报文与 `area:offset` 写法完全一致，只是「名字 →
+区域 + 偏移」的换算表不同。把这张表做成设备标签 `profile`，`addressName` 就能直接写软元件名：
+
+```json
+{
+  "id": "dev-plc",
+  "channelId": "ch-plc",
+  "labels": { "profile": "delta-dvp" },
+  "points": [
+    { "id": "d100", "addressName": "D100", "dataType": "uint16" },
+    { "id": "x10",  "addressName": "X10",  "dataType": "bool" },
+    { "id": "t0c",  "addressName": "T0",   "dataType": "bool" }
+  ]
+}
+```
+
+- **缺省（不配 `profile`）走既有 `area:offset` 文法**，行为逐字节不变。profile 只在本驱动内部把
+  软元件名归一化成 `area:offset[.bit]` 再组帧，**帧层 / 功能码 / 窗口合并一行不改**。
+- 八个档位：`delta-dvp`、`delta-as300`、`xinje-xc`、`xinje-xd`（XD/XL 共用）、
+  `inovance-h3u`、`inovance-h5u`、`inovance-am`、`megmeet-mc`。未知值在**设备创建时**报错并列出
+  合法集合（拼错一个字母不会静默读错区）。
+- 每家的软元件表、进制（`X`/`Y` 八进制）、基址、分段、位/字分叉见
+  `docs/superpowers/specs/2026-12-14-modbus-vendor-profiles-design.md` §3.3（逐字节对照厂商手册）。
+- **位/字按 `DataType` 分叉**：同名 `T0` 的 `bool` 走触点（FC1/FC2），数值走当前值（FC3/FC4）。
+- **未确认区一律拒绝**：麦格米特的 `X`/`Y`/`SM`/`S`/`T`/`C`/`Z`/`SD`、信捷 XD 的
+  `TD`/`CD`/`HD`/`SD`/`ID`/`QD`/`FD`、汇川 H5U 的 `M`/`SM`/`TB`/`TW`/`CB`/`CW`、汇川 AM 的
+  `SM`/`SD`、信捷 XC 的 `F`/`E`——拒绝消息会列出该 profile 的支持集合，现场可 5 分钟改对。
+- **字内位（`D100.3`）只读**：Modbus 没有「位写保持寄存器」功能码，写会在编码阶段被拒绝。
+- **逐点站号覆盖（`s=2;D100`）与 `data=`/`len=`/`bcd=` 等地址段不支持**，出现即报错（站号是设备级
+  `unitId`；逐点覆盖会破坏「一设备一会话」模型）。
+
 #### 三菱 MC 3E 的软元件名
 
 `protocol: "mitsubishi-mc-3e"` 同样用 `area:offset[.bit]` 的文本形状，但 `area` 是**三菱的

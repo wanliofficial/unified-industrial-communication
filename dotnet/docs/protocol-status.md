@@ -18,7 +18,7 @@
 
 | 协议 | 角色 | 状态 | 代码位置 | 对应需求 |
 |---|---|---|---|---|
-| Modbus TCP | 主站 | 已实现 | `Uic.Driver.Modbus` | FR-COL-01 |
+| Modbus TCP | 主站 | 已实现（含厂商地址映射 profile，8 档） | `Uic.Driver.Modbus` | FR-COL-01 |
 | Modbus UDP | 主站 | 已实现（MBAP over 数据报） | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-01 |
 | Modbus RTU | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
 | Modbus ASCII | 主站 | 已实现 | `Uic.Driver.Modbus` + `Uic.Transport` | FR-COL-02 |
@@ -95,6 +95,7 @@
 |---|---|
 | 功能码 | FC 1/2/3/4/5/6/15/16/20/21（读线圈、读离散输入、读保持/输入寄存器、写单线圈/单寄存器、写多线圈/多寄存器、读/写文件记录） |
 | 区域 | 保持寄存器、输入寄存器、线圈、离散输入 |
+| 地址写法 | `area:offset[.bit]`、Modbus 参考号（仅 CSV 导入）、`file:1:0` 文件记录；配了设备标签 `profile` 时可直接写厂商软元件名（`D100`/`X10`/`MW100`，见下文） |
 | 位访问 | 支持位/字混读，按区域自动拆窗 |
 | 批量窗口 | 读寄存器 ≤125、写寄存器 ≤123、读位 ≤2000、写位 ≤1968（协议上限），相邻地址自动合并，跨空洞不合并；文件记录单次数据 ≤244 字节（122 个寄存器），按「一点一帧」请求 |
 | 异常码 | 01 非法功能 / 02 非法地址 / 03 非法值 / 04 从站故障 / 05 确认 / 06 从站忙 / 08 存储校验错 / 0A 网关路径不可用 / 0B 网关目标无响应，九码全部映射到质量码与错误文本、不把异常响应当成功；其中 04/05/06/08/0B 归为临时性失败（`ErrorKind.Temporary`），01/02/03/0A 归为永久性失败。**1c 起引擎的重试/熔断只看「本轮是否全坏 + 剩余次数」，不再按这个分类分叉**，分类只用于质量码与错误文本（每码的 `ErrorKind` 由 `codec/exception_codes_map_to_kinds` 逐码钉住） |
@@ -124,7 +125,8 @@
 
 测试证据：`golden/*`（24 份 Modbus 黄金帧，含 4 份数组帧与 4 份文件记录帧）、`codec/*`、
 `serial/rtu_golden_frame_over_pty`、`serial/ascii_golden_frame_over_pty`、
-`serial/half_duplex_does_not_cross_responses`、`serial/rtu_waits_between_frames`、`loopback/*`；
+`serial/half_duplex_does_not_cross_responses`、`serial/rtu_waits_between_frames`、`loopback/*`、
+`modbus-profile/*`（厂商地址映射，见下文）；
 文件记录的帧形状与解码拒绝坏帧见 `codec/file_record_read_frame_shape`、
 `codec/file_record_write_frame_shape`、`codec/file_record_decode_rejects_bad_frames`，
 主从回环与 RTU 链路见 `loopback/file_record_read_and_write_round_trip`、
@@ -132,6 +134,35 @@
 `loopback/missing_file_record_maps_to_address_error`、`serial/rtu_file_record_round_trip`；
 三个新增变体各由一组用例钉住：`modbus-rtu-over-tcp/*`（RTU 帧过流、无 MBAP 头）、
 `modbus-ascii-over-tcp/*`（`:`/CRLF 过流）、`modbus-udp/*`（一条数据报装整帧、进程内 UDP 从站回环）。
+
+#### 厂商地址映射（profile）
+
+`addressName` 除 `area:offset` 外，还可直接写**厂商软元件名**（`D100`、`M1536`、`X10`、
+`T0`、`MW100`）——由设备标签 `profile` 选一张换算表把名字归一化成 `area:offset[.bit]`：
+
+```json
+"labels": { "profile": "delta-dvp" }
+```
+
+八个档位：
+
+| profile | 覆盖 | 说明 |
+|---|---|---|
+| `delta-dvp` | 台达 DVP：D/M/S/X/Y/T/C | D≥4096、M≥1536 分段区按厂商公式实现 |
+| `delta-as300` | 台达 AS300：D/M/SM/S/X/Y/T/C/SR/HC/E | `X`/`Y` 按「字号.位号」访问（`X1` 输入字、`X1.3` 离散位） |
+| `xinje-xc` | 信捷 XC：D/M/X/Y/S/T/C | D≥8000、M≥8000 分段区按厂商公式实现 |
+| `xinje-xd` | 信捷 XD/XL：D/M/X/Y/S/SM/T/C | T/C 只做触点（当前值基址未确认 → 拒绝） |
+| `inovance-h3u` | 汇川 H3U：D/R/M/SM/S/TB/TW/CB/CW/X/Y | 定时器/计数器触点与当前值分写 |
+| `inovance-h5u` | 汇川 H5U：D/R/B/S/X/Y | 未公布区（M/SM/TB/TW/CB/CW）明确拒绝 |
+| `inovance-am` | 汇川 AM：QX/IX/MW/MD/MB/MX | 字节.位寻址（QX0.3）、双字 MD、偶数字节 MB |
+| `megmeet-mc` | 麦格米特 MC：D/R/M | 只覆盖数据寄存器 + 内部继电器，其余区拒绝 |
+
+- 位/字按 `DataType` 分叉：同名 `T0` 的 Bool 走触点（FC1/FC2）、数值走当前值（FC3/FC4）。
+- 未知软元件 / 越界编号 / 位号语义不对 → 逐点 `DataTypeError`（消息列出 profile 名 + 支持集合），不拖垮整轮。
+- **字内位（`D100.3`）只读**：Modbus 没有「位写保持寄存器」功能码，写会在编码阶段被拒绝。
+- 逐点站号覆盖（`s=2;D100`）与 `data=`/`len=`/`bcd=` 等地址段**明确不支持**，出现即报错。
+- 帧层、功能码、窗口合并、异常码分类一行不改；`profile` 缺省（`None`）时既有配置行为逐字节不变；
+  证据 `modbus-profile/*` 23 条（表 + 文法/拒绝 + 标签 + 回环）。
 
 ### 2.2 从站（仿真）
 
