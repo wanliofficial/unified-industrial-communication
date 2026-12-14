@@ -39,7 +39,8 @@
 | BACnet/IP | 从站 | 已实现（仅仿真） | `Uic.Sim.Bacnet` | FR-CFG-01 的自测 |
 | MC 3E 族（三菱 / 基恩士 / 松下；二进制 / ASCII） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐；同帧换表解锁基恩士 2 页、松下 1 页） |
 | MC A 兼容 1E（三菱；二进制） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13 的同族老帧（Wave 2 内补；软元件码 2 字节、请求/响应都没有长度字段） |
-| MC 3E / 1E 族 | 从站 | 已实现（仅仿真） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
+| MC 计算机链接 1C（三菱；ASCII、串口） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13 的同族串行帧（控制码划界、ASCII + 和校验、无长度字段；FX3U-232/485、QJ71C24 的格式 1） |
+| MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
@@ -56,7 +57,7 @@
 先给结论：
 
 - **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + BACnet/IP 主站 +
-  三菱 MC 3E / A 兼容 1E 主站 + EtherNet/IP CIP 主站 + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -64,12 +65,14 @@
   （仍是轮询），Basic256Sha256 没有仓内端到端（见 §3.4）。
 - **BACnet/IP 已实现**：对象读写、ReadPropertyMultiple、响应分段重组、COV 订阅、
   数组元素索引与写优先级；COV 通过可选订阅会话提供，采集主路径仍轮询（见 §2.4）。
-- **MC 已落一族主站**（6 个协议名）：三菱 Q/L 的二进制/ASCII（`mitsubishi-mc-3e` /
+- **MC 已落一族主站**（7 个协议名）：三菱 Q/L 的二进制/ASCII（`mitsubishi-mc-3e` /
   `mitsubishi-mc-3e-ascii`）、基恩士 KV 的二进制/ASCII（`keyence-mc-3e` / `keyence-mc-3e-ascii`）、
-  松下 FP7 的二进制（`panasonic-mc-3e`），以及 A 兼容 1E 二进制（`mitsubishi-a1e`）。
+  松下 FP7 的二进制（`panasonic-mc-3e`），A 兼容 1E 二进制（`mitsubishi-a1e`），以及
+  计算机链接 1C（`mitsubishi-1c`，**ASCII、串口**）。
   字/位软元件批量读写、`D:n.bit` 位寻址，黄金帧与主站↔内置从站回环验证；3E 内差异只是
-  **软元件表**与**位寻址口径**，1E 则换了一代帧（无长度字段、2 字节软元件码、每帧 256 点）。
-  只有 TCP：无 UDP/4E/FX 串行，无 1E ASCII/A1E；`.bit` 写是读-改-写非原子；
+  **软元件表**与**位寻址口径**，1E 换了一代二进制帧（无长度字段、2 字节软元件码、每帧 256 点），
+  1C 则是串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、十六进制软元件编号）。
+  TCP 上无 UDP/4E，也无 1E ASCII/A1E/A3C/A4C；1C 只做格式 1、只走串口；`.bit` 写是读-改-写非原子；
   松下位区只做 bool（不含位区字读）（见 §2.5）。
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
   标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
@@ -273,7 +276,7 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 回环里有一条专测 invoke-id 配对（从站故意先回一条 invoke-id 不对的响应），
 还原成「收到就用」会立刻失败。
 
-## 2.5 MC 3E / A 兼容 1E 族（三菱 / 基恩士 / 松下）主站
+## 2.5 MC 3E / A 兼容 1E / 计算机链接 1C 族（三菱 / 基恩士 / 松下）主站
 
 一家一页、一个协议名：
 
@@ -285,6 +288,7 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 | `keyence-mc-3e-ascii` | 基恩士 KV | Keyence | ASCII |
 | `panasonic-mc-3e` | 松下 FP7 | Panasonic | 二进制 |
 | `mitsubishi-a1e` | 三菱 A/Q（1E 端口） | Melsec1E | 二进制（A 兼容 1E 帧） |
+| `mitsubishi-1c` | 三菱 A/Q/FX（计算机链接端口） | Melsec1C | ASCII（串行，1C 格式 1） |
 
 三家的 **3E 帧、命令、端码完全一致**，差异是两个正交维度，各收一层：
 
@@ -294,11 +298,13 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
   不降级成某个字区。另带一个**位寻址口径**：三菱/基恩士是绝对位号（`M:10` 就是第 10 个
   继电器），松下是「字号.位号」（`R:10.0xA` → 线上 `10*16+10 = 170`）。
 
-**帧代际是第三个维度**：`mitsubishi-a1e` 走 A 兼容 1E，其余五个走 QnA 兼容 3E。
-1E 的编码也是二进制，所以「厂商表 + 编码」二元组反查不出它——帧代际必须一起进单例键，
-否则同一台 PLC 的 3E 与 1E 两条通道会共用一条会话，现象是「连上了但永远无响应」。
-两代的位/字打包完全一致（位 2 点/字节、首点在高 4 位；字每点线上小端），所以窗口切分与
-逐点解码共用一份 `McWords`，差异收在帧层（见下表）。
+**帧代际是第三个维度**：`mitsubishi-mc-3e` 一族走 QnA 兼容 3E，`mitsubishi-a1e` 走
+A 兼容 1E，`mitsubishi-1c` 走串行计算机链接 1C。1E 的编码也是二进制、1C 虽是 ASCII 但用了
+另一套控制码与地址基数，所以「厂商表 + 编码」二元组反查不出它们——帧代际必须一起进单例键，
+否则同一台 PLC 的两条不同代际通道会共用一条会话，现象是「连上了但永远无响应」。
+3E/1E 两代的位/字打包完全一致（位 2 点/字节、首点在高 4 位；字每点线上小端），1C 在线上是
+ASCII 文本、但 codec 仍归一到同一份规范字节，所以窗口切分与逐点解码共用一份 `McWords`，
+差异收在帧层（见下表与本节末 1C 段）。
 
 | 差异点 | 3E | A 兼容 1E |
 |---|---|---|
@@ -314,10 +320,11 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 协议名是通道的声明，配错要表现为链路失败而不是「读到 0」。松下没有 ASCII 形态
 （它的 ASCII 是 MEWTOCOL，不属于本驱动），`panasonic-mc-3e-ascii` 在注册表层面就不存在。
 
-只做 TCP：3E 的二进制/ASCII 与 1E 的二进制。不做 UDP、不做 4E 的站号扩展头，也不做
-1E ASCII/A1E/A3C/A4C/FX 串行等老变体——每一种都是另一套帧格式，混在一起会让
+**承载按帧代际分开**：3E/1E 只做 TCP（3E 二进制/ASCII、1E 二进制），1C 只做串口（格式 1，
+`transport` 只收 `serial`）。不做 UDP、不做 4E 的站号扩展头，也不做 1E ASCII/A1E/A3C/A4C、
+FX 编程口私有协议、1C 的格式 2/3/4 等老变体——每一种都是另一套帧格式，混在一起会让
 「看起来支持 MC」变成「支持了其中一小部分」。1E 只收手册写明语义的端码，未列出的码
-原样进错误消息，不套 3E 的 `0xC0xx` 表。
+原样进错误消息，不套 3E 的 `0xC0xx` 表；1C 的错误码同样原样保留（码表在模块手册里）。
 
 | 能力 | 实现情况 |
 |---|---|
@@ -352,8 +359,8 @@ CPU 的同一个区，从一侧写、另一侧立刻能读到。示例配置里�
 只是软元件内存与它们不同源）。这样「示例配置 → 真实从站 → 真实主站」对 MC 也通了，
 与另外三协议对齐。
 
-**三张表与位寻址的证据**（纯函数 / 驱动分类）：`mc/profile_resolves_five_protocols`（5 个 id →
-表 + 编码、未知 id 报 `Unsupported`、松下无 ASCII 组合）、`mc/keyence_device_table`（17 项逐项代码
+**三张表与位寻址的证据**（纯函数 / 驱动分类）：`mc/profile_resolves_seven_protocols`（7 个 id →
+表 + 编码 + 帧代际、未知 id 报 `Unsupported`、松下无 ASCII 组合）、`mc/keyence_device_table`（17 项逐项代码
 + Z/F/V/S/SB/DX/DY/EM/FM/DM 全拒）、`mc/panasonic_device_table`（12 项逐项，`R=0x90`，D/M/W/ZR 拒）、
 `mc/panasonic_word_bit_maps_to_absolute`（R10.A=170、越界位、超 3 字节字段）、
 `mc/panasonic_bit_request_frame`（二进制/ASCII 黄金帧，起点 `0000AD`）、
@@ -406,7 +413,60 @@ CPU 的同一个区，从一侧写、另一侧立刻能读到。示例配置里�
 `a1e/pc_number_error_is_address_error`、`a1e/frame_generation_separates_sessions`
 （帧代际进单例键）。
 
-**明确不支持并报错**：UDP、4E 帧、1E ASCII/A1E/A3C/A4C、FX 串行、远程控制命令（`0x1001` 等）、
+**计算机链接 1C（`mitsubishi-1c`，ASCII、串口，只做格式 1）**：FX3U-232-BD/485-BD/232ADP、
+QJ71C24 这类串行模块的老通信帧，规格在 SH-080008-AB 第 17 章（p.344–369）与附录 5（p.469）。
+一帧由控制码与和校验划界，**没有请求数据长度、没有帧 ID 号、没有网络号**。
+
+| 差异点 | 1C（格式 1） |
+|---|---|
+| 请求 | `ENQ(05H)` + 站号 2 + PC 号 2 + 命令 2（`BR/WR/BW/WW`）+ 消息等待 1 + 软元件码 1–2 + 编号 3–4 + 点数 2 + [写数据] + 和校验 2 |
+| 响应三型 | `ACK(06H)` + 站号 + PC 号（定长 **5**，写成功）；`NAK(15H)` + 站号 + PC 号 + 错误码 2（定长 **7**）；`STX(02H)` + 站号 + PC 号 + 数据 + `ETX(03H)` + 和校验 2（读成功） |
+| 和校验 | 站号起至最后一个数据字符；**不含 `ENQ`/`STX`**、**含 `ETX`**、不含自身（两位十六进制 ASCII） |
+| 点数 | 2 位十六进制，`00` 表示 **256** |
+| 数据 | 位 1 字符/点（先出现的点在高位）；字 4 字符/字、高位在前 |
+| 每帧上限 | `BR` 256 点、`BW` 160 点、`WR` 64 字、`WW` 64 字（与 3E 的 480/3584 不同） |
+| 软元件 | 位 X/Y/M/L/S/F/B/TS/TC/CS/CC，字 TN/CN/D/W/R（M/D 另有 9000–9255 特殊区）。`X/Y/B/W` 的编号是**十六进制**，其余十进制；定时器/计数器编号 **3 位**，其余 4 位 |
+| 站参数 | `stationNo` 0–31（`00H`–`1FH`）、`pcNo`（`FF` 本站 / `01`–`78` / `7D`/`7E`）、`messageWait` 0–15（10 ms 单位）；**没有**网络号/I/O 号/3E 监视定时器，出现即拒绝 |
+| 地址 | `<device>:<number>[.bit]`；十六进制软元件裸写即十六进制（`X:10` = `X0010H` = 16），十进制软元件上写十六进制字符被拒 |
+
+**收帧长度不靠扫 `ETX`**：`ACK` 定长 5、`NAK` 定长 7（控制码 + 路由 + 错误码），`STX` 按
+**请求点数**算（位 `4 + 点数 + 3`、字 `4 + 点数×4 + 3`），所以回包多读或少读一个字节会让下一帧
+整体错位。`HeaderLength = 1`（控制码）+ `IMcCodec.WireDataLength(count, bits)` 已足够表达三型回包，
+没有拆 `IStreamMcCodec`。
+
+**站号回显校验在驱动侧**：1C 没有事务号，多站总线上「回包是不是我的」只能靠站号/PC 号回显；
+`MitsubishiDaq` 在 1C 下于 `ExchangeAsync` 调 `Mc1cCodec.GuardEcho`，其余代际零改动。
+
+**串口总线各自独立**：`McSerialBusTable`（按 `serial.port` 引用计数 + 事务互斥 + 3.5 字符帧间隔）
+与 Modbus 的 `SerialPortTable` 是两份实现，没有合并——不动 Modbus 已验证路径。代价是**同一物理口
+不能混挂 Modbus RTU 与 1C**，按口独占。
+
+**不做**：1C 格式 2（块号）/3/4、随机写（`BT/WT`）、监视（`BM/WM/MB/MN`）、扩展文件寄存器
+（`ER/EW/NR/NW`）、特殊模块缓冲（`TR/TW`）、回环测试（`TT`）、远程控制命令、位软元件的字单位
+访问（`WR/WW` 对 M 区按 16 点一字）、1C over TCP/UDP、站号 `FFH`（全局信号专用）。**`uic sim`
+不提供 1C 从站**（模拟器没有串口监听，Modbus RTU 也没有）；1C 的从站只跑在测试的 pty 回环里。
+
+**1C 的证据**（`1c/*` 共 35 条；黄金帧、软元件表、和校验范围全部对到 SH-080008-AB 第 17 章，
+每帧上限对到附录 5 p.469）：报文级 `1c/golden_read_words_d100_x3`、`1c/golden_read_bits_m100_x12`、
+`1c/golden_write_words_d100_x2`、`1c/golden_write_bits_m50_x12`（位写每点 1 字符、先出现的点在高位）、
+`1c/golden_read_timer_tn10_x2`（`TN010` 三位编号）、`1c/read_words_response_decodes`、
+`1c/read_bits_response_decodes`；和校验 `1c/sum_excludes_enq_and_includes_etx`（`ENQ` 不计、`ETX` 计入）、
+`1c/sum_mismatch_is_protocol_error`、`1c/point_count_00_means_256`；软元件与编号
+`1c/hex_device_numbers_are_hexadecimal`（`X:10` = 16）、`1c/decimal_device_numbers_are_decimal`、
+`1c/timer_numbers_are_three_digits`、`1c/special_relay_areas_are_allowed`、
+`1c/device_range_limits_are_enforced`、`1c/unknown_device_is_address_error`；回包
+`1c/ack_is_write_success`（`ACK` 定长 5，不能当读回包）、`1c/nak_preserves_the_error_code`（原样 `02`）、
+`1c/unexpected_control_code_is_protocol_error`、`1c/station_echo_must_match`、
+`1c/stx_without_etx_is_protocol_error`；窗口 `1c/read_bit_window_is_256`、
+`1c/write_bit_window_is_160`（读写上限不同）、`1c/read_word_window_is_64`、`1c/write_word_window_is_64`；
+pty 回环 `1c/probe_establishes_full_session`、`1c/read_word_registers`、`1c/read_bit_devices`、
+`1c/hex_input_address_reads_the_hex_point`（驱动侧地址分流，`X:10` 读第 16 点）、
+`1c/write_word_then_read_back`、`1c/write_bit_toggles_only_that_bit`、
+`1c/write_word_bit_is_read_modify_write`、`1c/window_splits_at_64_words`、
+`1c/silent_slave_times_out_and_recovers`、`1c/mismatched_station_echo_is_rejected`
+（驱动侧回显校验，不是靠和校验碰巧拦下）。
+
+**明确不支持并报错**：UDP、4E 帧、1E ASCII/A1E/A3C/A4C、FX 编程口私有协议、1C 格式 2/3/4、远程控制命令（`0x1001` 等）、
 读取软元件型号/回路名等其它子命令；订阅（MC 是纯轮询）。按厂商另有：松下的 MEWTOCOL-COM/DAT
 与 FP0R 串口（另有插件）、松下 MC 的 ASCII 形态；基恩士的 Upper Link / Nano / 旧 KV / DL-EN1 /
 SR-2000（各自是另一套帧），以及 KV 工程名 `EM`/`FM` 的别名（网关只认 MC 名：`EM100` 写
@@ -777,7 +837,7 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 |---|---|---|
 | BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
 
-**MC 3E / A 兼容 1E（三菱）、EtherNet/IP + CIP、FINS、ADS/AMS 与 IEC 60870-5-104 已在本版落地**，
+**MC 3E / A 兼容 1E / 计算机链接 1C（三菱）、EtherNet/IP + CIP、FINS、ADS/AMS 与 IEC 60870-5-104 已在本版落地**，
 不再是路线图缺口，见 §2.5、§2.6、§2.7、§2.8、§2.9。本表的计划标记记录原路线图，
 不代表当前实现状态；BACnet/IP 与 IEC 104 均已补齐，见 §2.4、§2.9。
 FINS、ADS 与 IEC 104 三行已从本表移出：它们原本标的是 Wave 2 的「计划」，现在已经实现，

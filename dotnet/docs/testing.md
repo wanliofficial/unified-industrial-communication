@@ -19,35 +19,40 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-14，三菱 A 兼容 1E 收口）
+## 当前全量基线（2026-12-15，三菱计算机链接 1C 收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  913 passed, 0 failed, 5 skipped · 181.5 s
---opcua     918 passed, 0 failed, 0 skipped · 201.2 s
+无 --opcua  948 passed, 0 failed, 5 skipped · 183.8 s
+--opcua     953 passed, 0 failed, 0 skipped · 200.2 s
 ```
 
-本轮（+28 条）的改动是**纯增量**：按 SH-080008-AB 第 18 章补 A 兼容 1E 二进制帧，
-注册第 6 个 MC 协议名 `mitsubishi-a1e`，**协议数 20 → 21**（`contract/*` 的断言随之改）。
+本轮（+35 条）的改动是**纯增量**：按 SH-080008-AB 第 17 章补计算机链接 1C 帧（串行 ASCII 格式 1），
+注册第 7 个 MC 协议名 `mitsubishi-1c`，**协议数 21 → 22**（`contract/*` 的断言随之改）。
 3E 的位/字打包、窗口合并、逐点解码、`.bit` 读-改-写一行不改，差异收在帧层：
-1E 的请求/响应都没有长度字段、软元件码是 2 字节 ASCII、点数字段 1 字节（`00H` = 256）。
-用例分布：报文级 16 条（`a1e/read_word_request_frame` 等黄金帧、`points_256_encodes_zero`、
-`response_length_has_no_length_field`、`abnormal_end_code_5bh`、`unknown_end_code_keeps_raw_byte`、
-`device_table`）、回环 12 条（真 TCP + 真 1E 从站：读/写/`.bit`、300 点切窗、256 点一帧、
-3E 标签被拒、PC 号错误、帧代际进单例键）。`a1e/` 整组 28 条。
-扰动 8 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原）：
+1C 用 `ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`）、没有长度字段
+（`ACK` 定长 5、`NAK` 定长 7、`STX` 按请求点数算）、`X/Y/B/W` 编号十六进制、每帧上限 256/160/64/64。
+用例分布：报文级 25 条（`1c/golden_read_words_d100_x3` 等黄金帧、`point_count_00_means_256`、
+`sum_excludes_enq_and_includes_etx`、`hex_device_numbers_are_hexadecimal`、`timer_numbers_are_three_digits`、
+`ack_is_write_success`、`nak_preserves_the_error_code`、四项窗口）、pty 回环 10 条（真串口 + 内置 1C 从站：
+读/写/`.bit` 读改写、`X:10` 十六进制点、130 字切三窗、静默总线超时、站号回显不符被驱动拒绝）。
+`1c/` 整组 35 条。扰动 12 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原，文件逐字节回到原样）：
 
 | 改坏点 | 命中用例 |
 |---|---|
-| 点数字段不再把 256 写成 `00H` | `a1e/points_256_encodes_zero` |
-| 从站把 `00H` 解成 0 点 | `a1e/read_exactly_256_points_fits_one_frame` |
-| 软元件码改大端（`2044` → `4420`） | `a1e/read_word_request_frame` |
-| 收帧忽略结束码（非零也按期望字节数读） | `a1e/response_length_has_no_length_field` |
-| 窗口上限回退 3E 常量（480/3584） | `a1e/window_splits_at_256` |
-| 去掉 `networkNo`/`ioNo`/`stationNo` 的 1E 校验 | `a1e/label_network_no_is_rejected` |
-| 1E 响应头长度 +1 | `a1e/read_word_registers` |
-| 从站 1E 字写数据长度按「点数」算 | `a1e/write_word_then_read_back` |
+| 请求和校验含 `ENQ` | `1c/golden_read_words_d100_x3` |
+| 响应和校验排除 `ETX` | `1c/read_words_response_decodes` |
+| `X` 编号基数改十进制 | `1c/hex_device_numbers_are_hexadecimal` |
+| `TN` 编号改 4 位 | `1c/timer_numbers_are_three_digits` |
+| `EncodePointCount` 不做 256 → `00` | `1c/point_count_00_means_256` |
+| `NAK` 回包长度少了错误码 | `1c/nak_preserves_the_error_code` |
+| `GuardEcho` 只比站号（不比 PC 号） | `1c/station_echo_must_match` |
+| 位打包 nibble 反转 | `1c/golden_write_bits_m50_x12` |
+| 读写上限互换（`BW`/`BR`） | `1c/write_bit_window_is_160` |
+| `MaxReadWords` ×2 | `1c/window_splits_at_64_words` |
+| `Classify` 改走 `AddressText`（十进制） | `1c/hex_input_address_reads_the_hex_point` |
+| 删驱动侧 `GuardEcho` 调用 | `1c/mismatched_station_echo_is_rejected` |
 
 ### 前一轮（+23 条）：Modbus 厂商地址映射
 
@@ -99,7 +104,7 @@ N passed, 0 failed, 0 skipped · <耗时>
 | 位写用 `point.Address.Offset` 而非折后的绝对位 | `mc/panasonic_writes_relay_bit` 的 `absolute bit 170 was set: expected <True>, got <False>` |
 | 放行位区的非 bool 请求（按位发） | `mc/panasonic_bit_region_word_rejected` 的 `expected <DataTypeError>, got <Normal>` |
 | Keyence 表混入三菱的 `Z` | `mc/keyence_device_table` 的 `Z is not a Keyence device` 断言失败 |
-| `keyence-mc-3e` 映射成 Melsec 表 | `mc/profile_resolves_five_protocols` 的 `keyence-mc-3e` 断言（表对象不符；该用例本轮已改名为 `mc/profile_resolves_six_protocols`） |
+| `keyence-mc-3e` 映射成 Melsec 表 | `mc/profile_resolves_five_protocols` 的 `keyence-mc-3e` 断言（表对象不符；该用例现已改名为 `mc/profile_resolves_seven_protocols`） |
 | 注册表只留 5 个 MC 工厂中的 4 个 | `contract/drivers_expose_registered_protocols` 的 `expected <20>, got <19>`；重复注册三菱则当场报 `duplicate daq factory` |
 
 探活点随 profile 的 wiring（三菱/基恩士 `D:0`、松下 `DT:0`）没有可独立观察的差异——`DT` 与 `D`
@@ -719,6 +724,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `modbus-udp/*` | 2 | MBAP over 数据报：进程内 UDP 从站复用 `ModbusTcpFrame` 解/组报文，断言协议 id 0、单元号、PDU、**一条数据报装整帧**；用例自带 10 s 守卫，分帧若退化成 TCP 式先读头再读 body 会快速判负而不是拖满 180 s |
 | `modbus-profile/*` | 23 | Modbus 厂商地址映射（设备标签 `profile`，8 档）：表级/文法/拒绝 15 条（各厂商基址、分段区、八进制、位/字按 `DataType` 分叉、未确认区拒绝、未知区消息列出支持集合）、标签与单例键 2 条（`labels.profile` → 档位；拼错 → `Unsupported` 且列合法值）、内置从站回环 6 条（`D100`/`X10`/`Y10` 读写、字内位按位读、字内位写被拒、AS300 `X1` 输入字 vs `X1.3` 离散位、坏地址落 `DataTypeError` 不拖垮整轮、AM `MD` 双字与 `MX` 字节内位）；帧层零改动、协议数仍 20 |
 | `a1e/*` | 28 | 三菱 A 兼容 1E 二进制：16 条报文级（字读/位读/字写/位写黄金帧对到 SH-080008-AB 第 18 章、`00H` = 256 点、无长度字段的收帧计划、`5BH`+异常码与未知端码保留原值、2 字节软元件表与老世代缺失区、位/字单位错配拒绝）、12 条主站↔内置 1E 从站回环（探活、字/位读、`.bit`、写后读回、正好 256 点一帧、300 点切窗、257 点单点失败、3E 标签被拒、PC 号错误、帧代际进单例键）；协议数 20 → 21 |
+| `1c/*` | 35 | 三菱计算机链接 1C（串行 ASCII 格式 1）：25 条报文级（字读/位读/字写/位写/定时器读黄金帧对到 SH-080008-AB 第 17 章、`00` = 256 点、三型回包定长 `ACK`5/`NAK`7/`STX` 按点数、和校验不含 `ENQ`/`STX` 含 `ETX`、`X/Y/B/W` 十六进制编号、`TN010` 三位编号、特殊区、窗口 256/160/64/64）、10 条主站↔内置 1C 从站 pty 回环（探活、字/位读、`X:10` 十六进制点、写后读回、写位、`D:100.3` 读-改-写两帧、130 字切三窗、静默总线超时、站号回显不符被驱动拒绝）；协议数 21 → 22 |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
 | `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
 | `fins/*` | 36 | 欧姆龙 FINS：14 条 codec/地址纯函数（区名↔区代码字/位两套、地址越界拒绝、

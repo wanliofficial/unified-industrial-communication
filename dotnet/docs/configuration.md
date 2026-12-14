@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -111,6 +111,10 @@
 
 RTU/ASCII 主站按 3.5 个字符时间做帧间静默（9600 bps 约 4 ms；>19200 bps 按规范
 固定 1.75 ms）。静默挂在物理串口上，同一根 RS-485 上多台从站交替发请求时也成立。
+
+**一个物理串口只挂一种驱动**：Modbus RTU/ASCII 与三菱 1C 的串口总线是两份独立实现
+（各自的引用计数、事务互斥与帧间隔），同一 `serial.port` 不能同时被 Modbus 与 1C 使用；
+需要两种就在配置里分两个口。
 
 ### S7 通道
 
@@ -428,6 +432,73 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
 **端码**：`00H` 正常；`5BH` 后跟 1 字节异常码，手册写明的 `10H` 是 PC 号错误（落
 `address_error`）；其余非零码 → `protocol` 并保留两位十六进制原值——1E 章不列完整码表，
 现场据此查所用模块的手册。边界与不支持项见 [protocol-status.md](protocol-status.md) §2.5。
+
+### 三菱计算机链接 1C 通道（主站，串口）
+
+`protocol: "mitsubishi-1c"` 表示走**计算机链接 1C 帧（格式 1，ASCII）**——FX3U-232-BD /
+FX3U-485-BD / FX3U-232ADP、QJ71C24 这类串行通信模块的「计算机链接」口用它。`transport`
+**只接受 `serial`**；写 `tcp`/`udp` 会在创建期报 `Unsupported`（1C 是串行模块的帧格式，
+以太网模块说的是 3E/4E）。规格见 SH-080008-AB 第 17 章。
+
+```json
+{
+  "id": "fx-1c-1",
+  "name": "FX3U 计算机链接",
+  "protocol": "mitsubishi-1c",
+  "transport": "serial",
+  "serial": {
+    "port": "/dev/ttyUSB0",
+    "baud": 9600,
+    "dataBits": 7,
+    "parity": "even",
+    "stopBits": "one",
+    "readTimeoutMs": 500
+  }
+}
+```
+
+串口参数**不强制、不改写**：配置里写什么就用什么。手册常见组合是 **9600 7E1**，但模块侧
+可另设，网关只按配置打开端口。
+
+1C 的站参数与 3E 不同，`labels` 只认三个键（都必须是十进制、`0x` 前缀或 `h` 后缀）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `stationNo` | `0` | 本站站号 `00H`–`1FH`（0–31）；全局 `FFH` 不支持（设备读写用不到） |
+| `pcNo` | `0xFF` | PC 号：`0xFF` 本站、`0x01`–`0x78` 其它站、`0x7D` 指定控制站、`0x7E` 当前控制站 |
+| `messageWait` | `0` | 消息等待，`0`–`15`，单位 10 ms |
+
+`networkNo` / `ioNo` / `monitorTimer` 在 1C 上**不存在**，出现即创建失败并点名该删的标签——
+和 1E 同一条理由：静默丢掉会让现场以为跨网/定时器生效了。
+
+软元件表（ACPU 通用命令，码 1–2 字符 + 编号）：
+
+| 类别 | 软元件 | 编号基数 |
+|---|---|---|
+| 字 | `TN` / `CN` / `D` / `W` / `R`（`D` 另有 `9000`–`9255` 特殊寄存器） | `W` 十六进制，其余十进制 |
+| 位 | `X` / `Y` / `M` / `L` / `S` / `F` / `B` / `TS` / `TC` / `CS` / `CC`（`M` 另有 `9000`–`9255` 特殊继电器） | `X/Y/B` 十六进制，其余十进制 |
+
+**编号基数按软元件分流**：`X/Y/B/W` 的编号是十六进制，裸写即十六进制（`X:10` 是
+`X0010H` = 第 16 点，不是第 10 点）；其余是十进制，写成 `M:1F` 会被拒（不静默当别的数）。
+定时器/计数器（`TN/CN/TS/TC/CS/CC`）编号只有 **3 位**（`0`–`255`），其余 4 位。`addressName`
+形状 `<device>:<number>[.bit]` 与 3E 一致（`D:100`、`D:100.3`、`X:10`）。字软元件的 `.bit`
+写仍是读-改-写（`WR` 1 字 → 改位 → `WW` 1 字），非原子。
+
+**每帧上限**（附录 5）：位读 `BR` 256 点、位写 `BW` 160 点、字读 `WR` 64 字、字写 `WW` 64 字
+——读与写的位上限不同（与 3E 的 480/3584 也不同），窗口按这四个数自动切。点数写 2 位
+十六进制，`00` 表示 256。位软元件的字单位访问（把 M 区当 16 点一字批量读）本版不做，配置
+成位区非 bool 会在分类阶段报 `address_error`。
+
+**帧与校验**：请求 `ENQ` + 站号 + PC 号 + 命令 + 消息等待 + 软元件 + 点数 + [写数据] + 和校验；
+响应 `ACK`（写成功，定长 5）、`NAK`（定长 7，带 2 位错误码）、`STX … ETX`（读成功，带数据）。
+和校验从站号算起，**不含 `ENQ`/`STX`、含 `ETX`、不含自身**。`NAK` 的错误码**原样保留在消息里**
+（码表在所用通信模块的手册，网关不猜语义）。
+
+**串口按口独占**：1C 的串口总线（引用计数 + 事务互斥 + 3.5 字符帧间隔）与 Modbus RTU 的总线
+是两份独立实现，**同一物理口不能同时挂 Modbus RTU 与 1C**。需要两种协议就分两个口。
+
+`uic sim` **不提供 1C 从站**（模拟器没有串口监听，Modbus RTU 也没有）；仓内 1C 回环用例跑在
+测试的伪终端上。完整边界与不支持项见 [protocol-status.md](protocol-status.md) §2.5。
 
 ### 基恩士 MC 通道（主站）
 
@@ -1034,7 +1105,9 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 `.bit`，位软元件只能按 `bool` 读，两者配错都在组帧前报 `address_error`。
 `protocol: "mitsubishi-a1e"` 的形状完全相同，只是 `area` 取 A 系列世代的表
 （字 `D`/`W`/`R`/`TN`/`CN`，位 `X`/`Y`/`M`/`L`/`S`/`F`/`B`/`TS`/`TC`/`CS`/`CC`），
-单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」。
+单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」。`protocol: "mitsubishi-1c"` 也复用同一
+`area:offset[.bit]` 形状，但编号基数按软元件分流（`X/Y/B/W` 十六进制，其余十进制），
+软元件表、串口参数与单帧上限见前文「三菱计算机链接 1C 通道」。
 
 #### OPC UA 的 NodeId
 

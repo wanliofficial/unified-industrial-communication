@@ -10,8 +10,14 @@
 > 当前形态见 `architecture.md` 与 `implementation-notes.md`。
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
-> `IDaq` 自研落地，当前共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
-> 矩阵见 §3.4。
+> `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
+> 矩阵见 §3.4（其后 1C 落地，现为 22 个，见下条）。
+>
+> **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
+> 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
+> `X/Y/B/W` 十六进制编号、读写上限 256/160/64/64），P0 Part B 原定的 FX 编程口由它替代
+> （FX 编程口的私有地址换算厂商手册没有章节，1C 有完整规格）；只走串口，串口总线与 Modbus 各自
+> 独立（同一物理口不能混挂）。内置从站只在 pty 回环里用，`uic sim` 无串口监听；证据 `1c/*` 35 条。
 >
 > **P1 第二步（2026-12）**：MC 3E 按「编码 × 软元件表」拆层，同一帧层再解锁基恩士 MC
 > （二进制 / ASCII）与松下 MC，协议数 17 → 20；日系两家的状态由此从 ❌ 转 ◐。
@@ -39,7 +45,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（21 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（22 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -56,6 +62,7 @@
 | `keyence-mc-3e-ascii` | Master | tcp | register（软元件名） | 自研，KEYENCE 表 + ASCII 编码（表与编码两维正交） |
 | `panasonic-mc-3e` | Master | tcp | register（软元件名） | 自研，FP7 表（DT/LD…，12 项）；位区写 `R:10.0xA` 折成绝对位 170，位区只做 bool |
 | `mitsubishi-a1e` | Master | tcp | register（软元件名） | 自研，A 兼容 1E 二进制帧：请求/响应都没有长度字段、软元件码 2 字节 ASCII、每帧 256 点；位/字打包与逐点解码复用 3E |
+| `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1，ASCII）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
 | `fins` | Master | tcp, udp | register | 自研，同一 `fins` 按 `transport` 走 FINS/TCP 或 FINS/UDP；0101/0102 字/位读写、连续地址合并成窗 |
 | `ads` | Master | tcp | symbol | 自研，AMS/TCP 符号名 → 句柄 → 值；ReadWrite / ReadState / ReadDeviceInfo，`0x711` 自愈 |
@@ -86,7 +93,7 @@
 
 | Snet 包 | 协议 | 你当前 | 桥接难度 / 备注 |
 |---|---|---|---|
-| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）与 A 兼容 1E 二进制 | 低-中：只剩 UDP/4E、FX 串行/FX Links、1E ASCII/A1E/A3C/A4C 等变体 |
+| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制与计算机链接 1C | 低-中：只剩 UDP/4E、FX 串行、1E ASCII/A1E/A3C/A4C 等变体 |
 | `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 | 中：缺 S7-200 的 PPI、FetchWrite、S7Plus（1200/1500 优化协议） |
 | `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址） | 中：缺 Micro800（MicroCip）、DF1 串口 |
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP） | 中：缺 HostLink / HostLink C-Mode、Omron CIP |
@@ -113,7 +120,7 @@
 - **IEC 60870-5-104 从站纯函数 handler**：Snet 主要做 104 主站/被动监视，你有「model/handler/server」
   分层的从站，能逐帧断言（S 帧结束标记、COT=47 否定确认等）。
 - **MQTT 南向**（主题过滤 + JSON 字段提取）：Snet 的 `Snet.Mqtt` 是完整 broker，模型完全不同。
-- **内置从站 / 模拟器**：你有 `virtual` 驱动 + Modbus/S7/MC 3E/BACnet/FINS/ADS/IEC104 内置从站用于回环测试。Snet 有 `Sim` 虚拟地址，但形态不同。
+- **内置从站 / 模拟器**：你有 `virtual` 驱动 + Modbus/S7/MC 3E/BACnet/FINS/ADS/IEC104 内置从站用于回环测试（1C 从站只跑在测试的 pty 上，`uic sim` 没有串口监听）。Snet 有 `Sim` 虚拟地址，但形态不同。
 
 ### 3.4 当前缺口全量矩阵（2026-12 对齐 `docs.snet.cn/protocols`）
 
@@ -125,7 +132,7 @@
 | 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | Micro800、DF1 串口 |
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
-| 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制均已落地；缺 UDP/4E、FX Serial/Links、1E ASCII、A1E、A3C、A4C、MC R |
+| 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制、计算机链接 1C（格式 1）均已落地；缺 UDP/4E、FX Serial 编程口、FX Links 格式 4、1E ASCII、A1E、A3C、A4C、MC R |
 | 日系 PLC | 欧姆龙 Omron | ◐ | HostLink / HostLink C-Mode、Omron CIP |
 | 日系 PLC | 基恩士 Keyence | ◐ | MC 二进制 / ASCII 已落（`keyence-mc-3e` / `-ascii`）；缺旧 KV 单值（TCP 8501）、Nano Upper Link、DL-EN1、SR-2000 |
 | 日系 PLC | 安川 Yaskawa | ❌ | Memobus TCP/UDP |
@@ -152,11 +159,12 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 21 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 22 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上（三菱/欧姆龙/基恩士/松下/倍福式的「一页不少」只倍福），其余仍缺；
 > 变体级缺口集中在已覆盖的 6 个厂商（西门子/三菱/罗克韦尔/欧姆龙/基恩士/松下）——
-> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E、Modbus 的 8 档厂商地址映射
-> 已全部补齐，不再算缺口（其中的 1E 是新协议名，故协议数 21；`profile` 仍只是设备标签）。
+> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E、计算机链接 1C（FX Links 格式 1）、
+> Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口（其中的 1E/1C 是新协议名，故协议数 22；
+> `profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：
@@ -190,6 +198,6 @@
 
 ## 7. 建议的下一步（二选一，都还不动代码）
 
-1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Omron` 的 FINS，或 `Snet.Driver` 里的电表规约 DLT645/CJT188），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。**不要再用 `Snet.Mitsubishi` 当例子**——MC 3E 已自研落地并有用例覆盖，它恰好证明了「自研一个变体」比桥接一个 47 包框架更可控；剩余缺口是 Delta/Inovance/XinJE 等全新厂商、基恩士/松下的非 MC 变体、三菱的 FX/1E ASCII/A3C/A4C 老变体、
+1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Omron` 的 FINS，或 `Snet.Driver` 里的电表规约 DLT645/CJT188），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。**不要再用 `Snet.Mitsubishi` 当例子**——MC 3E / 1E / 1C 已自研落地并有用例覆盖，它恰好证明了「自研一个变体」比桥接一个 47 包框架更可控；剩余缺口是 Delta/Inovance/XinJE 等全新厂商、基恩士/松下的非 MC 变体、三菱的 FX/1E ASCII/A3C/A4C 老变体、
 以及仪表规约这些（清单见 §3.4）。
 2. **先定清单**：先明确你到底缺哪几个协议，用第 3 节的增量表对齐，再决定 A/B/C。
