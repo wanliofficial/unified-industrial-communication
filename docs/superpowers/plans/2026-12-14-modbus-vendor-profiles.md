@@ -250,12 +250,13 @@ private (List<PointRef> Points, List<(string Id, string Error)> Failed) CollectP
 | 用例 | 播种 / 断言 |
 |---|---|
 | `modbus-profile/delta_dvp_round_trip` | `SeedHolding(4196, 1234)`、`SeedDiscrete(1032, true)`、`SeedCoils(1288, true, false)`；`D100` 读 1234、`X10` 读 true、`Y10` 写后读回 |
-| `modbus-profile/delta_dvp_bit_write` | `SeedHolding(4196, 0x0004)`；写 `D100.3 = true` → 从站寄存器变 `0x000C`（只翻 bit3） |
+| `modbus-profile/delta_dvp_bit_read` | `SeedHolding(4196, 0x0008)`；`D100.3` 读 true、`D100.2` 读 false（只取指定位） |
+| `modbus-profile/delta_dvp_bit_write_rejected` | 写 `D100.3` 被拒绝（消息点名只支持线圈写），从站寄存器不变 |
 | `modbus-profile/as300_x_y_words` | `SeedInput(32769, 7)`、`SeedDiscrete(24595, true)`、`SeedHolding(40961, 9)`；`X1` 读 7、`X1.3` 读 true、`Y1` 读 9 |
 | `modbus-profile/bad_address_is_point_quality` | 同一 `ReadAsync` 里 `D100`（好）+ `Z0`（坏）：好点 Normal 且值对、坏点 `DataTypeError`、`Status == true`（整轮不失败） |
-| `modbus-profile/am_md_mx_round_trip` | `SeedHolding(200, 0x0001, 0x0002)`、写 `MX101.3` 后读回：`MD100` = 0x00010002、`MX101.3` 只翻寄存器 50 的 bit 11 |
+| `modbus-profile/am_md_mx_read` | `SeedHolding(200, 0x0001, 0x0002)`、`SeedHolding(50, 0x0800)`；`MD100` = 0x00010002、`MX101.3` = true |
 
-**扰动**：`CollectPoints` 坏点改成 `throw` → `bad_address_is_point_quality` 失败；`TryNormalize` 结果不回填 `AddressName` → 5 条回环全失败；`WriteAsync` 不做归一化 → `delta_dvp_bit_write` 失败。
+**扰动**：`CollectPoints` 坏点改成 `throw` → `bad_address_is_point_quality` 失败；`TryNormalize` 结果不回填 `AddressName` → 5 条回环全失败；`WriteAsync` 不做归一化 → `as300_x_y_words` 失败。
 
 **验证**：构建退出 0 → `--filter modbus-profile/` 22 条绿（17+5）→ 3 次扰动 → 再跑 `--filter loopback/` 20 条确认无回归。
 

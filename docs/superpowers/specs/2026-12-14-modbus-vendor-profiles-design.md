@@ -30,8 +30,8 @@
   - `ModbusBasics` 增 `Profile`；`From` 读 `device.Label("profile")`；参与单例键。
   - `ModbusDaq` 在「收集点位」与「写点位」两处做归一化：厂商文本 → 标准 `area:offset[.bit]`，
     其余路径（`BuildWindows` / codec / 分帧）零改动。
-- 测试：`tests/Uic.Tests/Modbus/ModbusProfileTests.cs`（表级 + 文法 + 拒绝），
-  `tests/Uic.Tests/Modbus/ModbusProfileLoopbackTests.cs`（内置 Modbus 从站回环）。
+- 测试：`tests/Uic.Tests/Modbus/ModbusProfileTests.cs`（表级 + 文法 + 拒绝 + 标签）与
+  `tests/Uic.Tests/Modbus/ModbusProfileLoopbackTests.cs`（内置 Modbus 从站回环），共 23 条。
 - 文档：`protocol-status.md`、`configuration.md`、`plc-vendor-gap-assessment.md`、
   `snet-integration-assessment.md`、`requirements-traceability.md`、`testing.md`、
   `implementation-notes.md`。
@@ -48,7 +48,10 @@
 - **逐点站号覆盖** `s=2;D100`、`data=`/`len=`/`bcd=` 等地址段：本驱动不支持
   （站号是设备级 `unitId`），出现即**明确报错**，不静默忽略。
 - **16 位物理地址以外的扩展命令**（信捷 `D≥20480` 走内部命令、汇川 `SD` 扩展 FC0x33）。
-- 位区的「字读」（把 16 个 `X` 当一个字批量读）——与 MC 的取舍一致。
+- **位区的「字读」**（把 16 个 `X` 当一个字批量读）——与 MC 的取舍一致。
+- **字内位（`D100.3`）的写入**：Modbus 没有「位写保持寄存器」的功能码，写位必须
+  「读整字 → 改位 → 写回」。本版**只做读**（读字取位），写会在编码阶段被拒绝并点名
+  「只支持线圈写」；读改写要引入新的驱动级事务，等有现场需求再做。
 - 台达 AS 系列 `E`/`HC` 的**位**访问以外的对象宽度校验（型号相关，交给端码）。
 
 ## 2. 厂商事实与置信度
@@ -305,7 +308,7 @@ H3U 的 `X` 在厂商页里就是 FC1（不是 FC2），因此归 `coil`；「�
 | `profile` 未设 + `holding:100` | 现状，逐字节不变（回归闸门） |
 | `profile: delta-dvp` + `holding:100` | 标准文法，原样（**不**做 D 区换算） |
 | `profile: delta-dvp` + `D100` | `holding:4196` |
-| `profile: delta-dvp` + `D100.3` + `Bool` | `holding:4196.3`（读字取位；写是读改写） |
+| `profile: delta-dvp` + `D100.3` + `Bool` | 读 `holding:4196.3`（读字取位）；**写被拒绝**（不实现字内位读改写） |
 | `profile: delta-dvp` + `D100.3` + `Int16` | 拒绝：`.位号` 只对 Boolean 有意义 |
 | 未知 profile 值（`delta-dvp ` 拼错） | 设备创建失败，消息列出 8 个合法值 |
 
@@ -340,7 +343,7 @@ profile 是设备标签，不是协议名。
   「一设备一会话」的模型；要换站就建设备。
 - **AM 的 `MB` 偶数限制**：奇数起点明确拒绝（不是静默取整），因为取整会读到相邻字节。
 
-## 5. 测试计划（+20 条）
+## 5. 测试计划（+23 条）
 
 | 组 | 用例 | 钉住什么 |
 |---|---|---|
@@ -360,10 +363,11 @@ profile 是设备标签，不是协议名。
 | 文法 | `modbus-profile/word_bit_requires_type` | AS300 `X1` + Bool 拒绝（必须写数值类型）；`X1.3` + Int16 拒绝 |
 | 兼容 | `modbus-profile/standard_syntax_passthrough` | profile 设备上 `holding:100` / `file:1:0` 解析结果与无 profile 完全相同 |
 | 回环 | `modbus-profile/delta_dvp_round_trip` | 从站播种 4196/1032/1288 → `D100`/`X10`/`Y10` 值正确 |
-| 回环 | `modbus-profile/delta_dvp_bit_write` | 写 `D100.3` 只翻 bit3，读回整字其余位不变 |
+| 回环 | `modbus-profile/delta_dvp_bit_read` | 预置 `0x0008` → `D100.3` 读 true、`D100.2` 读 false |
+| 回环 | `modbus-profile/delta_dvp_bit_write_rejected` | 写 `D100.3` 被拒绝（只支持线圈写），从站寄存器不变 |
 | 回环 | `modbus-profile/as300_x_y_words` | `X1`（输入字）与 `X1.3`（离散位）同时读；`Y1` 写保持寄存器 |
 | 回环 | `modbus-profile/bad_address_is_point_quality` | 同轮「1 好 + 1 坏」：好点 Normal、坏点 DataTypeError，整轮不失败 |
-| 回环 | `modbus-profile/am_md_mx_round_trip` | `MD100` 读写 32 位、`MX101.3` 读写位 11 不影响相邻位 |
+| 回环 | `modbus-profile/am_md_mx_read` | `MD100` 读 32 位（200–201）、`MX101.3` 读保持寄存器 50 的 bit 11 |
 
 **独立扰动**（每条改坏一次 → 只跑相关用例确认 FAIL → 还原）：
 

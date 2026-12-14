@@ -103,13 +103,19 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
     public override async Task<SnetData.OperateResult> ReadAsync(
         SnetData.Address address, CancellationToken token = default)
     {
-        var points = CollectPoints(address);
+        var result = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
+        var (points, failed) = CollectPoints(address);
+
+        // 厂商地址换算失败（未知软元件 / 越界 / 位号语义不对）是**坏点位**，不是链路故障：
+        // 先逐点标坏，剩余好点照常建窗口。若在这里抛异常，一个写错的地址会把整轮采集
+        // 变成失败，进而触发熔断——那比「一个点坏」严重得多。
+        foreach (var (id, error) in failed)
+            result[id] = Bad(id, SnetEnum.QualityType.DataTypeError, error);
+
         if (points.Count == 0)
-            return SnetData.OperateResult.CreateSuccessResult(
-                "ok", new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal));
+            return SnetData.OperateResult.CreateSuccessResult("ok", result);
 
         var windows = BuildWindows(points);
-        var result = new ConcurrentDictionary<string, SnetData.AddressValue>(StringComparer.Ordinal);
 
         string? linkError = null;
         var linkFailures = 0;
@@ -175,6 +181,20 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
                 // 用这次请求的地址名覆盖 Id：1c 起点位配置的协议地址名会与内部 Id 分家。
                 var point = write.Point with { Id = name };
 
+                // 厂商 profile 只在这一层存在：把 D100 / MW100 归一化成 area:offset[.bit]，
+                // 帧层（EncodeWrite → 功能码/位读写）一个字节都不用知道厂商名。
+                if (_basics.Profile != ModbusProfile.None)
+                {
+                    if (!ModbusAddress.TryNormalize(_basics.Profile, point.AddressName, point.DataType,
+                            out var normalized, out var addressError))
+                    {
+                        result[name] = Bad(name, SnetEnum.QualityType.DataTypeError, addressError);
+                        continue;
+                    }
+
+                    point = point with { AddressName = normalized! };
+                }
+
                 var value = DaqSession.ToDataValue(write.Value, point.DataType)
                             ?? throw new DriverException(ErrorKind.Internal, "modbus", "write",
                                 "write value is empty");
@@ -231,18 +251,39 @@ public sealed class ModbusDaq : DaqAbstract<ModbusDaq, ModbusBasics>
     /// <summary>
     /// 从 <c>AddressExtendParam</c> 取回完整点位。取不到的点（例如调用方只用
     /// <c>AddressName</c> 构造了 Address）不猜、也不发帧，由上层看到「无数据」。
+    ///
+    /// 配了厂商 <c>profile</c> 时在这里把 <c>D100</c> 之类的文本归一化成
+    /// <c>holding:4196</c>：只改 <see cref="PointRef.AddressName"/>（驱动私有地址文本），
+    /// <see cref="PointRef.Id"/> 与回显都不动。换算失败**不抛**——收进 <c>failed</c>，
+    /// 由调用方逐点标坏，避免一个错地址把整轮采集变成链路失败。
     /// </summary>
-    private static List<PointRef> CollectPoints(SnetData.Address address)
+    private (List<PointRef> Points, List<(string Id, string Error)> Failed) CollectPoints(
+        SnetData.Address address)
     {
         var points = new List<PointRef>(address.AddressArray.Count);
+        var failed = new List<(string, string)>();
 
         foreach (var details in address.AddressArray)
         {
-            if (details.AddressExtendParam is PointRef point)
-                points.Add(point with { Id = details.AddressName ?? point.Id });
+            if (details.AddressExtendParam is not PointRef point) continue;
+
+            var candidate = point with { Id = details.AddressName ?? point.Id };
+
+            // 未配 profile 时**不重写**地址文本：既有配置的行为（含错误消息与解析时机）逐字节不变。
+            if (_basics.Profile == ModbusProfile.None)
+            {
+                points.Add(candidate);
+                continue;
+            }
+
+            if (ModbusAddress.TryNormalize(_basics.Profile, candidate.AddressName, candidate.DataType,
+                    out var normalized, out var error))
+                points.Add(candidate with { AddressName = normalized! });
+            else
+                failed.Add((candidate.Id, error!));
         }
 
-        return points;
+        return (points, failed);
     }
 
     /// <summary>
