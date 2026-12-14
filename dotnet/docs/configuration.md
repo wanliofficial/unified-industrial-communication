@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -380,6 +380,54 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
 用的那套）里的 `mc-1` 设备直连二进制口，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
 运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
 端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
+
+### 三菱 A 兼容 1E 通道（主站）
+
+`protocol: "mitsubishi-a1e"` 表示走 **A 兼容 1E 帧（二进制）**——QJ71E71-100、FX3U-ENET 这类
+只认 1E 的老端口用它，`transport` 仍是 `tcp`，端口同样默认 **5000**。1E 只有二进制，
+没有 ASCII 形态，所以不存在 `mitsubishi-a1e-ascii`。
+
+```json
+{
+  "id": "mc-a1e-1",
+  "name": "三菱 A 兼容 1E",
+  "protocol": "mitsubishi-a1e",
+  "transport": "tcp",
+  "host": "192.168.1.60",
+  "port": 5000
+}
+```
+
+1E 的帧头里**没有网络号、I/O 号、目标站号**，所以设备 `labels` 只认两个键，且都必须是
+十进制、`0x` 前缀或 `h` 后缀（裸写 `FF` 会被拒）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `pcNo` | `0xFF` | PC 号 / 访问目标站：`0xFF` 本站，`01–40` 其它站（0 与 >`0x40` 会收到 PC 号错误） |
+| `monitorTimer` | `0x0010` | 监视定时器，单位 250 ms（默认 4 s） |
+
+从 3E 配置抄过来的 `networkNo` / `ioNo` / `stationNo` 会让驱动**创建失败**并点名该删哪个标签——
+静默丢掉会让现场以为跨网访问生效了，实际一直打的是本站。
+
+软元件表是 A 系列世代的子集（码是 2 字节 ASCII）：
+
+| 类别 | 软元件 |
+|---|---|
+| 字 | `D` / `W` / `R` / `TN` / `CN` |
+| 位 | `X` / `Y` / `M` / `L` / `S` / `F` / `B` / `TS` / `TC` / `CS` / `CC` |
+
+`L` / `S` 与 `M` 同码（手册要求「L100 按 M100 指定」）。`ZR` / `SD` / `SM` / `SW` / `Z` / `V` /
+`DX` / `DY` / `SB` 在 1E 里不存在，配置了会在组帧前报 `address_error`；特殊继电器/寄存器
+按手册写 `M:9000` / `D:9000`。`addressName` 形状与 3E 相同（`D:100`、`D:100.3`、`M:0`）。
+
+**每帧上限是 256 点**（点数字段只有 1 字节，`00H` 表示 256），读/写、字/位都是这个数：
+超过 256 字的数组点无法切窗，会在发帧前标 `address_error` 并点名上限。位/字打包与 3E
+完全一致（位 2 点/字节、首点在高 4 位；字每点线上小端），所以 `byteOrder` 与 `.bit` 语义
+照搬上一节。
+
+**端码**：`00H` 正常；`5BH` 后跟 1 字节异常码，手册写明的 `10H` 是 PC 号错误（落
+`address_error`）；其余非零码 → `protocol` 并保留两位十六进制原值——1E 章不列完整码表，
+现场据此查所用模块的手册。边界与不支持项见 [protocol-status.md](protocol-status.md) §2.5。
 
 ### 基恩士 MC 通道（主站）
 
@@ -984,6 +1032,9 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 软元件名**（`D`/`W`/`M`/`X`…），`offset` 是该软元件的编号。软元件表、字/位规则、位号范围
 （0..15）与 `.bit` 读-改-写语义见前文「三菱 MC 3E 通道」；字软元件的 `bool` 点位必须带
 `.bit`，位软元件只能按 `bool` 读，两者配错都在组帧前报 `address_error`。
+`protocol: "mitsubishi-a1e"` 的形状完全相同，只是 `area` 取 A 系列世代的表
+（字 `D`/`W`/`R`/`TN`/`CN`，位 `X`/`Y`/`M`/`L`/`S`/`F`/`B`/`TS`/`TC`/`CS`/`CC`），
+单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」。
 
 #### OPC UA 的 NodeId
 
