@@ -1,3 +1,4 @@
+using Uic.Domain;
 using Uic.Driver;
 using Uic.Driver.Modbus;
 
@@ -28,6 +29,8 @@ internal static class ModbusProfileTests
         tests.Add(new TestCase("modbus-profile/megmeet_table", MegmeetTable));
         tests.Add(new TestCase("modbus-profile/megmeet_rejects", MegmeetRejects));
         tests.Add(new TestCase("modbus-profile/octal_and_unknown_area", OctalAndUnknownArea));
+        tests.Add(new TestCase("modbus-profile/device_label_selects_profile", DeviceLabelSelectsProfile));
+        tests.Add(new TestCase("modbus-profile/unknown_profile_fails_fast", UnknownProfileFailsFast));
     }
 
     private static Task ProfileNames(TestContext t)
@@ -276,6 +279,69 @@ internal static class ModbusProfileTests
         t.Contains(error!, "supported:", "the rejection lists the supported areas");
 
         return Task.CompletedTask;
+    }
+
+    private static Task DeviceLabelSelectsProfile(TestContext t)
+    {
+        var (channel, device) = Setup("delta-dvp");
+        t.Equal(ModbusProfile.DeltaDvp, ModbusBasics.From(device, channel, ModbusLink.Tcp).Profile,
+            "the device label selects the profile");
+
+        var (channel2, device2) = Setup(null);
+        t.Equal(ModbusProfile.None, ModbusBasics.From(device2, channel2, ModbusLink.Tcp).Profile,
+            "no label keeps the standard syntax");
+
+        var (channel3, device3) = Setup("  ");
+        t.Equal(ModbusProfile.None, ModbusBasics.From(device3, channel3, ModbusLink.Tcp).Profile,
+            "a blank label keeps the standard syntax");
+
+        // profile 参与单例键：同一设备 id、不同 profile 不能复用同一个 DAQ。
+        var (channel4, _) = Setup(null);
+        var as300 = new Device { Id = device.Id, ChannelId = channel4.Id };
+        as300.Labels["profile"] = "delta-as300";
+
+        var dvpDaq = ModbusDaq.InstanceAsync(ModbusBasics.From(device, channel, ModbusLink.Tcp))
+            .GetAwaiter().GetResult();
+        var as300Daq = ModbusDaq.InstanceAsync(ModbusBasics.From(as300, channel4, ModbusLink.Tcp))
+            .GetAwaiter().GetResult();
+        t.Ok(!ReferenceEquals(dvpDaq, as300Daq), "different profiles are different singleton keys");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task UnknownProfileFailsFast(TestContext t)
+    {
+        var (channel, device) = Setup("delta");
+
+        var ex = t.Throws<DriverException>(
+            () => ModbusBasics.From(device, channel, ModbusLink.Tcp), "a typo cannot be ignored");
+        t.Equal(ErrorKind.Unsupported, ex.Kind, "a typo is an unsupported configuration");
+        t.Contains(ex.Message, "delta-dvp", "the message lists a valid value");
+        t.Contains(ex.Message, "megmeet-mc", "the message lists every valid value");
+
+        return Task.CompletedTask;
+    }
+
+    private static (Channel Channel, Device Device) Setup(string? profile)
+    {
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (profile is not null) labels["profile"] = profile;
+
+        return (
+            new Channel
+            {
+                Id = "ch-profile",
+                Protocol = "modbus-tcp",
+                Transport = "tcp",
+                Host = "127.0.0.1",
+                Port = 502,
+            },
+            new Device
+            {
+                Id = "dev-profile",
+                ChannelId = "ch-profile",
+                Labels = labels,
+            });
     }
 
     private static PointAddress Check(

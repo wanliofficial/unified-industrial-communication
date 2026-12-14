@@ -30,6 +30,15 @@ public sealed class ModbusBasics
     public ModbusLink Link { get; init; }
     public int UnitId { get; init; } = 1;
 
+    /// <summary>
+    /// 厂商地址映射档位（设备标签 <c>profile</c>）。<see cref="ModbusProfile.None"/> 表示
+    /// 不启用：<c>addressName</c> 走既有 <c>area:offset</c> 文法，行为与加 profile 之前逐字节一致。
+    ///
+    /// 必须参与单例键：同一条通道上「一台 DVP、一台 AS300」时，若 profile 不进比较，
+    /// 两台会复用同一个 <see cref="ModbusDaq"/>，点表就按第一台的换算表解释。
+    /// </summary>
+    public ModbusProfile Profile { get; init; } = ModbusProfile.None;
+
     public string? Host { get; init; }
     public int Port { get; init; }
 
@@ -47,6 +56,7 @@ public sealed class ModbusBasics
         DeviceId = device.Id,
         Link = link,
         UnitId = device.UnitId,
+        Profile = ModbusProfiles.Parse(device.Label("profile")),
         Host = channel.Host,
         Port = channel.Port,
         SerialPort = channel.Serial?.Port,
