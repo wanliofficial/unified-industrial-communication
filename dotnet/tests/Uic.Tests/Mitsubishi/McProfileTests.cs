@@ -14,7 +14,7 @@ internal static class McProfileTests
 {
     public static void Register(List<TestCase> tests)
     {
-        tests.Add(new TestCase("mc/profile_resolves_six_protocols", ResolvesSixProtocols));
+        tests.Add(new TestCase("mc/profile_resolves_seven_protocols", ResolvesSevenProtocols));
         tests.Add(new TestCase("mc/keyence_device_table", KeyenceDeviceTable));
         tests.Add(new TestCase("mc/panasonic_device_table", PanasonicDeviceTable));
         tests.Add(new TestCase("mc/panasonic_word_bit_maps_to_absolute", PanasonicWordBit));
@@ -22,7 +22,7 @@ internal static class McProfileTests
         tests.Add(new TestCase("mc/keyence_frames_are_identical_to_mitsubishi", FramesAreIdentical));
     }
 
-    private static Task ResolvesSixProtocols(TestContext t)
+    private static Task ResolvesSevenProtocols(TestContext t)
     {
         var expected = new (string Protocol, string Profile, McEncoding Encoding, McFrameKind Frame)[]
         {
@@ -33,6 +33,8 @@ internal static class McProfileTests
             ("panasonic-mc-3e", "panasonic", McEncoding.Binary, McFrameKind.Qna3E),
             // 1E 的编码也是二进制：只按「表 + 编码」反查会撞成 mitsubishi-mc-3e。
             ("mitsubishi-a1e", "mitsubishi-1e", McEncoding.Binary, McFrameKind.A1E),
+            // 1C 的编码也是二进制，且它的软元件码是 ASCII：帧代际是唯一能区分它的维度。
+            ("mitsubishi-1c", "mitsubishi", McEncoding.Binary, McFrameKind.Mc1C),
         };
 
         foreach (var (protocol, profile, encoding, frame) in expected)
@@ -74,9 +76,10 @@ internal static class McProfileTests
             () => McProtocols.ToProtocol(McProfiles.Panasonic, McEncoding.Ascii),
             "Panasonic has no ASCII dialect");
 
-        t.Equal(6, McProtocols.Names.Count, "six MC protocol ids are registered");
+        t.Equal(7, McProtocols.Names.Count, "seven MC protocol ids are registered");
         t.Ok(McProtocols.Names.Contains("keyence-mc-3e-ascii"), "the ASCII Keyence id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E id is listed");
+        t.Ok(McProtocols.Names.Contains("mitsubishi-1c"), "the computer link 1C id is listed");
 
         return Task.CompletedTask;
     }

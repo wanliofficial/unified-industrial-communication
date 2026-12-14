@@ -58,15 +58,47 @@ public sealed class MitsubishiBasics
     public byte Station { get; init; } = McConstants.DefaultStation;
     public ushort MonitorTimer { get; init; } = McConstants.DefaultMonitorTimer;
 
+    /// <summary>
+    /// 1C 的「消息等待」（0–15，单位 10 ms，p.345）。它占的是 3E 监视定时器在命令后面的
+    /// 那个位置，所以两个标签不能同时存在——<see cref="Guard1cLabels"/> 已经把
+    /// <c>monitorTimer</c> 拒掉。3E/1E 下恒为 0，不参与组帧。
+    /// </summary>
+    public int MessageWait { get; init; }
+
+    // 串口链路（只有 1C 用）。3E/1E 走 TCP，这几个字段为 null/默认值。
+    public string? SerialPort { get; init; }
+    public int Baud { get; init; } = 9600;
+    public int DataBits { get; init; } = 8;
+    public string Parity { get; init; } = "none";
+    public string StopBits { get; init; } = "one";
+    public int ReadTimeoutMs { get; init; } = 1000;
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
-    public McStation ToStation() => new(Network, Pc, IoModule, Station, MonitorTimer);
+    public McStation ToStation() => new(
+        Network, Pc, IoModule, Station,
+        Frame == McFrameKind.Mc1C ? (ushort)MessageWait : MonitorTimer);
 
     /// <summary>
-    /// 按帧代际选 codec。1E 只有二进制（见 <see cref="Mc1eCodec"/>），
-    /// 所以 <see cref="Encoding"/> 在 1E 下不参与选择——这也是它必须与帧代际分开的原因。
+    /// 按帧代际选 codec。1E 与 1C 都只有一种编码（见 <see cref="Mc1eCodec"/>/
+    /// <see cref="Mc1cCodec"/>），所以 <see cref="Encoding"/> 在它们下面不参与选择——
+    /// 这也是帧代际必须与编码分开的原因。
     /// </summary>
-    public IMcCodec Codec() => Frame == McFrameKind.A1E ? Mc1eCodec.Instance : McCodecs.For(Encoding);
+    public IMcCodec Codec() => Frame switch
+    {
+        McFrameKind.Mc1C => Mc1cCodec.Instance,
+        McFrameKind.A1E => Mc1eCodec.Instance,
+        _ => McCodecs.For(Encoding),
+    };
+
+    /// <summary>
+    /// 解析 <c>addressName</c>。1C 的编号基数**按软元件区分**（<c>X/Y/B/W</c> 十六进制），
+    /// 其余代际一律十进制，所以这里要分流；<c>AddressText</c> 本身不背这条规则。
+    /// </summary>
+    public PointAddress ParseAddress(string? addressName)
+        => Frame == McFrameKind.Mc1C
+            ? Mc1cAddress.Parse(addressName, Protocol)
+            : AddressText.Parse(addressName, Protocol);
 
     /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。越界/非法标签在构造期拒绝。</summary>
     public static MitsubishiBasics From(Device device, Channel channel)
@@ -75,23 +107,87 @@ public sealed class MitsubishiBasics
         var protocol = dialect.Protocol;
 
         if (dialect.Frame == McFrameKind.A1E) Guard1eLabels(device, protocol);
+        if (dialect.Frame == McFrameKind.Mc1C) Guard1cLabels(device, channel, protocol);
+        else if (channel.Serial is not null)
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                "only the computer link 1C frame runs over serial; 3E/1E are TCP-only " +
+                "(remove channel.serial or use protocol mitsubishi-1c)");
+
+        var serial = dialect.Frame == McFrameKind.Mc1C ? channel.Serial : null;
 
         return new()
         {
             DeviceId = device.Id,
             Host = channel.Host,
-            Port = ResolvePort(channel, protocol),
+            Port = serial is null ? ResolvePort(channel, protocol) : channel.Port,
             Profile = dialect.Profile,
             Encoding = dialect.Encoding,
             Frame = dialect.Frame,
             Protocol = protocol,
-            Network = (byte)ParseLabel(device, "networkNo", McConstants.DefaultNetwork, 0, 0xFF, protocol),
-            Pc = (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol),
-            IoModule = (ushort)ParseLabel(device, "ioNo", McConstants.DefaultIoModule, 0, 0xFFFF, protocol),
-            Station = (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 0xFF, protocol),
-            MonitorTimer = (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF, protocol),
+            Network = serial is null
+                ? (byte)ParseLabel(device, "networkNo", McConstants.DefaultNetwork, 0, 0xFF, protocol)
+                : (byte)0,
+            Pc = serial is null
+                ? (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol)
+                : (byte)Guard1cPc(device, protocol),
+            IoModule = serial is null
+                ? (ushort)ParseLabel(device, "ioNo", McConstants.DefaultIoModule, 0, 0xFFFF, protocol)
+                : (ushort)0,
+            Station = serial is null
+                ? (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 0xFF, protocol)
+                : (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 31, protocol),
+            MonitorTimer = serial is null
+                ? (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF, protocol)
+                : (ushort)0,
+            MessageWait = serial is null
+                ? 0
+                : ParseLabel(device, "messageWait", 0, 0, Mc1cConstants.MaxMessageWait, protocol),
+            SerialPort = serial?.Port,
+            Baud = serial?.Baud ?? 9600,
+            DataBits = serial?.DataBits ?? 8,
+            Parity = serial?.Parity ?? "none",
+            StopBits = serial?.StopBits ?? "one",
+            ReadTimeoutMs = serial?.ReadTimeoutMs ?? 1000,
             ConnectTimeout = channel.ConnectTimeout,
         };
+    }
+
+    /// <summary>
+    /// 1C 的站参数只有站号与 PC 号：**没有**网络号、I/O 号、目标站号，也没有监视定时器
+    /// （p.52 明写「1C frame and 1E frame do not have the setting of network No.」）。
+    /// 从 3E 配置抄过来的 <c>networkNo</c> 若被静默丢掉，现场会以为跨网访问生效了。
+    /// </summary>
+    private static void Guard1cLabels(Device device, Channel channel, string protocol)
+    {
+        foreach (var key in new[] { "networkNo", "ioNo", "monitorTimer" })
+        {
+            if (device.Label(key) is null) continue;
+
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                $"labels.{key} does not exist in a computer link 1C frame; " +
+                "1C has only stationNo (0..31), pcNo, and messageWait (0..15, 10 ms units)");
+        }
+
+        if (channel.Serial is null)
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                "the computer link 1C frame is a serial protocol; set channel.transport to \"serial\" " +
+                "and fill channel.serial");
+    }
+
+    /// <summary>
+    /// PC 号（p.52 的 Network No., PC No.）：<c>FF</c> 本站、<c>01</c>–<c>78</c> 其它站、
+    /// <c>7D</c> 指定的控制站、<c>7E</c> 当前运行的控制站。其余值（含 <c>00</c>）会让
+    /// 模块直接不回包——手册原话是「Specifying improper value may result in no response」。
+    /// </summary>
+    private static int Guard1cPc(Device device, string protocol)
+    {
+        var pc = ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol);
+
+        if (pc is McConstants.DefaultPc or 0x7D or 0x7E || pc is >= 0x01 and <= 0x78) return pc;
+
+        throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+            $"labels.pcNo must be 0xFF (host station), 0x01..0x78 (other station), 0x7D, or 0x7E, " +
+            $"got 0x{pc:X2}");
     }
 
     /// <summary>
@@ -158,9 +254,20 @@ public sealed class MitsubishiBasics
     {
         Id = DeviceId,
         Protocol = Protocol,
-        Transport = "tcp",
+        Transport = SerialPort is null ? "tcp" : "serial",
         Host = Host,
         Port = Port,
+        Serial = SerialPort is null
+            ? null
+            : new SerialOptions
+            {
+                Port = SerialPort,
+                Baud = Baud,
+                DataBits = DataBits,
+                Parity = Parity,
+                StopBits = StopBits,
+                ReadTimeoutMs = ReadTimeoutMs,
+            },
         ConnectTimeout = ConnectTimeout,
     };
 }

@@ -40,6 +40,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     private readonly MitsubishiBasics _basics;
     private readonly IMcCodec _codec;
     private IByteStream? _stream;
+    private McSerialBusLease? _bus;
     private bool _connected;
 
     public MitsubishiDaq() : this(new MitsubishiBasics()) { }
@@ -68,7 +69,8 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             // 产线设备状态，不可接受。读一个点即确认整条路径（分帧 + 端码 + 值解码）都通。
             var probe = _codec.BuildRead(
                 _basics.ToStation(), _basics.Profile.ProbeDevice, 0, 1, bits: false, protocol: Protocol);
-            await RoundTripAsync(probe, McWords.DataBytes(1, bits: false), token).ConfigureAwait(false);
+            await RoundTripAsync(probe, _codec.WireDataLength(1, bits: false), _basics.ToStation(), token)
+                .ConfigureAwait(false);
             _connected = true;
             return SnetData.OperateResult.CreateSuccessResult("on");
         }
@@ -277,11 +279,11 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
     private enum McAccessKind { Word, Bit, WordBit, Bad }
 
-    /// <summary>分类结果：访问形态 + **线上起点**（位区已折绝对位），坏点只带原因。</summary>
-    private readonly record struct McAccess(McAccessKind Kind, int Offset, string? Reason)
+    /// <summary>分类结果：访问形态 + **线上起点**（位区已折绝对位）+ 字内位号，坏点只带原因。</summary>
+    private readonly record struct McAccess(McAccessKind Kind, int Offset, int Bit, string? Reason)
     {
-        public static McAccess Ok(McAccessKind kind, int offset) => new(kind, offset, null);
-        public static McAccess Invalid(string reason) => new(McAccessKind.Bad, 0, reason);
+        public static McAccess Ok(McAccessKind kind, int offset, int bit = -1) => new(kind, offset, bit, null);
+        public static McAccess Invalid(string reason) => new(McAccessKind.Bad, 0, -1, reason);
     }
 
     /// <summary>
@@ -297,18 +299,22 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     {
         // 未知软元件名按点表问题处理：驱动层的其它分类错都落 DataTypeError，
         // 名字错没理由变成一次「设备异常」——它同样没发帧、也不该污染链路状态。
+        PointAddress address;
         McDeviceInfo device;
         try
         {
-            device = ResolveDevice(point.Address.Area!);
+            // 1C 的编号基数按软元件区分（X/Y/B/W 十六进制），不能走共用的
+            // AddressText.Parse——那会把 X:10 读成 X000A。
+            address = _basics.ParseAddress(point.AddressName);
+            device = ResolveDevice(address.Area!);
         }
         catch (DriverException ex)
         {
             return McAccess.Invalid(ex.Message);
         }
 
-        var hasBit = point.Address.Bit != -1;
-        var offset = point.Address.Offset;
+        var hasBit = address.Bit != -1;
+        var offset = address.Offset;
 
         if (device.IsBit)
         {
@@ -334,7 +340,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             try
             {
                 return McAccess.Ok(McAccessKind.Bit,
-                    _basics.Profile.BitIndex(offset, hasBit ? point.Address.Bit : -1));
+                    _basics.Profile.BitIndex(offset, hasBit ? address.Bit : -1));
             }
             catch (DriverException ex)
             {
@@ -347,7 +353,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             if (!hasBit)
                 return McAccess.Invalid(
                     $"{point.AddressName}: bool on word device {device.Name} requires a .bit suffix (e.g. {device.Name}:0.3)");
-            return McAccess.Ok(McAccessKind.WordBit, offset);
+            return McAccess.Ok(McAccessKind.WordBit, offset, address.Bit);
         }
 
         return McAccess.Ok(McAccessKind.Word, offset);
@@ -427,10 +433,10 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
         var frame = _codec.BuildRead(station, device, window.StartOffset, count, window.Bits, protocol: Protocol);
 
-        // 1E 的回包没有长度字段，只能按「这一窗要多少字节」推算；3E 忽略这个值
-        // （它自己的头里有长度），所以两条路共用一次调用。
-        var expected = McWords.DataBytes(count, window.Bits);
-        var response = await RoundTripAsync(frame, expected, token).ConfigureAwait(false);
+        // 1C 的回包没有长度字段，只能按「这一窗要多少**数据字符**」推算；3E/1E 的
+        // ResponseBodyLength 走头里的长度字段，此值只用于后续长度校验。
+        var expected = _codec.WireDataLength(count, window.Bits);
+        var response = await RoundTripAsync(frame, expected, station, token).ConfigureAwait(false);
         return _codec.ParseRead(response, count, window.Bits, protocol: Protocol);
     }
 
@@ -466,7 +472,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
             if (access.Kind == McAccessKind.WordBit)
             {
                 var word = McWords.ReadWord(slice);
-                var on = McWords.Bit(word, point.Address.Bit);
+                var on = McWords.Bit(word, access.Bit);
                 return new RawSample(point.Id, DataValue.Boolean(on), QualityType.Normal, null);
             }
 
@@ -483,7 +489,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
     private async Task WriteOneAsync(PointRef point, McAccess access, DataValue value, CancellationToken token)
     {
-        var device = ResolveDevice(point.Address.Area!);
+        var device = DeviceOf(point);
         var station = _basics.ToStation();
 
         if (access.Kind == McAccessKind.Bit)
@@ -492,14 +498,14 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
                 $"{point.AddressName}: bit write value is not boolean");
             var frame = _codec.BuildWrite(station, device, access.Offset, 1, bits: true,
                 new[] { McWords.PackSingleBit(on) }, protocol: Protocol);
-            var response = await RoundTripAsync(frame, expectedDataBytes: 0, token).ConfigureAwait(false);
+            var response = await RoundTripAsync(frame, expectedDataBytes: 0, station, token).ConfigureAwait(false);
             _codec.ParseWrite(response, protocol: Protocol);
             return;
         }
 
         if (access.Kind == McAccessKind.WordBit)
         {
-            await WriteWordBitAsync(point, value, station, token).ConfigureAwait(false);
+            await WriteWordBitAsync(point, access, device, value, station, token).ConfigureAwait(false);
             return;
         }
 
@@ -508,7 +514,7 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
         McWords.SwapInPlace(bytes);
         var frameW = _codec.BuildWrite(station, device, access.Offset,
             Math.Max(1, point.Length), bits: false, bytes, protocol: Protocol);
-        var responseW = await RoundTripAsync(frameW, expectedDataBytes: 0, token).ConfigureAwait(false);
+        var responseW = await RoundTripAsync(frameW, expectedDataBytes: 0, station, token).ConfigureAwait(false);
         _codec.ParseWrite(responseW, protocol: Protocol);
     }
 
@@ -519,16 +525,16 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     /// MC 写并发，风险可控；此处不锁设备其它连接，限制见《设计》§3.4。
     /// </summary>
     private async Task WriteWordBitAsync(
-        PointRef point, DataValue value, McStation station, CancellationToken token)
+        PointRef point, McAccess access, McDeviceInfo device, DataValue value,
+        McStation station, CancellationToken token)
     {
-        var device = ResolveDevice(point.Address.Area!);
-        var bit = point.Address.Bit;
+        var bit = access.Bit;
         var on = value.Bool ?? throw new DriverException(ErrorKind.Internal, Protocol, "write",
             $"{point.AddressName}: .bit write value is not boolean");
 
-        var readFrame = _codec.BuildRead(station, device, point.Address.Offset, 1, bits: false, protocol: Protocol);
+        var readFrame = _codec.BuildRead(station, device, access.Offset, 1, bits: false, protocol: Protocol);
         var readResponse = await RoundTripAsync(
-            readFrame, McWords.DataBytes(1, bits: false), token).ConfigureAwait(false);
+            readFrame, _codec.WireDataLength(1, bits: false), station, token).ConfigureAwait(false);
         var wordBytes = _codec.ParseRead(readResponse, 1, bits: false, protocol: Protocol);
         McWords.SwapInPlace(wordBytes); // 线上小端 → 大端寄存器序列
         var word = McWords.ReadWord(wordBytes);
@@ -539,12 +545,16 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 
         var payload = new byte[2];
         McWords.WriteWordLittleEndian(payload, next); // MC 线上小端
-        var writeFrame = _codec.BuildWrite(station, device, point.Address.Offset, 1, bits: false, payload,
+        var writeFrame = _codec.BuildWrite(station, device, access.Offset, 1, bits: false, payload,
             protocol: Protocol);
         var writeResponse = await RoundTripAsync(
-            writeFrame, expectedDataBytes: 0, token).ConfigureAwait(false);
+            writeFrame, expectedDataBytes: 0, station, token).ConfigureAwait(false);
         _codec.ParseWrite(writeResponse, protocol: Protocol);
     }
+
+    /// <summary>点位 → 软元件。1C 的编号基数按软元件区分，只有 <see cref="MitsubishiBasics.ParseAddress"/> 解析得对。</summary>
+    private McDeviceInfo DeviceOf(PointRef point)
+        => ResolveDevice(_basics.ParseAddress(point.AddressName).Area!);
 
     // ── 会话与分帧 ──────────────────────────────────────────────────────
 
@@ -554,7 +564,18 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
         if (_stream is { IsOpen: true }) return;
 
         await CloseStreamAsync().ConfigureAwait(false);
-        _stream = await ByteStreams.OpenAsync(_basics.ToChannel(), token).ConfigureAwait(false);
+
+        // 1C 是串行帧：串口按路径复用（一条 RS-485 上多台从站），事务互斥与帧间隔
+        // 都挂在总线上。3E/1E 走 TCP，各设备自己的流互不相干。
+        if (_basics.SerialPort is null)
+        {
+            _stream = await ByteStreams.OpenAsync(_basics.ToChannel(), token).ConfigureAwait(false);
+            return;
+        }
+
+        var lease = await McSerialBusTable.AcquireAsync(_basics.ToChannel()).ConfigureAwait(false);
+        _bus = lease;
+        _stream = lease.Stream;
     }
 
     /// <summary>
@@ -566,9 +587,38 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
     /// 期望的字节数（<paramref name="expectedDataBytes"/>）传进来，写帧传 0。
     /// </summary>
     private async Task<byte[]> RoundTripAsync(
-        byte[] request, int expectedDataBytes, CancellationToken token)
+        byte[] request, int expectedDataBytes, McStation station, CancellationToken token)
     {
-        var stream = _stream ?? throw DriverException.Connection(Protocol, "write", "connection is not open");
+        var bus = _bus;
+
+        // TCP（3E/1E）：一个设备一条流，不需要总线互斥。
+        if (bus is null)
+            return await ExchangeAsync(_stream, request, expectedDataBytes, station, token).ConfigureAwait(false);
+
+        // 串口（1C）：整条总线串行化，并保证与上一帧之间留够静默——半双工从站
+        // 靠它转身，少了这一步会随机丢首字节。
+        await bus.Mutex.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await bus.WaitFrameGapAsync(token).ConfigureAwait(false);
+            return await ExchangeAsync(bus.Stream, request, expectedDataBytes, station, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            bus.MarkFrameEnd();
+            bus.Mutex.Release();
+        }
+    }
+
+    /// <summary>
+    /// 一次「写请求 → 读回包」。回包长度完全交给 codec：
+    /// 3E/1E 读 9/2 字节头再按长度字段读剩余，1C 读 1 字节控制码再按请求点数读。
+    /// 站号回显只有 1C 有（3E/1E 的站参数是二进制且没有「回显」概念）。
+    /// </summary>
+    private async Task<byte[]> ExchangeAsync(
+        IByteStream? stream, byte[] request, int expectedDataBytes, McStation station, CancellationToken token)
+    {
+        if (stream is null) throw DriverException.Connection(Protocol, "write", "connection is not open");
 
         await stream.WriteAsync(request, token).ConfigureAwait(false);
 
@@ -583,12 +633,27 @@ public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
         var frame = new byte[_codec.HeaderLength + dataLength];
         Buffer.BlockCopy(header, 0, frame, 0, _codec.HeaderLength);
         Buffer.BlockCopy(rest, 0, frame, _codec.HeaderLength, dataLength);
+
+        if (_basics.Frame == McFrameKind.Mc1C)
+            Mc1cCodec.GuardEcho(frame, station, protocol: Protocol);
+
         return frame;
     }
 
     private async Task CloseStreamAsync()
     {
+        // 串口是共享总线：只还租约，不能 Dispose 底层流（其它从站还在用同一个 fd）。
+        var bus = Interlocked.Exchange(ref _bus, null);
         var stream = Interlocked.Exchange(ref _stream, null);
+
+        if (bus is not null)
+        {
+            try { await McSerialBusTable.ReleaseAsync(bus).ConfigureAwait(false); }
+            catch { /* 关闭期异常忽略：连接已经拆掉，报错也没有可恢复的动作 */ }
+
+            return;
+        }
+
         if (stream is null) return;
 
         try { await stream.DisposeAsync().ConfigureAwait(false); }
