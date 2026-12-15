@@ -397,6 +397,9 @@ internal static partial class Program
         daqs.Register(ModbusFactory.Tcp(), ModbusFactory.Udp(), ModbusFactory.Rtu(),
             ModbusFactory.Ascii(), ModbusFactory.RtuOverTcp(), ModbusFactory.AsciiOverTcp());
         daqs.Register(new S7Factory());
+        // Fetch/Write 是 S5 协议族，与 s7 是两条独立链路：老 S7-300/400 + CP343-1/CP443-1
+        // 上的 S7comm 是被动连接，s7 主站连不上，只能走这条。
+        daqs.Register(new FetchWriteFactory());
         // 方言是三维的：厂商表 × 编码 × 帧代际。3E 有五种组合（松下没有 ASCII），
         // 另有 A 兼容 1E 与计算机链接 1C——两者都只有二进制，按「厂商 + 编码」反查不出来。
         daqs.Register(
