@@ -22,12 +22,18 @@ public static class Mc1cSlaveHandler
     private const int RouteLength = Mc1cConstants.StationLength + Mc1cConstants.PcLength +
                                     Mc1cConstants.CommandLength + Mc1cConstants.MessageWaitLength;
 
-    public static byte[]? Handle(McSlaveModel model, ReadOnlySpan<byte> request)
+    public static byte[]? Handle(McSlaveModel model, ReadOnlySpan<byte> request,
+        Mc1cFormat format = Mc1cFormat.Format1)
     {
         // 首字节不是 ENQ：不是本协议的帧，后面的偏移全不可信，直接断链。
         if (request.Length < 1 || request[0] != Mc1cConstants.Enq) return null;
 
-        var text = Encoding.ASCII.GetString(request[1..]);
+        // 格式 4：报文尾必须是 CR LF（p.32），剥掉后再按报文体解析——和校验范围不含 CR LF。
+        var trailer = Mc1cConstants.TrailerLength(format);
+        if (request.Length < 1 + trailer) return null;
+        if (trailer > 0 && (request[^2] != Mc1cConstants.Cr || request[^1] != Mc1cConstants.Lf)) return null;
+
+        var text = Encoding.ASCII.GetString(request[1..^trailer]);
         if (text.Length < RouteLength + Mc1cConstants.PointCountLength + Mc1cConstants.SumLength) return null;
 
         var command = text.Substring(Mc1cConstants.StationLength + Mc1cConstants.PcLength,
@@ -85,8 +91,8 @@ public static class Mc1cSlaveHandler
         if (result.EndCode != 0) return null;
 
         return write
-            ? Acknowledge(station, pc)
-            : Data(station, pc, result.Data, count, bits);
+            ? Acknowledge(station, pc, format)
+            : Data(station, pc, result.Data, count, bits, format);
     }
 
     /// <summary>
@@ -137,20 +143,25 @@ public static class Mc1cSlaveHandler
         return int.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out offset);
     }
 
-    /// <summary>写响应：<c>ACK</c> + 站号 + PC 号（5 字节，无和校验）。</summary>
-    private static byte[] Acknowledge(string station, string pc)
-        => Encoding.ASCII.GetBytes(string.Concat("\u0006", station, pc));
+    /// <summary>写响应：<c>ACK</c> + 站号 + PC 号（5 字节，无和校验；格式 4 再加 <c>CR LF</c>）。</summary>
+    private static byte[] Acknowledge(string station, string pc, Mc1cFormat format)
+    {
+        var text = string.Concat("\u0006", station, pc);
+        return Encoding.ASCII.GetBytes(format == Mc1cFormat.Format4 ? text + "\r\n" : text);
+    }
 
     /// <summary>
-    /// 读响应：<c>STX</c> + 站号 + PC 号 + 数据 + <c>ETX</c> + 和校验。
-    /// 和校验范围含 <c>ETX</c>，不含 <c>STX</c> 与自身。
+    /// 读响应：<c>STX</c> + 站号 + PC 号 + 数据 + <c>ETX</c> + 和校验（格式 4 再加 <c>CR LF</c>）。
+    /// 和校验范围含 <c>ETX</c>，不含 <c>STX</c>、自身与 <c>CR LF</c>。
     /// </summary>
-    private static byte[] Data(string station, string pc, ReadOnlySpan<byte> data, int count, bool bits)
+    private static byte[] Data(
+        string station, string pc, ReadOnlySpan<byte> data, int count, bool bits, Mc1cFormat format)
     {
         var text = string.Concat(station, pc, Mc1cCodec.DataToText(data, count, bits), "\u0003");
         var sum = Mc1cConstants.Sum(Encoding.ASCII.GetBytes(text));
+        var frame = string.Concat("\u0002", text, sum);
 
-        return Encoding.ASCII.GetBytes(string.Concat("\u0002", text, sum));
+        return Encoding.ASCII.GetBytes(format == Mc1cFormat.Format4 ? frame + "\r\n" : frame);
     }
 }
 
@@ -172,13 +183,17 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
 
-    public Mc1cStreamSlave(Stream stream, McSlaveModel model)
+    public Mc1cStreamSlave(Stream stream, McSlaveModel model, Mc1cFormat format = Mc1cFormat.Format1)
     {
         _stream = stream;
         _model = model;
+        Format = format;
     }
 
     public McSlaveModel Model => _model;
+
+    /// <summary>消息封装格式（格式 1 / 格式 4）。格式 4 的请求与响应都带尾部 <c>CR LF</c>。</summary>
+    public Mc1cFormat Format { get; }
 
     public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
 
@@ -199,7 +214,7 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
                 while (TryTakeFrame(buffer.AsSpan(0, filled), out var frameLength))
                 {
                     var frame = buffer.AsSpan(0, frameLength).ToArray();
-                    var response = Mc1cSlaveHandler.Handle(_model, frame);
+                    var response = Mc1cSlaveHandler.Handle(_model, frame, Format);
                     if (response is null) return; // 不能服务：断开（与 Handle1e 同一条约定）
 
                     await _stream.WriteAsync(response, token).ConfigureAwait(false);
@@ -225,7 +240,7 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
     /// 长度公式与 <c>Mc1cCodec.Build</c> 对称：站号 2 + PC 号 2 + 命令 2 + 等待 1
     /// + 软元件（1-2 + 4/3）+ 点数 2 + 写数据 + 和校验 2（格式 4 再加 <c>CR LF</c> 2）。
     /// </summary>
-    private static bool TryTakeFrame(ReadOnlySpan<byte> buffer, out int length)
+    private bool TryTakeFrame(ReadOnlySpan<byte> buffer, out int length)
     {
         length = 0;
         if (buffer.Length < 1 || buffer[0] != Mc1cConstants.Enq) return false;
@@ -266,6 +281,7 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
         at += Mc1cConstants.PointCountLength;
         at += write ? (bits ? count : count * 4) : 0;
         at += Mc1cConstants.SumLength;
+        at += Mc1cConstants.TrailerLength(Format);
 
         if (buffer.Length < at) return false;
 
