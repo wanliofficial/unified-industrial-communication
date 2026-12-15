@@ -256,6 +256,9 @@ internal static class FetchWriteCodecTests
         // 官方 16 字节头 Parameter Values 表只列 ORG 01–04。T/C 的编码未确认，不猜。
         var timer = t.Throws<DriverException>(() => FetchWriteAddress.Parse("T:0"), "T is rejected");
         t.Contains(timer.Message, "not defined", "the message says the ORG ID is not defined");
+        // 必须归到 Address（配置错 → DataTypeError），不能是 Unsupported：
+        // 后者按 QualityMap 会变成设备异常参与熔断，把点表问题报成 PLC 问题。
+        t.Equal(ErrorKind.Address, timer.Kind, "a rejected area is an address error");
 
         var counter = t.Throws<DriverException>(() => FetchWriteAddress.Parse("C:0"), "C is rejected");
         t.Contains(counter.Message, "not defined", "the message says the ORG ID is not defined");

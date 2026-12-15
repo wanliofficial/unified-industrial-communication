@@ -20,9 +20,12 @@ namespace Uic.Driver.S7;
 /// </summary>
 public sealed class FetchWriteBasics
 {
+    /// <summary>协议默认端口。Fetch/Write 走 CP 的 102 端口，与 S7comm 同口。</summary>
+    public const int DefaultPort = 102;
+
     public string DeviceId { get; init; } = "";
     public string? Host { get; init; }
-    public int Port { get; init; } = 102;
+    public int Port { get; init; } = DefaultPort;
 
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -30,9 +33,25 @@ public sealed class FetchWriteBasics
     {
         DeviceId = device.Id,
         Host = channel.Host,
-        Port = channel.Port,
+        Port = ResolvePort(channel),
         ConnectTimeout = channel.ConnectTimeout,
     };
+
+    /// <summary>
+    /// 端口解析。<c>Channel.Port == 0</c> 表示「配置里没写」——UI 与手写 JSON 都可能是这样，
+    /// 直接拿去连会得到「端口 0」，现象是连不上而不是「配置缺字段」。所以这里兜默认值，
+    /// 并把越界端口挡在连接之前。
+    /// </summary>
+    private static int ResolvePort(Channel channel)
+    {
+        if (channel.Port == 0) return DefaultPort;
+
+        if (channel.Port is < 1 or > 65535)
+            throw new DriverException(ErrorKind.Unsupported, Protocol, "open",
+                $"channel.port must be 1..65535, got {channel.Port}");
+
+        return channel.Port;
+    }
 
     /// <summary>
     /// 解析 <c>addressName</c>。文法与 <c>s7</c> 驱动一致（<c>area:offset[.bit]</c>），

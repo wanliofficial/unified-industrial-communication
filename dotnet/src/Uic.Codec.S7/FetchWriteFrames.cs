@@ -137,11 +137,16 @@ public readonly record struct FetchWriteAddress(byte Org, int Db, int ByteOffset
     /// <summary>
     /// 解析已结构化的地址。拒绝的每一条都对应官方文档里的一句明文，消息点名是哪个字段、
     /// 合法范围是多少——现场最常见的故障是「照着 S7 的写法填了 T/C 或位号 8」。
+    ///
+    /// 拒绝一律用 <see cref="DriverException.Address"/>（不是 <c>Unsupported</c>）：这四类都是
+    /// **点表配错了**，按 <see cref="QualityMap"/> 必须落到 <c>DataTypeError</c>。用
+    /// <c>Unsupported</c> 会被当成设备异常参与熔断，把「改一行点表就能修」的问题
+    /// 报成「PLC 有问题」。
     /// </summary>
     public static FetchWriteAddress Parse(PointAddress address, string protocol = "siemens-fetch-write")
     {
         if (address.Kind != PointAddressKind.Register)
-            throw DriverException.Unsupported(protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 $"address kind '{address.Kind}' is not supported by Fetch/Write; " +
                 "use register addressing like DB1:0, M:100, I:0, Q:0");
 
@@ -166,7 +171,7 @@ public readonly record struct FetchWriteAddress(byte Org, int Db, int ByteOffset
     {
         var key = (area ?? string.Empty).Trim().ToLowerInvariant();
         if (key.Length == 0)
-            throw DriverException.Unsupported(protocol, "encode",
+            throw DriverException.Address(protocol, "encode",
                 "address area is required (db<N>, m, i, q)");
 
         // db12 / db —— 编号嵌在区域名里，与 s7 驱动的写法一致。
@@ -195,11 +200,11 @@ public readonly record struct FetchWriteAddress(byte Org, int Db, int ByteOffset
             // TIA 的 "Use of FETCH/WRITE" 页把 C/T 列为服务可访问的区，但没给编码——
             // 编码未确认就不猜，明确拒绝而不是发一个可能被当成别的区的帧。
             "t" or "timer" or "timers" or "c" or "counter" or "counters" =>
-                throw DriverException.Unsupported(protocol, "encode",
+                throw DriverException.Address(protocol, "encode",
                     $"area '{area}' is not supported: the ORG ID for timers/counters is not defined " +
                     "in the official 16-byte header documentation (only DB/M/I/Q are)"),
 
-            _ => throw DriverException.Unsupported(protocol, "encode",
+            _ => throw DriverException.Address(protocol, "encode",
                 $"unknown area '{area}'; expected db<N>, m, i, q"),
         };
     }

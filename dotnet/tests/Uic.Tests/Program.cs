@@ -53,6 +53,7 @@ ModbusProfileLoopbackTests.Register(tests);
 S7CodecTests.Register(tests);
 S7LoopbackTests.Register(tests);
 FetchWriteCodecTests.Register(tests);
+FetchWriteLoopbackTests.Register(tests);
 McCodecTests.Register(tests);
 McAsciiCodecTests.Register(tests);
 McProfileTests.Register(tests);

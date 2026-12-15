@@ -22,6 +22,9 @@ public static class ConfigDraft
         // S7 只有 ISO-on-TCP 一种承载；显式列出来，免得以后有人给别的协议
         // 加传输方式时顺手把 S7 也改了。
         "s7" => "tcp",
+        // Fetch/Write 是普通 TCP（16 字节头直接上线），与 S7comm 的 ISO-on-TCP 不同承载；
+        // 两者的传输方式都落在 tcp 上，但原因不同，各自显式写一行。
+        "siemens-fetch-write" => "tcp",
         // OPC UA 的端点是 opc.tcp://，与 Modbus TCP 同样是 TCP 承载，
         // 但端口默认值是 4840 而不是 502（见 DefaultPort）。
         "opcua" => "tcp",
@@ -40,6 +43,8 @@ public static class ConfigDraft
     {
         "modbus-tcp" => 502,
         "s7" => 102,
+        // Fetch/Write 与 S7comm 同口（CP 的 102），但协议名不同，查表必须单列。
+        "siemens-fetch-write" => 102,
         "opcua" => 4840,
         "mqtt" => 1883,
         // BACnet/IP 的标准端口是 0xBAC0 = 47808。
