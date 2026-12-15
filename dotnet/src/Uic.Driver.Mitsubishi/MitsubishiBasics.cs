@@ -65,6 +65,13 @@ public sealed class MitsubishiBasics
     /// </summary>
     public int MessageWait { get; init; }
 
+    /// <summary>
+    /// 1C 的消息封装格式（<c>frameFormat</c>）：格式 1 或格式 4。格式 4 = 格式 1 的报文体
+    /// + 尾部 <c>CR LF</c>（p.32）。它是**模块侧设置**，主站必须跟随；放进单例键里，
+    /// 格式 1 与格式 4 两条通道才不会共用一条会话。3E/1E 下恒为格式 1，不参与组帧。
+    /// </summary>
+    public Mc1cFormat FrameFormat { get; init; } = Mc1cFormat.Format1;
+
     // 串口链路（只有 1C 用）。3E/1E 走 TCP，这几个字段为 null/默认值。
     public string? SerialPort { get; init; }
     public int Baud { get; init; } = 9600;
@@ -86,7 +93,7 @@ public sealed class MitsubishiBasics
     /// </summary>
     public IMcCodec Codec() => Frame switch
     {
-        McFrameKind.Mc1C => Mc1cCodec.Instance,
+        McFrameKind.Mc1C => Mc1cCodec.For(FrameFormat),
         McFrameKind.A1E => Mc1eCodec.Instance,
         _ => McCodecs.For(Encoding),
     };
@@ -112,6 +119,12 @@ public sealed class MitsubishiBasics
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 "only the computer link 1C frame runs over serial; 3E/1E are TCP-only " +
                 "(remove channel.serial or use protocol mitsubishi-1c)");
+
+        // frameFormat 只对 1C 有意义：3E/1E 只有一种消息封装，出现该标签说明配置抄错了。
+        if (dialect.Frame != McFrameKind.Mc1C && device.Label("frameFormat") is not null)
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                "labels.frameFormat only applies to the computer link 1C frame (mitsubishi-1c); " +
+                "3E/1E have a single message format");
 
         var serial = dialect.Frame == McFrameKind.Mc1C ? channel.Serial : null;
 
@@ -142,6 +155,7 @@ public sealed class MitsubishiBasics
             MessageWait = serial is null
                 ? 0
                 : ParseLabel(device, "messageWait", 0, 0, Mc1cConstants.MaxMessageWait, protocol),
+            FrameFormat = serial is null ? Mc1cFormat.Format1 : ParseFrameFormat(device, protocol),
             SerialPort = serial?.Port,
             Baud = serial?.Baud ?? 9600,
             DataBits = serial?.DataBits ?? 8,
@@ -188,6 +202,23 @@ public sealed class MitsubishiBasics
         throw new DriverException(ErrorKind.Unsupported, protocol, "open",
             $"labels.pcNo must be 0xFF (host station), 0x01..0x78 (other station), 0x7D, or 0x7E, " +
             $"got 0x{pc:X2}");
+    }
+
+    /// <summary>
+    /// 1C 的消息封装格式（<c>frameFormat</c>）：<c>1</c> 或 <c>4</c>，默认 <c>1</c>。
+    /// 格式是模块侧设置（Engineering 工具里选「格式 1 / 格式 4」），主站必须跟随；
+    /// 只做 1 与 4，其余值点名合法集。格式 4 = 格式 1 + 尾部 <c>CR LF</c>（p.32）。
+    /// </summary>
+    private static Mc1cFormat ParseFrameFormat(Device device, string protocol)
+    {
+        var raw = device.Label("frameFormat");
+        if (raw is null) return Mc1cFormat.Format1;
+
+        if (!TryParseNumber(raw, out var value) || value is not (1 or 4))
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                $"labels.frameFormat must be 1 or 4 (1C message format), got '{raw}'");
+
+        return value == 4 ? Mc1cFormat.Format4 : Mc1cFormat.Format1;
     }
 
     /// <summary>
