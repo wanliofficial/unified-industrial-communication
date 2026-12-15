@@ -29,6 +29,14 @@ public sealed class FetchWriteSlaveModel
     /// <summary>已处理的请求数。用例用它断言「确实发过帧」。</summary>
     public int RequestCount;
 
+    /// <summary>
+    /// 最近一帧的 ORG ID 与长度字段（**线上原值**，DB 是字、M/I/Q 是字节）。
+    /// 用例用它断言「合并后一帧覆盖多少字节」「DB 长度字段按字」——这些是帧里的数，
+    /// 从读回的值只能间接推出来。
+    /// </summary>
+    public byte LastOrg;
+    public int LastLengthField;
+
     /// <summary>新建数据块的大小。默认 4096 字节，够覆盖官方 8176 字节上限之外的常见场景。</summary>
     public int DataBlockSize { get; set; } = 4096;
 
@@ -127,6 +135,9 @@ public static class FetchWriteSlaveHandler
         var db = request[9];
         var startField = BinaryPrimitives.ReadUInt16BigEndian(request.Slice(10, 2));
         var lengthField = BinaryPrimitives.ReadUInt16BigEndian(request.Slice(12, 2));
+
+        model.LastOrg = org;
+        model.LastLengthField = lengthField;
 
         // 长度字段的单位随区而变：DB 是字，M/I/Q 是字节。
         var byteCount = org == FetchWriteConstants.OrgDb ? lengthField * 2 : lengthField;

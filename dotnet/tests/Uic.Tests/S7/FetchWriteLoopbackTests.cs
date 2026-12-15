@@ -44,6 +44,13 @@ internal static class FetchWriteLoopbackTests
         tests.Add(new TestCase("fetchwrite/reconnect_after_peer_closes", ReconnectAfterPeerCloses));
         tests.Add(new TestCase("fetchwrite/silent_plc_times_out", SilentPlcTimesOut));
         tests.Add(new TestCase("fetchwrite/basics_maps_channel", BasicsMapsChannel));
+
+        // 窗口合并（一帧一个地址，合并是唯一的效率杠杆）
+        tests.Add(new TestCase("fetchwrite/consecutive_points_share_one_frame", ConsecutivePointsShareOneFrame));
+        tests.Add(new TestCase("fetchwrite/non_consecutive_points_use_separate_frames", NonConsecutivePointsUseSeparateFrames));
+        tests.Add(new TestCase("fetchwrite/db_merge_keeps_even_length", DbMergeKeepsEvenLength));
+        tests.Add(new TestCase("fetchwrite/bool_points_do_not_join_windows", BoolPointsDoNotJoinWindows));
+        tests.Add(new TestCase("fetchwrite/merge_respects_max_data_bytes", MergeRespectsMaxDataBytes));
     }
 
     // ── 从站处理器 ──────────────────────────────────────────────────────
@@ -600,6 +607,164 @@ internal static class FetchWriteLoopbackTests
     }
 
     private static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes);
+
+    /// <summary>
+    /// 探活自己会发一帧（读 M:0）。先探活再清零，后面断言「这一轮发了几帧」才不被污染。
+    /// </summary>
+    private static async Task ProbeAndResetAsync(
+        DaqSession conn, FetchWriteSlaveModel model, CancellationToken ct)
+    {
+        await conn.ProbeAsync(ct);
+        model.RequestCount = 0;
+    }
+
+    private static Task ConsecutivePointsShareOneFrame(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // M:0 / M:2 / M:4 三个 UInt16，地址连续，覆盖 0..6 共 6 字节。
+            // 一帧就够——Fetch/Write 没有多子项能力，合并是唯一的效率杠杆。
+            var model = new FetchWriteSlaveModel();
+            model.Flags[1] = 0x01;
+            model.Flags[3] = 0x02;
+            model.Flags[5] = 0x03;
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[] { U16("a", "m", 0), U16("b", "m", 2), U16("c", "m", 4) };
+
+            await using var conn = Open(channel, device);
+            await ProbeAndResetAsync(conn, model, t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(1d, byId["a"].Value!.AsNumber(), "M:0");
+            t.Equal(2d, byId["b"].Value!.AsNumber(), "M:2");
+            t.Equal(3d, byId["c"].Value!.AsNumber(), "M:4");
+
+            t.Equal(1, model.RequestCount, "three contiguous points share one FETCH");
+            t.Equal(6, model.LastLengthField, "M is a byte area, so the length field is the byte count");
+        });
+    }
+
+    private static Task NonConsecutivePointsUseSeparateFrames(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // M:0 与 M:10 之间隔着 8 个字节：合起来会把中间那段也读回来，
+            // 而且一帧的错误码会从「这个点越界」放大成「整段越界」。
+            var model = new FetchWriteSlaveModel();
+            model.Flags[1] = 0x11;
+            model.Flags[11] = 0x22;
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[] { U16("a", "m", 0), U16("b", "m", 10) };
+
+            await using var conn = Open(channel, device);
+            await ProbeAndResetAsync(conn, model, t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(0x11, byId["a"].Value!.AsNumber(), "M:0");
+            t.Equal(0x22, byId["b"].Value!.AsNumber(), "M:10");
+            t.Equal(2, model.RequestCount, "a gap forces a second frame");
+        });
+    }
+
+    private static Task DbMergeKeepsEvenLength(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // DB 的三个 UInt16 连续 0..6：6 字节 = 3 字。长度字段必须是 **3**（字），
+            // 不是 6（字节）——写错倍率会让对端只读半个字，值就错位了。
+            var model = new FetchWriteSlaveModel();
+            model.DataBlock(1);
+            model.SeedDataBlock(1, 0, 0x00, 0x0A, 0x00, 0x14, 0x00, 0x1E);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[] { U16("a", "db1", 0), U16("b", "db1", 2), U16("c", "db1", 4) };
+
+            await using var conn = Open(channel, device);
+            await ProbeAndResetAsync(conn, model, t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(10d, byId["a"].Value!.AsNumber(), "DB1.DBW0");
+            t.Equal(20d, byId["b"].Value!.AsNumber(), "DB1.DBW2");
+            t.Equal(30d, byId["c"].Value!.AsNumber(), "DB1.DBW4");
+
+            t.Equal(1, model.RequestCount, "contiguous DB points share one FETCH");
+            t.Equal(3, model.LastLengthField, "DB is a word area, so 6 bytes is 3 words");
+        });
+    }
+
+    private static Task BoolPointsDoNotJoinWindows(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 一个字节型点在 M:0（覆盖 0..2），一个位点在 M:2.0（只需字节 2）。
+            // 地址上是连续的，但位点**不参与合并**：它只读所在字节，
+            // 并进 3 字节的窗口只会多读，且位点常常跳着配，合并收益低、放大风险高。
+            var model = new FetchWriteSlaveModel();
+            model.Flags[1] = 0x2A;
+            model.SeedFlagBit(2, 0, true);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[] { U16("word", "m", 0), Bit("bit", "m", 2, 0) };
+
+            await using var conn = Open(channel, device);
+            await ProbeAndResetAsync(conn, model, t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+            var byId = samples.ToDictionary(s => s.PointId, StringComparer.Ordinal);
+
+            t.Equal(42d, byId["word"].Value!.AsNumber(), "M:0 = 0x002A");
+            t.Equal(true, byId["bit"].Value!.Bool, "M:2.0");
+            t.Equal(2, model.RequestCount, "a bit point never joins a window, even when the addresses touch");
+        });
+    }
+
+    private static Task MergeRespectsMaxDataBytes(TestContext t)
+    {
+        return RunAsync(async () =>
+        {
+            // 五段 2048 字节，前四段恰好凑满 8192（协议层硬上限），第五段必须另起一帧。
+            // 不切的话会组出一个 10240 字节的请求，超出 MaxDataBytes。
+            var model = new FetchWriteSlaveModel();
+            model.DataBlock(1, 16384);
+            await using var server = await StartSlaveAsync(model);
+
+            var (channel, device) = Setup(server.Port);
+            var points = new[]
+            {
+                Wide("a", "db1:0"),
+                Wide("b", "db1:2048"),
+                Wide("c", "db1:4096"),
+                Wide("d", "db1:6144"),
+                Wide("e", "db1:8192"),
+            };
+
+            await using var conn = Open(channel, device);
+            await ProbeAndResetAsync(conn, model, t.Ct);
+
+            var samples = await conn.ReadAsync(points, t.Ct);
+
+            t.Equal(points.Length, samples.Count, "one sample per point");
+            t.Ok(samples.All(s => s.Quality == QualityType.Normal),
+                "every window reads clean: " + string.Join("; ", samples.Select(s => s.Error)));
+            t.Equal(2, model.RequestCount, "the fifth span exceeds 8192 bytes and starts a new frame");
+        });
+    }
+
+    /// <summary>一个覆盖 2048 字节的 UInt16 点位（长度按寄存器算，故 Length = 1024）。</summary>
+    private static PointRef Wide(string id, string address) =>
+        new(id, address, DataType.UInt16, DataFormat.ABCD, 1024);
 
     private static Task RunAsync(Func<Task> body) => body();
 }

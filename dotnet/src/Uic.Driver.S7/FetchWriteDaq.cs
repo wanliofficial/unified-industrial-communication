@@ -26,7 +26,8 @@ namespace Uic.Driver.S7;
 ///       所以每个实例一条流、逐帧串行。</item>
 /// <item><b>应答数据段长度必须从已发请求推导</b>：应答头里没有数据长度字段
 ///       （偏移 12–13 在应答里是 free）。拿错倍率（DB 的字 vs M/I/Q 的字节）会粘帧或截断。</item>
-/// <item><b>一帧一个地址</b>：协议没有多子项能力。连续同区地址合并成一帧是唯一的效率杠杆。</item>
+/// <item><b>一帧一个地址</b>：协议没有多子项能力，所以读侧把**相邻且地址连续**的点位
+///       并成一个窗口（<see cref="BuildWindows"/>）——这是这条协议上唯一的效率杠杆。</item>
 /// </list>
 ///
 /// 明确不支持（配置校验或运行期明确报错，不静默降级）：
@@ -108,41 +109,55 @@ public sealed class FetchWriteDaq : DaqAbstract<FetchWriteDaq, FetchWriteBasics>
             return SnetData.OperateResult.CreateFailureResult(ex.Message);
         }
 
-        var linkFailures = 0;
-        string? linkError = null;
-
+        var items = new List<ReadItem>(points.Count);
         foreach (var point in points)
         {
-            FetchWriteAddress addr;
-            int byteCount;
-            bool isBit;
-
             try
             {
-                (addr, byteCount, isBit) = ToReadItem(point);
+                items.Add(ToReadItem(point));
             }
             catch (DriverException ex)
             {
                 // 地址错（T/C、DB 奇数偏移、位号越界）是「点位配错了」，逐点标坏，
                 // 不拖垮同一轮里的其它点。
                 result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
-                continue;
             }
             catch (Exception ex)
             {
                 result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
-                continue;
             }
+        }
+
+        var linkFailures = 0;
+        string? linkError = null;
+
+        foreach (var window in BuildWindows(items))
+        {
+            var first = window[0];
+
+            // 一帧 = 一个窗口。单点窗口直接用点位自己的地址（bool 只取所在字节/字）；
+            // 多点窗口用覆盖 [start, end) 的合成地址，读回后按偏移切片。
+            var windowAddress = window.Count == 1
+                ? first.Address
+                : first.Address with { Bit = -1 };
+            var byteCount = window.Count == 1
+                ? first.ByteCount
+                : window[^1].Address.ByteOffset + window[^1].ByteCount - first.Address.ByteOffset;
 
             try
             {
                 var request = FetchWriteFrame.BuildRequest(
-                    FetchWriteConstants.OpFetch, addr, addr.EncodeLength(byteCount));
+                    FetchWriteConstants.OpFetch, windowAddress, windowAddress.EncodeLength(byteCount));
 
                 var data = await RoundTripAsync(
                     request, FetchWriteConstants.OpFetchAck, byteCount, token).ConfigureAwait(false);
 
-                result[point.Id] = ToAddressValue(Decode(point, addr, byteCount, isBit, data));
+                foreach (var item in window)
+                {
+                    var slice = data.AsSpan(item.Address.ByteOffset - first.Address.ByteOffset, item.ByteCount);
+                    result[item.Point.Id] = ToAddressValue(Decode(
+                        item.Point, item.Address, item.ByteCount, item.IsBit, slice.ToArray()));
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -154,22 +169,24 @@ public sealed class FetchWriteDaq : DaqAbstract<FetchWriteDaq, FetchWriteBasics>
                 {
                     // 链路级失败：主动拆掉流，保证下一次读一定重建会话，
                     // 不依赖 TcpClient.Connected 在失败 I/O 后是否及时翻 false。
-                    linkFailures++;
+                    linkFailures += window.Count;
                     linkError ??= ex.Message;
                     await CloseStreamAsync().ConfigureAwait(false);
                 }
 
-                result[point.Id] = Bad(point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
+                foreach (var item in window)
+                    result[item.Point.Id] = Bad(item.Point.Id, ToSnetQuality(QualityMap.From(ex.Kind)), ex.Message);
             }
             catch (Exception ex)
             {
-                result[point.Id] = Bad(point.Id, SnetEnum.QualityType.Exception, ex.Message);
+                foreach (var item in window)
+                    result[item.Point.Id] = Bad(item.Point.Id, SnetEnum.QualityType.Exception, ex.Message);
             }
         }
 
-        // 所有点都栽在链路级：这一轮读根本没发生。返回 Status=false 交上层重试，
+        // 所有可发帧的点都栽在链路级：这一轮读根本没发生。返回 Status=false 交上层重试，
         // 而不是把每个点记成坏值（那会污染缓存、误导界面）。
-        if (points.Count > 0 && linkFailures == points.Count)
+        if (items.Count > 0 && linkFailures == items.Count)
             return SnetData.OperateResult.CreateFailureResult(linkError ?? "read failed");
 
         return SnetData.OperateResult.CreateSuccessResult("ok", result);
@@ -346,7 +363,7 @@ public sealed class FetchWriteDaq : DaqAbstract<FetchWriteDaq, FetchWriteBasics>
     /// bool 的长度**不用** <see cref="PointRef.ByteLength"/>：它对 bool 是 2（一个寄存器），
     /// 但 M/I/Q 的位只需读所在字节（1 字节），照 2 读会多读一个字节、还可能越过区边界。
     /// </summary>
-    private static (FetchWriteAddress Address, int ByteCount, bool IsBit) ToReadItem(PointRef point)
+    private static ReadItem ToReadItem(PointRef point)
     {
         var address = FetchWriteAddress.Parse(point.Address, Protocol);
 
@@ -356,7 +373,7 @@ public sealed class FetchWriteDaq : DaqAbstract<FetchWriteDaq, FetchWriteBasics>
                 throw DriverException.Address(Protocol, "encode",
                     $"{address.Describe()}: bool points need a bit (0..7), or use a byte/word type");
 
-            return (address, address.IsWordArea ? 2 : 1, true);
+            return new ReadItem(point, address, address.IsWordArea ? 2 : 1, true);
         }
 
         // 位访问但类型不是 bool：一位读回来只能是布尔，没有别的解释。
@@ -367,8 +384,62 @@ public sealed class FetchWriteDaq : DaqAbstract<FetchWriteDaq, FetchWriteBasics>
         var byteCount = Math.Max(1, point.ByteLength);
         GuardArea(address, byteCount);
 
-        return (address, byteCount, false);
+        return new ReadItem(point, address, byteCount, false);
     }
+
+    /// <summary>一个待读点位在窗口里的位置。<paramref name="ByteCount"/> 是它自己需要的字节数。</summary>
+    private sealed record ReadItem(PointRef Point, FetchWriteAddress Address, int ByteCount, bool IsBit);
+
+    /// <summary>
+    /// 把相邻且地址连续的点位并成一个窗口（= 一帧）。
+    ///
+    /// Fetch/Write 没有多子项能力，一帧只能读一个地址段；窗口合并是这条协议上唯一的
+    /// 效率杠杆——20 个连续的点从 20 个来回降到 1 个。
+    ///
+    /// 三条不合并的理由：
+    /// <list type="bullet">
+    /// <item><b>区或 DB 不同</b>：一帧只有一个 ORG ID 与 DBNR，跨区合并根本表达不出来。</item>
+    /// <item><b>地址不连续</b>：合起来会把中间那段也读回来。读本身无害，但一帧的错误码
+    ///       会从「这个点越界」放大成「整段越界」，把好点也标坏。</item>
+    /// <item><b>有点是位访问</b>：位读只取所在字节/字，并进长窗口会多读几十字节，
+    ///       且位点常常跳着配（M:0.1 / M:0.5 / M:1.2），合并收益低、放大风险高。</item>
+    /// </list>
+    ///
+    /// 只在**列表相邻**的点之间合并（不重排点位）：重排会让「第几个点」与「第几次读」
+    /// 脱钩，日志与抓包就对不上了。
+    /// </summary>
+    private static List<List<ReadItem>> BuildWindows(List<ReadItem> items)
+    {
+        var windows = new List<List<ReadItem>>();
+        var current = new List<ReadItem>();
+
+        foreach (var item in items)
+        {
+            var joins = current.Count > 0
+                && !item.IsBit
+                && !current[0].IsBit
+                && current[0].Address.Org == item.Address.Org
+                && current[0].Address.Db == item.Address.Db
+                && item.Address.ByteOffset == current[^1].Address.ByteOffset + current[^1].ByteCount
+                && Span(item, current) <= FetchWriteConstants.MaxDataBytes;
+
+            if (joins)
+            {
+                current.Add(item);
+                continue;
+            }
+
+            if (current.Count > 0) windows.Add(current);
+            current = new List<ReadItem> { item };
+        }
+
+        if (current.Count > 0) windows.Add(current);
+        return windows;
+    }
+
+    /// <summary>窗口加入 <paramref name="item"/> 后的总字节数。</summary>
+    private static int Span(ReadItem item, List<ReadItem> window)
+        => item.Address.ByteOffset + item.ByteCount - window[0].Address.ByteOffset;
 
     /// <summary>
     /// DB 区按字寻址：字节偏移与字节长度都必须是偶数。**不自动对齐**——补 0 凑偶会让
