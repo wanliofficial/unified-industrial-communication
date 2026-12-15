@@ -7,7 +7,7 @@ using TextEncoding = System.Text.Encoding;
 namespace Uic.Codec.Mitsubishi;
 
 /// <summary>
-/// 计算机链接 1C 帧（format 1）的封拆。帧口径见 <see cref="Mc1cConstants"/>：
+/// 计算机链接 1C 帧的封拆。帧口径见 <see cref="Mc1cConstants"/>：
 ///
 /// <code>
 /// 请求  ENQ | 站号 2 | PC 号 2 | 命令 2 | 消息等待 1 | 软元件码 1-2 + 编号 4/3 | 点数 2 | [写数据] | 和校验 2
@@ -15,6 +15,10 @@ namespace Uic.Codec.Mitsubishi;
 ///       ACK | 站号 2 | PC 号 2                              （写，正常，无和校验）
 ///       NAK | 站号 2 | PC 号 2 | 错误码 2                     （异常，无和校验）
 /// </code>
+///
+/// 上面是**格式 1**。格式 4 在每种报文的和校验之后追加 <c>CR LF</c>（p.32），报文体
+/// 与和校验范围不变（<c>CR LF</c> 不在和校验范围内，p.37）。格式由 <see cref="Format"/>
+/// 决定，用 <see cref="For"/> 取实例；<see cref="Instance"/> 是格式 1。
 ///
 /// 为什么 <see cref="HeaderLength"/> 是 **1**（控制码）：1C 没有副头也没有长度字段，
 /// 整帧长度只能由「控制码 + 请求点数」推。先读 1 字节控制码，再让
@@ -27,9 +31,27 @@ namespace Uic.Codec.Mitsubishi;
 /// </summary>
 public sealed class Mc1cCodec : IMcCodec
 {
-    public static Mc1cCodec Instance { get; } = new();
+    private static readonly Mc1cCodec Format1Instance = new(Mc1cFormat.Format1);
+    private static readonly Mc1cCodec Format4Instance = new(Mc1cFormat.Format4);
 
-    private Mc1cCodec() { }
+    /// <summary>格式 1 的实例（从站默认 / 向后兼容）。</summary>
+    public static Mc1cCodec Instance => Format1Instance;
+
+    /// <summary>
+    /// 按消息封装格式取实例。格式 1 与格式 4 只差尾部 <c>CR LF</c>，报文体/软元件表/
+    /// 和校验范围完全相同，所以是同一个 codec 的两种配置，而不是两个 codec。
+    /// </summary>
+    public static Mc1cCodec For(Mc1cFormat format) => format switch
+    {
+        Mc1cFormat.Format1 => Format1Instance,
+        Mc1cFormat.Format4 => Format4Instance,
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "unsupported 1C frame format"),
+    };
+
+    private Mc1cCodec(Mc1cFormat format) => Format = format;
+
+    /// <summary>消息封装格式（格式 1 / 格式 4）。</summary>
+    public Mc1cFormat Format { get; }
 
     /// <summary>1C 没有二进制/ASCII 之分；这一维只为让 <see cref="McDialect"/> 有值。</summary>
     public McEncoding Encoding => McEncoding.Binary;
@@ -81,7 +103,7 @@ public sealed class Mc1cCodec : IMcCodec
             device, offset, count, data, protocol);
     }
 
-    private static byte[] Build(
+    private byte[] Build(
         McStation station, string command, McDeviceInfo device, int offset, int count,
         ReadOnlySpan<byte> data, string protocol)
     {
@@ -114,10 +136,19 @@ public sealed class Mc1cCodec : IMcCodec
         var body = TextEncoding.ASCII.GetBytes(text.ToString());
         var sum = TextEncoding.ASCII.GetBytes(Mc1cConstants.Sum(body));
 
-        var frame = new byte[1 + body.Length + sum.Length];
+        // 格式 4 在**和校验之后**追加 CR LF（p.32）；CR LF 不在和校验范围内（p.37）。
+        var trailer = Mc1cConstants.TrailerLength(Format);
+        var frame = new byte[1 + body.Length + sum.Length + trailer];
         frame[0] = Mc1cConstants.Enq;
         body.CopyTo(frame.AsSpan(1));
         sum.CopyTo(frame.AsSpan(1 + body.Length));
+
+        if (trailer > 0)
+        {
+            frame[^2] = Mc1cConstants.Cr;
+            frame[^1] = Mc1cConstants.Lf;
+        }
+
         return frame;
     }
 
@@ -201,7 +232,7 @@ public sealed class Mc1cCodec : IMcCodec
     /// 回包剩余长度。**控制码决定一切**：<c>ACK</c> 定长 4，<c>NAK</c> 定长 6，
     /// <c>STX</c> 是 <c>4 + 数据 + ETX + 和校验</c>。绝不扫描 <c>ETX</c> 找边界——
     /// 数据区是 ASCII 十六进制，<c>03H</c> 不会出现在里面，但按请求算长度能同时校验
-    /// 「对端是不是按我说的点数回的」。
+    /// 「对端是不是按我说的点数回的」。格式 4 在三种回包上各多 2 字节 <c>CR LF</c>。
     /// </summary>
     public int ResponseBodyLength(
         ReadOnlySpan<byte> header, int expectedDataBytes, string? protocol = null)
@@ -214,12 +245,13 @@ public sealed class Mc1cCodec : IMcCodec
 
         // 站号 4 字符（站号 2 + PC 号 2）三种回包都有。
         const int route = Mc1cConstants.StationLength + Mc1cConstants.PcLength;
+        var trailer = Mc1cConstants.TrailerLength(Format);
 
         return header[0] switch
         {
-            Mc1cConstants.Ack => route,
-            Mc1cConstants.Nak => route + Mc1cConstants.SumLength,
-            Mc1cConstants.Stx => route + expectedDataBytes + 1 + Mc1cConstants.SumLength,
+            Mc1cConstants.Ack => route + trailer,
+            Mc1cConstants.Nak => route + Mc1cConstants.SumLength + trailer,
+            Mc1cConstants.Stx => route + expectedDataBytes + 1 + Mc1cConstants.SumLength + trailer,
             _ => throw DriverException.ProtocolError(protocol, "read",
                 $"unexpected control code 0x{header[0]:X2}, expected STX (02), ACK (06), or NAK (15); " +
                 "is the port really computer link 1C?"),
@@ -263,13 +295,14 @@ public sealed class Mc1cCodec : IMcCodec
     /// 保留两位十六进制，不做语义映射——手册 p.348 把码表推给「所用通信模块的手册」，
     /// 本仓没有那份手册。
     /// </summary>
-    private static ReadOnlySpan<byte> GuardFrame(
+    private ReadOnlySpan<byte> GuardFrame(
         ReadOnlySpan<byte> frame, string op, string protocol, out byte control)
     {
         const int route = Mc1cConstants.StationLength + Mc1cConstants.PcLength;
-        const int ackLength = 1 + route;
-        const int nakLength = ackLength + Mc1cConstants.SumLength;
-        const int stxMinimum = ackLength + 1 + Mc1cConstants.SumLength;
+        var trailer = Mc1cConstants.TrailerLength(Format);
+        var ackLength = 1 + route + trailer;
+        var nakLength = ackLength + Mc1cConstants.SumLength;
+        var stxMinimum = ackLength + 1 + Mc1cConstants.SumLength;
 
         if (frame.Length < 1)
             throw DriverException.ProtocolError(protocol, op, "response is empty");
@@ -282,8 +315,9 @@ public sealed class Mc1cCodec : IMcCodec
                 throw DriverException.ProtocolError(protocol, op,
                     $"NAK response is {frame.Length} byte(s), expected {nakLength}");
 
+            GuardTrailer(frame, op, protocol);
             throw DriverException.ProtocolError(protocol, op,
-                $"device returned NAK with error code '{Text(frame[^2..])}'; " +
+                $"device returned NAK with error code '{Text(frame[^(2 + trailer)..^trailer])}'; " +
                 "the code table is in the manual of the serial communication module in use");
         }
 
@@ -293,6 +327,7 @@ public sealed class Mc1cCodec : IMcCodec
                 throw DriverException.ProtocolError(protocol, op,
                     $"ACK response is {frame.Length} byte(s), expected {ackLength}");
 
+            GuardTrailer(frame, op, protocol);
             return ReadOnlySpan<byte>.Empty;
         }
 
@@ -304,17 +339,33 @@ public sealed class Mc1cCodec : IMcCodec
             throw DriverException.ProtocolError(protocol, op,
                 $"response is {frame.Length} byte(s), a 1C data response needs at least {stxMinimum}");
 
-        if (frame[^3] != Mc1cConstants.Etx)
-            throw DriverException.ProtocolError(protocol, op,
-                $"response has 0x{frame[^3]:X2} where ETX (03) should be; the frame length is off");
+        GuardTrailer(frame, op, protocol);
 
-        var expected = Mc1cConstants.Sum(frame[1..^2]);
-        var actual = Text(frame[^2..]);
+        if (frame[^(3 + trailer)] != Mc1cConstants.Etx)
+            throw DriverException.ProtocolError(protocol, op,
+                $"response has 0x{frame[^(3 + trailer)]:X2} where ETX (03) should be; the frame length is off");
+
+        var expected = Mc1cConstants.Sum(frame[1..^(2 + trailer)]);
+        var actual = Text(frame[^(2 + trailer)..^trailer]);
         if (!string.Equals(expected, actual, StringComparison.Ordinal))
             throw DriverException.ProtocolError(protocol, op,
                 $"sum check mismatch: computed '{expected}', the frame carries '{actual}'");
 
         return frame.Slice(1 + route, frame.Length - stxMinimum);
+    }
+
+    /// <summary>
+    /// 格式 4 的报文尾必须是 <c>CR LF</c>（p.32）；格式 1 没有尾部，直接通过。
+    /// 尾部错位说明对端格式与本端不一致——这是现场最常见的「模块设了格式 4、主站按格式 1 发」。
+    /// </summary>
+    private void GuardTrailer(ReadOnlySpan<byte> frame, string op, string protocol)
+    {
+        if (Format != Mc1cFormat.Format4) return;
+
+        if (frame[^2] != Mc1cConstants.Cr || frame[^1] != Mc1cConstants.Lf)
+            throw DriverException.ProtocolError(protocol, op,
+                $"format 4 response must end with CR LF (0D 0A), got " +
+                $"0x{frame[^2]:X2} 0x{frame[^1]:X2}");
     }
 
     /// <summary>

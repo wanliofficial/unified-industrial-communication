@@ -222,8 +222,8 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
 
     /// <summary>
     /// 从缓冲里切出一整帧。返回 <c>false</c> 表示还需要更多字节。
-    /// 长度公式与 <see cref="Mc1cCodec.Build"/> 对称：站号 2 + PC 号 2 + 命令 2 + 等待 1
-    /// + 软元件（1-2 + 4/3）+ 点数 2 + 写数据 + 和校验 2。
+    /// 长度公式与 <c>Mc1cCodec.Build</c> 对称：站号 2 + PC 号 2 + 命令 2 + 等待 1
+    /// + 软元件（1-2 + 4/3）+ 点数 2 + 写数据 + 和校验 2（格式 4 再加 <c>CR LF</c> 2）。
     /// </summary>
     private static bool TryTakeFrame(ReadOnlySpan<byte> buffer, out int length)
     {
