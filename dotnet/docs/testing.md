@@ -19,14 +19,51 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-15，三菱计算机链接 1C 格式 4 收口）
+## 当前全量基线（2026-12-15，Siemens Fetch/Write 收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  966 passed, 0 failed, 5 skipped · 190.5 s
---opcua     971 passed, 0 failed, 0 skipped · 203.0 s
+无 --opcua  1016 passed, 0 failed, 5 skipped · 186.0 s
+--opcua     1021 passed, 0 failed, 0 skipped · 206.6 s
 ```
+
+本轮（+50 条）的改动是**纯增量**：新增第 23 个协议 `siemens-fetch-write`（西门子的 16 字节定长头
+老取数协议，与 `s7` 的两代帧并存为两个协议名），**协议数 22 → 23**（`contract/*` 的断言随之改）。
+`s7`（ISO-on-TCP 上的 S7comm）一行不改。明细见 `protocol-status.md` §2.10。
+
+用例分布：报文级 23 条（`fetchwrite/fetch_db_frame` 等黄金帧对到 NCM S7 手册
+`C79000-G8976-C129-06` Appendix C p.212–214、`fetch_response_decodes_data`、
+`response_free_bytes_are_ignored`、`error_response_has_no_data`、`error_codes_describe`、
+`db_offset_is_bytes_not_words`、`db_length_is_words`、`expected_data_bytes_follows_area`、
+地址拒绝 5 条、响应拒绝 3 条），从站/回环/窗口 27 条（`Uic.Sim.S7/FetchWriteSlave.cs` 纯函数
+handler 6 条 + 真 TCP 回环 16 条 + 窗口合并 5 条）。`fetchwrite/` 整组 50 条。
+扰动 14 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原，文件逐字节回到原样）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| M/I/Q 的 bool 读 2 字节（丢掉长度特判） | `fetchwrite/m_bool_at_area_end_reads_one_byte`（`expected <Normal>, got <Exception>`，错误码 3） |
+| DB 位读固定取 `index 0`（丢掉 `offset%2`） | `fetchwrite/db_bool_read_odd_byte`（`DB1:3.2 ... expected <True>, got <False>`） |
+| 去掉 DB 偶数偏移校验 | `fetchwrite/db_odd_offset_is_address_error` |
+| 去掉 DB 偶数长度校验 | `fetchwrite/db_odd_length_is_address_error`（`expected <DataTypeError>, got <Exception>`） |
+| T/C 拒绝退回 `Unsupported`（质量码变设备异常） | `fetchwrite/address_rejects_timers_and_counters` + `fetchwrite/tc_area_is_rejected` |
+| 去掉 M/I/Q 写越界的断链提示 | `fetchwrite/write_boundary_closes_connection` |
+| 默认端口不兜 102 | `fetchwrite/basics_maps_channel` |
+| 从站 M 写越界改回错误码（不再断链） | `fetchwrite/slave_m_write_out_of_range_drops_connection` + `fetchwrite/write_boundary_closes_connection` |
+| 完全不合并窗口 | `fetchwrite/consecutive_points_share_one_frame` / `db_merge_keeps_even_length` / `merge_respects_max_data_bytes` |
+| 合并忽略地址连续 | `fetchwrite/non_consecutive_points_use_separate_frames`（`expected <2>, got <1>`） |
+| 合并忽略 `MaxDataBytes` | `fetchwrite/merge_respects_max_data_bytes`（`expected <2>, got <1>`） |
+| 位点参与合并 | `fetchwrite/bool_points_do_not_join_windows` |
+| DB 合并后长度字段按字节写 | `fetchwrite/db_merge_keeps_even_length`（`expected <3>, got <6>`） |
+| 切片偏移恒取 0 | `fetchwrite/consecutive_points_share_one_frame`（`M:2` 读到 `M:0` 的值） |
+
+写用例时发现并修掉两个真实缺陷（都在本轮提交里）：T/C 与未知区的拒绝原来抛 `Unsupported`，
+按 `QualityMap` 会变成设备异常参与熔断，把「改一行点表就能修」的问题报成「PLC 有问题」，
+改为 `DriverException.Address`；`Channel.Port == 0`（配置没写端口）时直接拿去连，现象是
+「连不上」而不是「配置缺字段」，补 `ResolvePort`（0 兜 102、越界挡在连接之前）并同步
+`ConfigDraft` 的默认端口与承载。
+
+### 前一轮（+18 条）：三菱计算机链接 1C 格式 4
 
 本轮（+18 条）的改动是**纯增量**：给已落地的 `mitsubishi-1c` 增加格式 4（尾部 `CR LF`，设备标签
 `frameFormat`，默认格式 1）。格式 4 = 格式 1 的报文体 + `0DH 0AH`（SH-080008-AB §4.2 p.32），
@@ -743,6 +780,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `host/*` | 1 | host 入口装配：`host/web_root_precedence` 钉前端静态目录的三级优先级（`--web` > `staticRoot` 配置 > 宿主目录下 `wwwroot`）与「目录里必须有 `index.html` 才启用静态服务」的门槛。这段选择只在 `Program.RunAsync` 里发生，进程内契约用例构造的是 `RestApi`、走不到它，所以抽成 `Program.ResolveWebRoot` 纯函数用宿主真实调用的同一份逻辑断言——删掉配置层（`staticRoot` 失效退回 `wwwroot`）、删掉 `index.html` 门槛（空目录把 SPA 首页整页 404）都有用例 FAIL；非空验证删配置层后实测 FAIL，`expected <.../configured>, got <.../wwwroot>` |
 | `loopback/*` | 20 | Modbus 主站 ↔ 内置从站的真实链路；含**指向未监听端口的真实连接拒绝**（`SocketException` → `comm_error`、可重试、消息带出端点、且立即返回而不是等到 `connectTimeout`）；**写超时折成逐条 `timeout` 质量而不是抛异常**（`write_to_silent_slave_times_out`：向只 accept、永不回包的从站写入 → `ok=false`、`Quality.Timeout`——写入三态 `ok`/`disabled`/`timeout` 里前两态已有用例（写后回读、写只读区），但超时这态此前零断言，`silent_slave_times_out` 只测了读；驱动若把传输层的 `DriverException.Timeout` 直接往上抛，调用方拿到的是异常而不是带 `timeout` 质量的结果，前端无法逐点显示「这台从站慢了」；非空验证把 Modbus 驱动 `catch (DriverException)` 里的 `QualityMap.From(ex.Kind)` 改成 `Quality.Bad` → FAIL `expected <Timeout>, got <Bad>`，恢复后 2.6 s PASS）；**TCP 事务号校验**（`wrong_transaction_is_rejected`：`protocol-status.md` 承诺「事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果）」，但分片用例只主动回显事务号、从没让事务号不匹配过——用原始 `TcpListener` 回一个**值完全合法、只有事务号不对**的响应（探活读保持寄存器 0、数量 1，回单寄存器值 10 本可完美解码成 Good），断言 `ProbeAsync` 抛 `DriverException` 且 `Kind=Protocol`、消息点名 `transaction mismatch`；这正是「只看值不看事务号」的实现在线上最危险的后果——一次超时后的迟到响应被下一次读吞掉、值看起来对其实张冠李戴；非空验证把 `TcpFraming.RoundTripAsync` 的 `if (gotTx != tx)` 改成 `if (false && gotTx != tx)` → 该响应被当成 10 读成功、用例 FAIL `must not be accepted`，恢复后 215 ms PASS）；**FC21 超出定型长度被拒**（`file_record_write_past_length_is_rejected`：`protocol-status.md` §2.2 明写「FC21 首次写入定型记录长度，之后只允许写前一段，超出长度回 02」，从站 `TryWriteFileRecord` 也是这么实现的，但唯一那条文件记录回环 `file_record_read_and_write_round_trip` 只写记录**内部**的前两段、长度足够，从不越过定型长度——「超出 → 02」这半条分支此前零断言，把 `values.Length > existing.Length` 那道判断删掉、写入会被静默接受用例照常全绿；允许「写多长就长多长」的后果是同一记录在不同时刻长度不一、回读按点位声明的长度取到错位的一段（值看着是合法数字、实为静默错位），比直接失败难查。用一条定型为 2 寄存器、却声明 4 寄存器的点位写过去，断言逐点 `ok=false` + `Quality.AddressError`（02 是地址类错误、落 `address_error`，与 03 非法值走协议类要区分开；1c 起地址错同样按 `retries` 重试并计入熔断）+ 记录长度仍为 2 + 已有寄存器值未被改动。四条断言**各做扰动**：接受增长 → FAIL `not ok`；只增长记录但仍回 02 → FAIL `expected <2>, got <4>`；先污染再拒 → FAIL `expected <100>, got <7>`；把 02 改 03 → FAIL `expected <AddressError>, got <Bad>`，各自独立、恢复后 152 ms PASS） |
 | `s7/*` | 33 | S7comm：17 条手算黄金帧与地址解析（TPKT/COTP 握手、PDU 协商、读/写/位读写、长度字段按传输尺寸解释（0x03–0x07 位 / 0x09 字节）、错误分类、地址字段上限、**项数字段只有一字节（256 项当场失败而不是静默截断）**），15 条主站 ↔ 内置从站回环（探活、DB/I/Q/M 读、位读写、写输入区被拒、越界落 `address_error`、bool 缺 bit 被拒、数组、按 PDU 切片、单点装不下点名失败、沉默 PLC 超时、断线重连），设备标签越界拒绝（`s7/label_out_of_range_is_rejected`：rack 0..7、slot 0..31、pduSize 240..960 越界时明确报 Unsupported、不静默截断；边界值被接受），以及**返回码 → 质量码的四条映射逐码钉住**（`s7/return_code_maps_to_quality`：`S7Write.QualityFor` 的 switch 0xFF→Good、0x05/0x0A→`address_error`、0x03→`disabled`、兜底→`Bad`；此前全库只有 `read_response_error_code_keeps_other_items` 顺带断言了 0x05→`address_error` 一处，0x0A/0x03/兜底三个分支从没被断言过——三处分野是上层「要不要熔断」的依据（address_error 是点表写错、disabled 是 CPU 保护、bad 才是链路故障），塌成一条也无人红；四条断言逐条扰动验证：挪走 0x0A → `expected <AddressError>, got <Bad>`，删 0x03 分支 → `expected <Disabled>, got <Bad>`，兜底改落 address_error → `expected <Bad>, got <AddressError>`，恢复后 4 ms PASS） |
+| `fetchwrite/*` | 50 | Siemens Fetch/Write（16 字节定长头、普通 TCP、无握手）：23 条报文级（DB/M/I/Q 读写黄金帧对到 NCM S7 手册 `C79000-G8976-C129-06` Appendix C p.212–214、应答数据从偏移 16 起、11–15 的 free 字节不校验、错误码 2/3/6 与未知码文案、DB 起始地址按 DW 字号而长度按字、M/I/Q 按字节、地址拒绝 5 条（T/C、DB0、DB256、位号 8、未知区一律 `Address` 错）、响应拒绝 3 条（错 op、短数据、错 `S5` 头）），6 条从站纯函数 handler（FETCH 取数、WRITE 落盘、错误码 2/3/6、M/I/Q 写越界返回 null 即断链），16 条真 TCP 回环（探活、DB/M/I/Q 混合读、位读、写后读回、位写读-改-写、越界逐点坏值、断链提示、重连、沉默 PLC 超时、默认端口 102 与越界端口挡在连接前），5 条窗口合并（连续合一帧且长度字段按字节、间隔各自成帧、DB 合并按字、位点不参与合并、超 8192 切帧） |
 | `modbus-rtu-over-tcp/*` | 2 | RTU 帧过 TCP 流：写出是站号+PDU+CRC16、**没有 MBAP 7 字节头**，`basics` 断言 transport=tcp、协议 id、分帧层拿到 `StreamFramingChannel`（错接串口通道会被抓住） |
 | `modbus-ascii-over-tcp/*` | 2 | ASCII 帧过 TCP 流：写出以 `:` 起、CRLF 收，`basics` 同上（查通道类型而非只查分帧类） |
 | `modbus-udp/*` | 2 | MBAP over 数据报：进程内 UDP 从站复用 `ModbusTcpFrame` 解/组报文，断言协议 id 0、单元号、PDU、**一条数据报装整帧**；用例自带 10 s 守卫，分帧若退化成 TCP 式先读头再读 body 会快速判负而不是拖满 180 s |
@@ -1179,6 +1217,7 @@ journal、outbox、MQTT 都按默认关闭——它们各自的成本由 `histor
 | WASM 控制台只验过 Chromium 与 Firefox | Safari / WebKit、移动端与真实触屏未覆盖；冒烟脚本已覆盖「登录 → 强制改密 → 首屏 → 新建设备」，但只验证 admin 一个角色 | 上线前在目标浏览器各跑一次同一套检查：`scripts/wasm-smoke.sh --browser <name>`（装了 webkit 后可直接跑） |
 | 真实硬件 | 全部用例都跑在内置从站 / 虚拟设备 / 伪终端上 | 现场接入时先用 `uic check` 与 `/api/v1/commands` 的 `device.selftest` |
 | S7 只在 S7-1200/1500 的通用语义上验过 | 符号寻址（0xB2）、S7Plus、TPDU 分片、多连接并发都明确不支持（配置或运行期直接报错，不静默降级）；S7-300/400 的机架/槽位换算与老型号的 PUT/GET 差异没有实机对照 | 现场先用 `uic sim` 的内置从站验通链路，再用真实 CPU 跑一次 `device.selftest`；机架/槽位按型号手册填 `labels.rack` / `labels.slot` |
+| Fetch/Write 只在自研从站上验过 | 全部用例跑在 `Uic.Sim.S7/FetchWriteSlave.cs` 上；真实 CP343-1/CP443-1 的「M/I/Q 写越界直接断链」这条官方例外、以及不同 CP 固件对 free 字节（偏移 11–15）的处理没有实机对照；T/C 的 ORG ID 未在官方 16 字节头文档中定义，明确拒绝 | 现场先用内置从站验通链路，再用真实 CP 跑一次 `device.selftest`；若某型号 CP 对 free 字节有要求，按抓包补校验（当前**不校验**，与手册「free」一致） |
 | 模板只支持 string/int/bool 三种参数 | 「按站点切换整段点位」这类复杂参数化做不到 | 这是刻意的：更强的模板等于一门配置语言，先把三种类型用透 |
 | CSV 导入一次只写一台设备 | 上千台设备的批量开通需要逐台调用 | 调用方循环；若需要「一个 CSV 覆盖多设备」，在文件里加 `device` 列再扩展 `PointCsv` |
 | CSV 导入无法表达 file/symbol/object 寻址 | 配方、符号、对象类点位的批量开通要走 JSON 配置而非 CSV | 这是刻意的：CSV 的列只覆盖寄存器寻址，新增一套列语义等于一门配置语言。已在 `csv/rejects_non_register_addressing` 与 `docs/configuration.md` 明确：带 fileId/recordId/path/objectType 列的 CSV 会被拒绝并提示改用 JSON 配置 |

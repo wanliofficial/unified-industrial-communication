@@ -2,10 +2,10 @@
 
 > 评估对象：[`runtime.thingsgateway.cn/docs/collection/plugins/plc/`](https://runtime.thingsgateway.cn/docs/collection/plugins/plc/)
 > 的「03 数据采集 → 协议插件配置 → PLC 与控制器」章节，**20 个厂商组 / 51 个协议页**（2026-12 快照）。
-> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（22 个协议）。
+> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（23 个协议）。
 >
-> 结论先行：**51 页里真正落地的有 16 页（16 个协议/映射各 1 页），4 页是「协议族已在、变体没做」，
-> 剩下 31 页（9 个厂商）一个字节都没实现。**
+> 结论先行：**51 页里真正落地的有 18 页（18 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
+> 剩下 31 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
 > 其中「同一帧换编码」的变体（三菱 1E ASCII/R、欧姆龙 CIP、汇川 CIP）成本最低，应该在写新厂商
 > 之前先吃掉；「同一帧换软元件表」的变体（基恩士 MC ×2、松下 MC）已随 MC profile 化一次吃完；
 > 「同一份 Modbus 报文换地址表」的四页（台达 / 汇川 / 信捷 / 麦格米特）已按设备标签 `profile` 落地（§3.5）。
@@ -57,7 +57,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` | 1E ASCII、R Binary、A3C、FX Serial 编程口、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
 | 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
-| 西门子 Siemens | 3 | ◐ | `s7` | Fetch/Write（CP343-1/CP443-1）、PPI（S7-200 RS-485） |
+| 西门子 Siemens | 3 | ◐ | `s7` / `siemens-fetch-write` | PPI（S7-200 RS-485） |
 | 信捷 Xinje | 2 | ◐ | `modbus-*`（profile） | 内部 TCP 24 位地址 |
 | 永宏 Fatek | 1 | ❌ | — | 标准 ASCII 协议（Port0/2） |
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
@@ -65,10 +65,10 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
 | **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **31 页全缺** |
 
-> 统计口径：**按页**算 ✅ 17 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、FX Links、
-> Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Logix CIP、ControlLogix CIP、Micro CIP、
-> 台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），◐ 4 页（三菱 2（1E ASCII / R Binary）+
-> 汇川 Connected CIP 1 + AB PCCC 1），❌ 30 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
+> 统计口径：**按页**算 ✅ 18 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、FX Links、
+> Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Logix CIP、ControlLogix CIP、
+> Micro CIP、台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），◐ 2 页（汇川 Connected CIP +
+> AB PCCC），❌ 31 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
 > 汇川 / 基恩士 / AB / 欧姆龙 / 三菱 / 松下 / 西门子 / 信捷 8 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
@@ -119,7 +119,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 松下 | 松下 MEWTOCOL | MEWTOCOL-COM ASCII | ❌ | — |
 | 台达 | 台达 Modbus | Modbus + DVP/AS300 映射 | ✅ | `modbus-*` + `profile: delta-dvp` / `delta-as300`（含分段区） |
 | 西门子 | Siemens S7 | ISO-on-TCP 102 | ✅ | `s7`（rack/slot/pduSize） |
-| 西门子 | Siemens Fetch/Write | 普通 TCP，CP 被动连接 | ❌ | 独立帧（16 字节头 + 读写区） |
+| 西门子 | Siemens Fetch/Write | 普通 TCP，CP 被动连接 | ✅ | `siemens-fetch-write`（16 字节定长头、无握手；ORG 01–04，DB 长度按字、M/I/Q 按字节；T/C 明确拒绝） |
 | 西门子 | Siemens PPI | PPI RS-485（S7-200） | ❌ | P0 Part C 已评估 |
 | 信捷 | 信捷 Modbus | Modbus + XC/XD/XL 映射 | ✅ | `modbus-*` + `profile: xinje-xc` / `xinje-xd`（含分段区） |
 | 信捷 | 信捷内部 | 24 位逻辑地址，TCP 502 | ❌ | — |
@@ -151,11 +151,14 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 **已明确的边界**（不改）：4E 帧、远程控制命令（`0x1001` 等）、软元件型号/回路名其它子命令、
 `.bit` 写非原子（读-改-写）。
 
-### 3.2 西门子（`s7`）
+### 3.2 西门子（`s7` / `siemens-fetch-write`）
 
-- **Fetch/Write**：`TCP 2000/2001` + 16 字节头（`S5`/`S7` 寻址模式、区域、DB 号、字节偏移、长度），
-  读写各一条被动连接。帧极简，但要新增一套地址语法（`DB20.100` 的「区域+DB+字节偏移」），
-  且**只支持偶数字节写**。
+- **Fetch/Write（已落地，`siemens-fetch-write`）**：16 字节定长头直接落在普通 TCP 上，
+  **没有 TPKT/COTP、没有握手、没有帧序号**，严格一问一答。ORG 01–04（DB/M/I/Q），
+  长度字段随区而变（DB 按字、M/I/Q 按字节）。老 S7-300/400 配 CP343-1/CP443-1 时 CP 上的
+  S7comm 是被动连接，`s7` 连不上，这条是现场唯一接法。**T/C 的 ORG ID 未在官方 16 字节头
+  文档中定义，明确拒绝**（不猜编码）；M/I/Q 的 WRITE 越界时 PLC 不回错误码而是直接断链
+  （官方明示例外），驱动在客户端侧先做范围校验。证据 `fetchwrite/*` 50 条。
 - **PPI**：S7-200 RS-485，与 S7comm 完全不同的帧（`SD/LEd/DA/SA/FC/FCS/ED`），
   站号 1–126，`dataType` 与 PPI 的 `VarType` 一一对应。ROI 仅限存量 S7-200 现场。
 - 已明确不做：S7Plus（1200/1500 优化块）、符号寻址 `0xB2`、TPDU 分片、多连接并发。
@@ -227,11 +230,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
 | **A. 同帧换编码/换表** | MC 1E ASCII、MC R Binary、汇川/欧姆龙 CIP ×3 | 5 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、Keyence ×2、松下 MC 已按此路径落地） |
-| **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、Siemens Fetch/Write、信捷内部、汇川 Computer Link、富士 SPB | 20 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪 |
+| **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、汇川 Computer Link、富士 SPB | 19 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 已按此路径落地） |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **34** = 51 − 17 ✅ | |
+| **小计** | | **33** = 51 − 18 ✅ | |
 
 > A 档 5 页的合计工作量，大致等于 B 档里 1–2 个协议——先做 A 档仍是明显的性价比。
 
@@ -247,13 +250,15 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 3. **P1（已完成）：MC 3E ASCII + 软元件表 profile 化**。3E ASCII（`mitsubishi-mc-3e-ascii`）
    与三个新协议（`keyence-mc-3e`、`keyence-mc-3e-ascii`、`panasonic-mc-3e`）已落地，
    协议数 17 → 20；它同时是三菱 R Binary 的前置。
-4. **建议新增 P2：Siemens Fetch/Write**。16 字节头的极简帧，是「老 S7-300/400 + CP 模块」
-   现场唯一的接法；S7comm 接不上这类 CP 的被动连接。
+4. **已完成 P2：Siemens Fetch/Write**（`siemens-fetch-write`，协议数 22 → 23）。16 字节头的极简帧，
+   是「老 S7-300/400 + CP 模块」现场唯一的接法；S7comm 接不上这类 CP 的被动连接。
+   证据 `fetchwrite/*` 50 条，§2.2 的该页已由 ❌ 转 ✅。
 5. **已完成 P1 后续（本版）**：Modbus 厂商地址映射（§3.5）按设备标签 `profile` + 偏移表落地，
    覆盖台达 / 汇川 / 信捷 / 麦格米特 4 页（8 档），协议数仍 20；随后 A 兼容 1E 落地，
    协议数 20 → 21（1E 是新协议名，不是换表）；再把 P0 Part B 的 FX 编程口换成**计算机链接 1C**
    （`mitsubishi-1c`，串行、格式 1），协议数 21 → 22，吃掉 FX Links 页的格式 1；随后补 1C 的
-   格式 4（尾部 `CR LF`，设备标签 `frameFormat`，协议数仍 22），FX Links 页的格式 1/4 全部落地。
+   格式 4（尾部 `CR LF`，设备标签 `frameFormat`，协议数仍 22），FX Links 页的格式 1/4 全部落地；
+   再补西门子 Fetch/Write（`siemens-fetch-write`），协议数 22 → 23，西门子页的 Fetch/Write 已消。
 6. **不建议现在做**：EDPF-NT / DL-EN1 / SR-2000（§4 D 档）、TCP 服务端（除非有明确的
    「设备主动连网关」现场）。
 
@@ -272,7 +277,7 @@ ADS）里，缺口主要在「同一帧的其它编码/其它软元件表」，�
 
 ## 7. 怎么核对这份文档
 
-- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（22 个协议，唯一事实来源）。
+- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（23 个协议，唯一事实来源）。
 - 页级事实：`/tmp/opencode/tg-plc/*.txt`（51 页正文，`fetch.py` 可重跑；正文抽取只取 `<main>`，
   站点 HTML 约 577 KB，直接看原文会撑爆上下文）。
 - 统计口径：本文的「✅/◐/❌」按页算，厂商汇总表按「该厂商是否有一页落地」算；

@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -141,6 +141,38 @@ S7 的会话参数放在**设备**的 `labels` 里（它们是 COTP 建链参数
 | `rack` | `0` | 机架号 0..7；S7-1200/1500 通常是 0 |
 | `slot` | `1` | 槽位号 0..31；S7-1200/1500 通常是 1，S7-300 常见 2 |
 | `pduSize` | `480` | 请求的 PDU 长度 240..960；**实际以 PLC 回应为准**，只有抓包联调才需要改 |
+
+### Fetch/Write 通道
+
+`protocol: "siemens-fetch-write"` 是西门子的 **16 字节定长头**协议，走**普通 TCP**
+（`transport` 必须是 `tcp`），端口默认 **102**。它**没有握手**，连上就能发读写帧，
+所以**没有** `rack`/`slot`/`pduSize` 这些设备标签。
+
+选它的判据是**设备型号**，不是「哪个更好」：
+
+- 老 S7-300/400 配 CP343-1 / CP443-1：CP 上的 S7comm 是被动连接（只做 server），
+  `s7` 连不上 → 用 `siemens-fetch-write`；
+- S7-1200/1500、多数 S7-300/400 集成网口：只认 S7comm → 用 `s7`。
+
+```json
+{
+  "id": "s7-legacy-1",
+  "name": "老 300 站",
+  "protocol": "siemens-fetch-write",
+  "transport": "tcp",
+  "host": "192.168.1.11",
+  "port": 102,
+  "timeout": "2s"
+}
+```
+
+| 通道字段 | 默认 | 说明 |
+|---|---|---|
+| `port` | `102` | 协议不约束端口（现场有把 CP 配到别的端口的）；`0` 表示「没写」，按 102 处理 |
+| `timeout` | — | 单帧读写超时；超时按链路故障处理，下一轮自动重连 |
+
+「TCP 连上了」不等于「CP 启用了 Fetch/Write」：驱动用一次 `M:0` 的读来探活，
+**首帧无响应**正是这个配置项没开的典型现象，错误消息会指向它。
 
 ### OPC UA 通道
 
@@ -974,6 +1006,7 @@ IOA 1（bool 单点）、IOA 2/4（float 短浮点）、IOA 3（uint32 计数）
 ```json
 "addressName": "holding:100"                        // Modbus 寄存器：区名:偏移[.位号]
 "addressName": "db1:0"                              // S7：区名:字节偏移[.位号]
+"addressName": "db1:16"                             // Fetch/Write：同一套写法（字节偏移，DB 号 1..255）
 "addressName": "symbol:ns=2;s=Demo.Temp"            // OPC UA：symbol: + NodeId 文本
 "addressName": "symbol:plant/line1/temp#data.temp"  // MQTT：symbol: + 主题#字段路径
 "addressName": "object:0:1:85:2:8"                  // BACnet：对象属性 + 数组索引 + 写优先级
@@ -1071,6 +1104,40 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 - 读请求会按协商出的 PDU 自动切片（请求项 12 字节 + 响应项都计入预算）。
   单个点位本身就装不下时**只让那个点位失败**并说明 PDU 上限，不拖垮整窗。
 - S7 只走寄存器式 `area:offset[.bit]`；符号/对象寻址在 S7 上未实现，配成那样会在运行期明确报错。
+
+#### Fetch/Write 的区名与偏移
+
+`protocol: "siemens-fetch-write"` 也用 `register` 结构，写法与 S7 **完全一致**，
+`offset` 同样是**字节**偏移：
+
+| `area` | 含义 | 可写 | 例子 |
+|---|---|---|---|
+| `db<N>` | 数据块 N（**1..255**） | 是 | `db1` + `offset: 16` = DB1 的字节 16 |
+| `m`（别名 `mb`/`flag`/`marker`/`merker`） | 标志区 | 是 | `m` + `offset: 6` |
+| `i`（别名 `ib`/`input`/`e`） | 输入过程映像 | 是（协议允许；PLC 侧通常会被下一次输入扫描覆盖） | `i` + `offset: 2` |
+| `q`（别名 `qb`/`output`/`a`） | 输出过程映像 | 是 | `q` + `offset: 0` |
+
+```json
+{ "id": "temperature", "dataType": "float64", "addressName": "db1:0" }
+{ "id": "running", "dataType": "bool", "addressName": "m:0.3" }
+```
+
+与 S7 的四点须知（都是协议本身的约束）：
+
+- **DB 偏移是字节偏移**（与 `s7` 一致），驱动内部再 `÷2` 换成线上的 DW 字号。
+  同一份点表在两个西门子协议之间迁移不必换算；若按 DW 字号写点表，`DB20:100`
+  会变成字节 200，读到的值「质量 good 但位置全错」。
+- **DB 的长度与偏移必须是偶数（非 bool）**：DB 区按**字**寻址，线上的长度字段是字数。
+  奇数偏移/奇数长度在**组帧前**就报地址错，**不自动对齐**（补 0 凑偶会让接收侧多拿一个
+  字节，是静默错值）。要碰单个字节请用 `.bit` 写 bool。
+- **`bit` 限 0..7**，`bool` 点位必须带位号；DB 的位读的是**所在字**、M/I/Q 的位读的是**所在字节**。
+  位写是**读-改-写，非原子**：同一字节上并发的位写会互相覆盖，临界场景请把整字节规划成一个点位。
+- **`t` / `c`（定时器/计数器）明确拒绝**：它们的 ORG ID 未在西门子官方 16 字节头文档中定义，
+  驱动不猜编码，配置期直接报地址错并说明原因。
+
+**M/I/Q 写越界会让 PLC 直接断链**：官方明示，M/I/Q 的 WRITE 越过区边界时 PLC
+不回错误码而是断掉 TCP。驱动在客户端侧先做范围校验；真的撞上时错误消息会点名这条，
+避免现场把「点表写大了」当成「网络不稳」。
 
 #### Modbus 厂商 `profile`
 
