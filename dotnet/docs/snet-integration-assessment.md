@@ -18,6 +18,8 @@
 > `X/Y/B/W` 十六进制编号、读写上限 256/160/64/64），P0 Part B 原定的 FX 编程口由它替代
 > （FX 编程口的私有地址换算厂商手册没有章节，1C 有完整规格）；只走串口，串口总线与 Modbus 各自
 > 独立（同一物理口不能混挂）。内置从站只在 pty 回环里用，`uic sim` 无串口监听；证据 `1c/*` 35 条。
+> 随后补 1C 的**格式 4**（尾部 `CR LF`，设备标签 `frameFormat`，默认格式 1；报文体/和校验范围不变，
+> 协议数仍 22），证据 `1c-f4/*` 18 条，FX Links 页的格式 1/4 全部落地。
 >
 > **P1 第二步（2026-12）**：MC 3E 按「编码 × 软元件表」拆层，同一帧层再解锁基恩士 MC
 > （二进制 / ASCII）与松下 MC，协议数 17 → 20；日系两家的状态由此从 ❌ 转 ◐。
@@ -62,7 +64,7 @@
 | `keyence-mc-3e-ascii` | Master | tcp | register（软元件名） | 自研，KEYENCE 表 + ASCII 编码（表与编码两维正交） |
 | `panasonic-mc-3e` | Master | tcp | register（软元件名） | 自研，FP7 表（DT/LD…，12 项）；位区写 `R:10.0xA` 折成绝对位 170，位区只做 bool |
 | `mitsubishi-a1e` | Master | tcp | register（软元件名） | 自研，A 兼容 1E 二进制帧：请求/响应都没有长度字段、软元件码 2 字节 ASCII、每帧 256 点；位/字打包与逐点解码复用 3E |
-| `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1，ASCII）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
+| `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1/4，ASCII；格式 4 = 格式 1 + 尾部 `CR LF`，设备标签 `frameFormat`）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`、不含 `CR LF`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
 | `fins` | Master | tcp, udp | register | 自研，同一 `fins` 按 `transport` 走 FINS/TCP 或 FINS/UDP；0101/0102 字/位读写、连续地址合并成窗 |
 | `ads` | Master | tcp | symbol | 自研，AMS/TCP 符号名 → 句柄 → 值；ReadWrite / ReadState / ReadDeviceInfo，`0x711` 自愈 |
@@ -132,7 +134,7 @@
 | 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | Micro800、DF1 串口 |
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
-| 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制、计算机链接 1C（格式 1）均已落地；缺 UDP/4E、FX Serial 编程口、FX Links 格式 4、1E ASCII、A1E、A3C、A4C、MC R |
+| 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制、计算机链接 1C（格式 1/4）均已落地；缺 UDP/4E、FX Serial 编程口、1E ASCII、A1E、A3C、A4C、MC R |
 | 日系 PLC | 欧姆龙 Omron | ◐ | HostLink / HostLink C-Mode、Omron CIP |
 | 日系 PLC | 基恩士 Keyence | ◐ | MC 二进制 / ASCII 已落（`keyence-mc-3e` / `-ascii`）；缺旧 KV 单值（TCP 8501）、Nano Upper Link、DL-EN1、SR-2000 |
 | 日系 PLC | 安川 Yaskawa | ❌ | Memobus TCP/UDP |
@@ -162,7 +164,7 @@
 > **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 22 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上（三菱/欧姆龙/基恩士/松下/倍福式的「一页不少」只倍福），其余仍缺；
 > 变体级缺口集中在已覆盖的 6 个厂商（西门子/三菱/罗克韦尔/欧姆龙/基恩士/松下）——
-> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E、计算机链接 1C（FX Links 格式 1）、
+> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E、计算机链接 1C（FX Links 格式 1/4）、
 > Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口（其中的 1E/1C 是新协议名，故协议数 22；
 > `profile` 仍只是设备标签）。
 >

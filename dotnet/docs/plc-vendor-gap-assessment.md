@@ -54,7 +54,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 罗克韦尔 AB | 6 | ◐ | `ethernet-ip-cip` | DF1 串行、CSP Ethernet（TCP 2222）、CIP `Execute PCCC`（0x1F） |
 | 麦格米特 Megmeet | 1 | ✅ | `modbus-*`（profile: megmeet-mc） | 其余软元件区基址未公布（明确拒绝） |
 | 欧姆龙 Omron | 5 | ◐ | `fins` | Host Link（串行 FA/FINS）、Host Link C-Mode、Omron CIP（非连接式/连接式） |
-| 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` | 1E ASCII、R Binary、A3C、FX Links 格式 4、FX Serial 编程口、三菱 CIP |
+| 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` | 1E ASCII、R Binary、A3C、FX Serial 编程口、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
 | 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
 | 西门子 Siemens | 3 | ◐ | `s7` | Fetch/Write（CP343-1/CP443-1）、PPI（S7-200 RS-485） |
@@ -65,10 +65,10 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
 | **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **31 页全缺** |
 
-> 统计口径：**按页**算 ✅ 16 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、Keyence MC Binary、
-> Keyence MC ASCII、松下 MC、S7、Logix CIP、ControlLogix CIP、Micro CIP、台达 Modbus、汇川 Modbus、
-> 信捷 Modbus、麦格米特 Modbus），◐ 5 页（三菱 3（1E ASCII / R Binary / FX Links 格式 1）+ 汇川
-> Connected CIP 1 + AB PCCC 1），❌ 30 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
+> 统计口径：**按页**算 ✅ 17 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、FX Links、
+> Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Logix CIP、ControlLogix CIP、Micro CIP、
+> 台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），◐ 4 页（三菱 2（1E ASCII / R Binary）+
+> 汇川 Connected CIP 1 + AB PCCC 1），❌ 30 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
 > 汇川 / 基恩士 / AB / 欧姆龙 / 三菱 / 松下 / 西门子 / 信捷 8 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
@@ -112,7 +112,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 三菱 | MC 1E ASCII | A 兼容 1E ASCII | ❌ | 同上 + ASCII 编码 |
 | 三菱 | MC R Binary | iQ-R：4B 起点 + 2B 设备码 + 子命令 `0002`/`0003` | ❌ | 同族新软元件编码 |
 | 三菱 | 三菱 A3C | 3C 帧，格式 1–4，串行 | ❌ | — |
-| 三菱 | FX Links | Computer Link 专用协议，格式 1/4 | ◐ | `mitsubishi-1c`（只做格式 1、串行 ASCII、和校验；格式 4 `CR/LF` 未做） |
+| 三菱 | FX Links | Computer Link 专用协议，格式 1/4 | ✅ | `mitsubishi-1c`（格式 1/4 均已做，设备标签 `frameFormat`；串行 ASCII + 和校验，格式 4 = 格式 1 + 尾部 `CR LF`） |
 | 三菱 | FX Serial | 编程口报文（`0x02`…`0x03` + 校验和） | ❌ | P0 Part B 的 FX 编程口改用 1C 帧实现（见上一行），编程口私有地址换算（`编号×2+1000H`）仍不做 |
 | 三菱 | 三菱 CIP | 4CH/4DH 符号标签，TCP 44818 | ❌ | CIP 层可复用 `ethernet-ip-cip` |
 | 松下 | 松下 MC | QnA 兼容 3E 二进制（FP7 内置 LAN） | ✅ | `panasonic-mc-3e`（DT/LD 表 + `字号.位号` 位寻址） |
@@ -144,7 +144,6 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | MC 1E ASCII | 1E + ASCII；**位区按 1 字节/点**编码，与 3E 的压缩位不同 | 位采集不能复用 3E 的位解包 |
 | MC R Binary | 软元件起点 **4 字节**、设备码 **2 字节**、子命令 `0002H`/`0003H`；`X/Y` 始终十六进制（不做前导零八进制）；长定时器批读每点 **4 WORD** | iQ-R 设备的地址编码与 3E 不兼容，硬套会整体错位 |
 | A3C | 3C 帧（`ENQ`/`STX`/`ETX`/`CR`/`LF` 四种格式）+ 和校验；单帧 950 WORD / 4096 字节 | 独立串行报文，不能靠 3E 加个 framing 得到 |
-| FX Links | Computer Link 专用协议，只允许格式 1/4，单帧 64 WORD / 256 位 | 与 A3C 是两套报文，站号范围也不同（0–15 vs 0–31） |
 | FX Serial | 编程口报文，单帧 127 WORD / 254 字节，新旧命令前缀会改变**逻辑地址到内部地址的映射** | 内部地址映射错会让 `D100` 读到别的寄存器，且「看着有量」 |
 | 三菱 CIP | 4CH/4DH 符号标签 + slot/backplane 路由 | 与 MC 软元件寻址是两套模型 |
 | 传输 | TG 支持 UDP / TCP 服务端；本项目仅 TCP 客户端 | 见 §3.7 |
@@ -228,11 +227,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
 | **A. 同帧换编码/换表** | MC 1E ASCII、MC R Binary、汇川/欧姆龙 CIP ×3 | 5 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、Keyence ×2、松下 MC 已按此路径落地） |
-| **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Links 格式 4（格式 1 已由 1C 落地）、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、Siemens Fetch/Write、信捷内部、汇川 Computer Link、富士 SPB | 21 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪 |
+| **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、Siemens Fetch/Write、信捷内部、汇川 Computer Link、富士 SPB | 20 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪 |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **35** = 51 − 16 ✅ | |
+| **小计** | | **34** = 51 − 17 ✅ | |
 
 > A 档 5 页的合计工作量，大致等于 B 档里 1–2 个协议——先做 A 档仍是明显的性价比。
 
@@ -253,7 +252,8 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 5. **已完成 P1 后续（本版）**：Modbus 厂商地址映射（§3.5）按设备标签 `profile` + 偏移表落地，
    覆盖台达 / 汇川 / 信捷 / 麦格米特 4 页（8 档），协议数仍 20；随后 A 兼容 1E 落地，
    协议数 20 → 21（1E 是新协议名，不是换表）；再把 P0 Part B 的 FX 编程口换成**计算机链接 1C**
-   （`mitsubishi-1c`，串行、格式 1），协议数 21 → 22，吃掉 FX Links 页的格式 1。
+   （`mitsubishi-1c`，串行、格式 1），协议数 21 → 22，吃掉 FX Links 页的格式 1；随后补 1C 的
+   格式 4（尾部 `CR LF`，设备标签 `frameFormat`，协议数仍 22），FX Links 页的格式 1/4 全部落地。
 6. **不建议现在做**：EDPF-NT / DL-EN1 / SR-2000（§4 D 档）、TCP 服务端（除非有明确的
    「设备主动连网关」现场）。
 
