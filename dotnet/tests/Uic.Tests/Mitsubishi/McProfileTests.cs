@@ -33,8 +33,11 @@ internal static class McProfileTests
             ("panasonic-mc-3e", "panasonic", McEncoding.Binary, McFrameKind.Qna3E),
             // 1E 的编码也是二进制：只按「表 + 编码」反查会撞成 mitsubishi-mc-3e。
             ("mitsubishi-a1e", "mitsubishi-1e", McEncoding.Binary, McFrameKind.A1E),
+            ("mitsubishi-a1e-ascii", "mitsubishi-1e", McEncoding.Ascii, McFrameKind.A1E),
             // 1C 的编码也是二进制，且它的软元件码是 ASCII：帧代际是唯一能区分它的维度。
             ("mitsubishi-1c", "mitsubishi", McEncoding.Binary, McFrameKind.Mc1C),
+            // 4E 的编码也是二进制、表与 3E 同源：帧代际是唯一能区分它的维度。
+            ("mitsubishi-mc-4e", "mitsubishi", McEncoding.Binary, McFrameKind.R4E),
         };
 
         foreach (var (protocol, profile, encoding, frame) in expected)
@@ -76,11 +79,12 @@ internal static class McProfileTests
             () => McProtocols.ToProtocol(McProfiles.Panasonic, McEncoding.Ascii),
             "Panasonic has no ASCII dialect");
 
-        t.Equal(8, McProtocols.Names.Count, "eight MC protocol ids are registered");
+        t.Equal(9, McProtocols.Names.Count, "nine MC protocol ids are registered");
         t.Ok(McProtocols.Names.Contains("keyence-mc-3e-ascii"), "the ASCII Keyence id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E binary id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-a1e-ascii"), "the A-compatible 1E ASCII id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-1c"), "the computer link 1C id is listed");
+        t.Ok(McProtocols.Names.Contains("mitsubishi-mc-4e"), "the iQ-R 4E id is listed");
 
         return Task.CompletedTask;
     }

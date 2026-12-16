@@ -41,9 +41,10 @@ public sealed class MitsubishiBasics
     public McEncoding Encoding { get; init; } = McEncoding.Binary;
 
     /// <summary>
-    /// 帧代际（3E / A 兼容 1E）。同样是**连接属性**：一个端口只认一代帧，
-    /// 3E 的 <c>50 00</c> 打到 1E 端口上是「连上了但永远无响应」。
-    /// 放进单例键里，1E 与 3E 两条通道才不会共用一条会话。
+    /// 帧代际（3E / A 兼容 1E / iQ-R 4E）。同样是**连接属性**：一个端口只认一代帧，
+    /// 3E 的 <c>50 00</c> 打到 1E 端口上是「连上了但永远无响应」，打到 iQ-R 的 4E 端口上
+    /// 则是端码报错或读到错位的值。
+    /// 放进单例键里，1E/4E 与 3E 两条通道才不会共用一条会话。
     /// </summary>
     public McFrameKind Frame { get; init; } = McFrameKind.Qna3E;
 
@@ -88,12 +89,14 @@ public sealed class MitsubishiBasics
 
     /// <summary>
     /// 按帧代际选 codec。1C 只有一种编码（见 <see cref="Mc1cCodec"/>），1E 有二进制与 ASCII
-    /// 两种（见 <see cref="Mc1eCodecs"/>），3E 按编码分（<see cref="McCodecs"/>）。
+    /// 两种（见 <see cref="Mc1eCodecs"/>），4E 只有 iQ-R 二进制一种（见 <see cref="Mc4eCodec"/>），
+    /// 3E 按编码分（<see cref="McCodecs"/>）。
     /// </summary>
     public IMcCodec Codec() => Frame switch
     {
         McFrameKind.Mc1C => Mc1cCodec.For(FrameFormat),
         McFrameKind.A1E => Mc1eCodecs.For(Encoding),
+        McFrameKind.R4E => Mc4eCodec.Instance,
         _ => McCodecs.For(Encoding),
     };
 
@@ -116,14 +119,14 @@ public sealed class MitsubishiBasics
         if (dialect.Frame == McFrameKind.Mc1C) Guard1cLabels(device, channel, protocol);
         else if (channel.Serial is not null)
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
-                "only the computer link 1C frame runs over serial; 3E/1E are TCP-only " +
+                "only the computer link 1C frame runs over serial; 3E/1E/4E are TCP-only " +
                 "(remove channel.serial or use protocol mitsubishi-1c)");
 
-        // frameFormat 只对 1C 有意义：3E/1E 只有一种消息封装，出现该标签说明配置抄错了。
+        // frameFormat 只对 1C 有意义：3E/1E/4E 只有一种消息封装，出现该标签说明配置抄错了。
         if (dialect.Frame != McFrameKind.Mc1C && device.Label("frameFormat") is not null)
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 "labels.frameFormat only applies to the computer link 1C frame (mitsubishi-1c); " +
-                "3E/1E have a single message format");
+                "3E/1E/4E have a single message format");
 
         var serial = dialect.Frame == McFrameKind.Mc1C ? channel.Serial : null;
 
