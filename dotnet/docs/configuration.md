@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -420,8 +420,7 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
 ### 三菱 A 兼容 1E 通道（主站）
 
 `protocol: "mitsubishi-a1e"` 表示走 **A 兼容 1E 帧（二进制）**——QJ71E71-100、FX3U-ENET 这类
-只认 1E 的老端口用它，`transport` 仍是 `tcp`，端口同样默认 **5000**。1E 只有二进制，
-没有 ASCII 形态，所以不存在 `mitsubishi-a1e-ascii`。
+只认 1E 的老端口用它，`transport` 仍是 `tcp`，端口同样默认 **5000**。
 
 ```json
 {
@@ -430,6 +429,23 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
   "protocol": "mitsubishi-a1e",
   "transport": "tcp",
   "host": "192.168.1.60",
+  "port": 5000
+}
+```
+
+**1E 也有 ASCII 形态**：`protocol: "mitsubishi-a1e-ascii"` 是同一代帧的文本表示（工程工具
+把 1E 端口配成 ASCII 时用），端口、站标签、软元件表、每帧上限都与二进制完全相同，只有
+「字节 ↔ hex 文本」这一层不同——请求头 24 字符、响应头 4 字符、**没有长度字段、没有 STX/ETX**，
+软元件码写成 4 位 hex 且**在号之前**（`D` = `4420` + 号 8 位）。二进制口打 ASCII（或反之）会
+表现为「连上了但永远无响应」，所以协议名必须与实际配置一致，驱动不做自动识别。示例：
+
+```json
+{
+  "id": "mc-a1e-ascii-1",
+  "name": "三菱 A 兼容 1E ASCII",
+  "protocol": "mitsubishi-a1e-ascii",
+  "transport": "tcp",
+  "host": "192.168.1.61",
   "port": 5000
 }
 ```
@@ -456,7 +472,7 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
 `DX` / `DY` / `SB` 在 1E 里不存在，配置了会在组帧前报 `address_error`；特殊继电器/寄存器
 按手册写 `M:9000` / `D:9000`。`addressName` 形状与 3E 相同（`D:100`、`D:100.3`、`M:0`）。
 
-**每帧上限是 256 点**（点数字段只有 1 字节，`00H` 表示 256），读/写、字/位都是这个数：
+**每帧上限是 256 点**（二进制点数字段只有 1 字节、ASCII 2 字符，`00H`/`00` 表示 256），读/写、字/位都是这个数：
 超过 256 字的数组点无法切窗，会在发帧前标 `address_error` 并点名上限。位/字打包与 3E
 完全一致（位 2 点/字节、首点在高 4 位；字每点线上小端），所以 `byteOrder` 与 `.bit` 语义
 照搬上一节。
@@ -1181,7 +1197,8 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 `.bit`，位软元件只能按 `bool` 读，两者配错都在组帧前报 `address_error`。
 `protocol: "mitsubishi-a1e"` 的形状完全相同，只是 `area` 取 A 系列世代的表
 （字 `D`/`W`/`R`/`TN`/`CN`，位 `X`/`Y`/`M`/`L`/`S`/`F`/`B`/`TS`/`TC`/`CS`/`CC`），
-单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」。`protocol: "mitsubishi-1c"` 也复用同一
+单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」；`mitsubishi-a1e-ascii` 是同一代帧的 ASCII
+形态，软元件表与地址形状完全一样，只有线上表示不同。`protocol: "mitsubishi-1c"` 也复用同一
 `area:offset[.bit]` 形状，但编号基数按软元件分流（`X/Y/B/W` 十六进制，其余十进制），
 软元件表、串口参数与单帧上限见前文「三菱计算机链接 1C 通道」。
 

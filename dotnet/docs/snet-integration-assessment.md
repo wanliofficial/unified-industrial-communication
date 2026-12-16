@@ -11,7 +11,7 @@
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
 > `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
-> 矩阵见 §3.4（其后 1C 与 Fetch/Write 落地，现为 23 个，见下条）。
+> 矩阵见 §3.4（其后 1C、Fetch/Write 与 1E ASCII 落地，现为 24 个，见下条）。
 >
 > **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
 > 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
@@ -30,7 +30,7 @@
 >
 > **P0 Part B（2026-12）**：三菱 A 兼容 1E（`mitsubishi-a1e`）落地，协议数 20 → 21；
 > 它只换帧代际（无长度字段、2 字节软元件码、每帧 256 点），位/字打包与逐点解码复用 3E，
-> 内置从站同步支持 1E（证据 `a1e/*` 28 条）。三菱的剩余老变体只剩 1E ASCII/A1E/A3C/A4C/FX。
+> 内置从站同步支持 1E（证据 `a1e/*` 28 条）。三菱的剩余老变体只剩 A1E/A3C/A4C/FX（1E ASCII 见下条）。
 >
 > **西门子第二代帧（2026-12）**：Fetch/Write（`siemens-fetch-write`）落地，协议数 22 → 23。
 > 它是 S5 协议族的 16 字节定长头，直接落在普通 TCP 上（无 TPKT/COTP、无握手、无帧序号），
@@ -38,6 +38,12 @@
 > 是被动连接，`s7` 连不上，这条是现场唯一接法。ORG 01–04（DB/M/I/Q），长度字段随区而变
 > （DB 按字、M/I/Q 按字节）；T/C 的 ORG ID 未在官方 16 字节头文档中定义，明确拒绝。
 > 证据 `fetchwrite/*` 50 条。`Snet.Siemens` 的 FetchWrite 缺口由此补齐。
+>
+> **A 档（2026-12）**：三菱 A 兼容 1E ASCII（`mitsubishi-a1e-ascii`）落地，协议数 23 → 24。
+> 同一代 1E 帧的文本形态：请求头 24 字符、响应头 4 字符、**没有长度字段、没有 STX/ETX**，
+> 软元件码写成 4 位 hex 且**在号之前**（`D` = `4420` + 号 8 位），数据表示（字 4 hex 大端、
+> 位 1 字符）复用 3E ASCII；内置从站同步支持 1E ASCII（证据 `a1e-ascii/*` 28 条）。
+> 三菱的剩余老变体只剩 A1E/A3C/A4C/FX。
 
 ## 1. 两套驱动模型对不上的地方
 
@@ -54,7 +60,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（23 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（24 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -72,6 +78,7 @@
 | `keyence-mc-3e-ascii` | Master | tcp | register（软元件名） | 自研，KEYENCE 表 + ASCII 编码（表与编码两维正交） |
 | `panasonic-mc-3e` | Master | tcp | register（软元件名） | 自研，FP7 表（DT/LD…，12 项）；位区写 `R:10.0xA` 折成绝对位 170，位区只做 bool |
 | `mitsubishi-a1e` | Master | tcp | register（软元件名） | 自研，A 兼容 1E 二进制帧：请求/响应都没有长度字段、软元件码 2 字节 ASCII、每帧 256 点；位/字打包与逐点解码复用 3E |
+| `mitsubishi-a1e-ascii` | Master | tcp | register（软元件名） | 自研，A 兼容 1E ASCII 帧：同一代 1E 的文本形态，请求头 24 字符、响应头 4 字符、**没有长度字段/STX/ETX/校验和**，软元件码 4 位 hex 且**在号之前**（`D` = `4420` + 号 8 位）；数据表示（字 4 hex 大端、位 1 字符）复用 3E ASCII；位/字打包复用 `McWords`，编码与帧代际正交 |
 | `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1/4，ASCII；格式 4 = 格式 1 + 尾部 `CR LF`，设备标签 `frameFormat`）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`、不含 `CR LF`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
 | `fins` | Master | tcp, udp | register | 自研，同一 `fins` 按 `transport` 走 FINS/TCP 或 FINS/UDP；0101/0102 字/位读写、连续地址合并成窗 |
@@ -103,7 +110,7 @@
 
 | Snet 包 | 协议 | 你当前 | 桥接难度 / 备注 |
 |---|---|---|---|
-| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制与计算机链接 1C | 低-中：只剩 UDP/4E、FX 串行、1E ASCII/A1E/A3C/A4C 等变体 |
+| `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制/ASCII 与计算机链接 1C | 低-中：只剩 UDP/4E、FX 串行、A1E/A3C/A4C 等变体 |
 | `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 + Fetch/Write 主站 | 中：缺 S7-200 的 PPI、S7Plus（1200/1500 优化协议）；FetchWrite 已补齐（`siemens-fetch-write`，证据 `fetchwrite/*` 50 条） |
 | `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址） | 中：缺 Micro800（MicroCip）、DF1 串口 |
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP） | 中：缺 HostLink / HostLink C-Mode、Omron CIP |
@@ -169,12 +176,12 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 23 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 24 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上（三菱/欧姆龙/基恩士/松下/倍福式的「一页不少」只倍福），其余仍缺；
 > 变体级缺口集中在已覆盖的 6 个厂商（西门子/三菱/罗克韦尔/欧姆龙/基恩士/松下）——
-> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E、计算机链接 1C（FX Links 格式 1/4）、
+> Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E（二进制 + ASCII）、计算机链接 1C（FX Links 格式 1/4）、
 > 西门子 Fetch/Write、Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口（其中的 1E/1C/Fetch/Write
-> 是新协议名，故协议数 23；`profile` 仍只是设备标签）。
+> 是新协议名，故协议数 24；`profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：

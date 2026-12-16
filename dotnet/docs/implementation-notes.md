@@ -130,25 +130,29 @@
   以及**M/I/Q 的 WRITE 越界时 PLC 不回错误码而是直接断链**（官方明示例外）——后者在客户端侧
   先做范围校验，真撞上时错误消息点名这条，避免现场把「点表写大了」当成「网络不稳」。
   T/C 的 ORG ID 未在官方 16 字节头文档中定义，**明确拒绝**而不是猜一个编码。
-- **MC 手写字节层，但只做 3E 的两种编码、1E 的二进制与 1C 的格式 1/4。** 判据和 S7 一样：
+- **MC 手写字节层，但只做 3E 的两种编码、1E 的二进制/ASCII 与 1C 的格式 1/4。** 判据和 S7 一样：
   帧是定长头 + 定长软元件段（1C 是控制码 + 定长路由/数据）的结构化报文，没有加密握手，
   可以用黄金帧逐字节钉住（`mc/read_word_request_frame`、`a1e/read_word_request_frame`、
   `1c/golden_read_words_d100_x3` 等）。
   3E 的二进制与 ASCII 是同一套命令的两种表示，差异收在 `IMcCodec` 一层（`McBinaryCodec`/
   `McAsciiCodec`），回包一律转成二进制规范字节再解码——所以窗口、逐点解码、`.bit` 读改写
   只有一份。1E 换的是**帧代际**：没有长度字段（收帧只能按「结束码 + 请求点数」推）、
-  软元件码 2 字节 ASCII、每帧 256 点；1C 也换代际且**换了承载**：串行、ASCII、
+  软元件码 2 字节 ASCII、每帧 256 点；1E 的 ASCII 形态（`mitsubishi-a1e-ascii`）是同一代帧的
+  文本表示，**没有 STX/ETX、没有校验和、没有长度字段**，请求头 24 字符、响应头 4 字符，
+  软元件码写成 4 位 hex 且**在号之前**（`D` = `4420` + 号 8 位，与二进制「号 4 + 码 2」顺序相反），
+  数据表示（字 4 hex 大端、位 1 字符）复用 3E ASCII；奇数点位位读响应补 1 个 dummy `0`（`30H`），
+  位写请求不补齐。1C 也换代际且**换了承载**：串行、ASCII、
   `ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64。
   1C 的消息封装再分格式 1/4：格式 4 = 格式 1 + 尾部 `CR LF`（`0DH 0AH`，SH-080008-AB p.32），
   报文体、软元件表、编号基数、和校验范围全不变，由设备标签 `frameFormat` 跟随模块侧设置。
   两者的位/字打包与 3E 完全一致，所以复用同一份 `McWords` 与逐点解码，差异分别收在
-  `Mc1eCodec` / `Mc1cCodec`（后者按 `Mc1cFormat` 缓存两个实例）。帧代际作为**方言的第三维**
+  `Mc1eCodec` / `Mc1eAsciiCodec` / `Mc1cCodec`（后者按 `Mc1cFormat` 缓存两个实例）。帧代际作为**方言的第三维**
   （厂商表 × 编码 × 帧代际）进单例键，格式作为 1C 内的第四维（`MitsubishiBasics.FrameFormat`），
   否则 1E 与 3E 的编码都是二进制、1C 的 ASCII 也会与 3E ASCII 撞车，两条通道会共用一条会话。
-  但「MC」是一族协议：UDP、4E 的站号扩展头、1E ASCII/A1E/A3C/A4C、1C 格式 2/3/5、FX 编程口
+  但「MC」是一族协议：UDP、4E 的站号扩展头、A1E/A3C/A4C、1C 格式 2/3/5、FX 编程口
   各自是另一套帧，混进来会让「支持 MC」变成「支持了其中一小部分」；因此驱动只接受 3E 的
   5 个协议名（`mitsubishi-mc-3e`/`-ascii`、`keyence-mc-3e`/`-ascii`、`panasonic-mc-3e`）、
-  1E 的 1 个（`mitsubishi-a1e`）与 1C 的 1 个（`mitsubishi-1c`），其余明确报错。
+  1E 的 2 个（`mitsubishi-a1e`/`-ascii`）与 1C 的 1 个（`mitsubishi-1c`），其余明确报错。
   编码是**通道属性**，一个端口只说一种，不做首字节自动识别——配置错要表现为链路失败，
   而不是被识别掩盖。
 - **1C 的串口总线不与 Modbus 合并。** Modbus 的 `SerialPortTable` 已经过 T15–T18 的真串口
