@@ -20,7 +20,7 @@ public sealed class Mc1eCodec : IMcCodec
 
     private Mc1eCodec() { }
 
-    /// <summary>1E 只有二进制（ASCII 形态本版不做，见设计 §1.2）。</summary>
+    /// <summary>1E 二进制。ASCII 形态由 <see cref="Mc1eAsciiCodec"/> 提供（同一代帧的文本形态）。</summary>
     public McEncoding Encoding => McEncoding.Binary;
 
     public string Protocol => McProtocols.MitsubishiA1e;

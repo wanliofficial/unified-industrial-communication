@@ -210,12 +210,18 @@ public sealed class McAsciiCodec : IMcCodec
         }
     }
 
-    /// <summary>ASCII 数据字符 → 二进制规范字节（字小端、位 2 点/字节），下游解码零改动。</summary>
-    public byte[] TextToData(ReadOnlySpan<byte> text, int count, bool bits)
+    /// <summary>
+    /// ASCII 数据字符 → 二进制规范字节（字小端、位 2 点/字节），下游解码零改动。
+    /// <paramref name="protocol"/> 让错误消息点名实际通道（1E ASCII 复用它时传自己的名字，
+    /// 否则解码失败会误报成 3E ASCII）。
+    /// </summary>
+    public byte[] TextToData(ReadOnlySpan<byte> text, int count, bool bits, string? protocol = null)
     {
+        protocol ??= Protocol;
+
         var expected = DataBytes(count, bits);
         if (text.Length != (bits ? count : count * 4))
-            throw DriverException.ProtocolError(Protocol, "read",
+            throw DriverException.ProtocolError(protocol, "read",
                 $"data carries {text.Length} character(s), {count} {(bits ? "bit" : "word")} point(s) need " +
                 $"{(bits ? count : count * 4)}");
 
@@ -226,7 +232,7 @@ public sealed class McAsciiCodec : IMcCodec
             {
                 var c = text[i];
                 if (c is not ((byte)'0' or (byte)'1'))
-                    throw DriverException.ProtocolError(Protocol, "read",
+                    throw DriverException.ProtocolError(protocol, "read",
                         $"non-boolean character '{(char)c}' in bit data at offset {i}");
                 if (c == (byte)'1')
                     data[i / 2] |= i % 2 == 0 ? (byte)0x10 : (byte)0x01;
@@ -237,8 +243,9 @@ public sealed class McAsciiCodec : IMcCodec
             for (var i = 0; i < count; i++)
             {
                 if (!TryParseHex(text.Slice(i * 4, 4), out var word))
-                    throw DriverException.ProtocolError(Protocol, "read",
-                        $"non-hex word \"{Text(text.Slice(i * 4, 4))}\" at offset {i}");                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(i * 2, 2), (ushort)word);
+                    throw DriverException.ProtocolError(protocol, "read",
+                        $"non-hex word \"{Text(text.Slice(i * 4, 4))}\" at offset {i}");
+                BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(i * 2, 2), (ushort)word);
             }
         }
 

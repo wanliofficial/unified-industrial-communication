@@ -29,6 +29,12 @@ public static class McProtocols
     public const string MitsubishiA1e = "mitsubishi-a1e";
 
     /// <summary>
+    /// A 兼容 1E ASCII（同一代帧的文本形态；没有长度字段、没有 STX/ETX，软元件码在号之前）。
+    /// 帧结构与 3E ASCII 不同，见 <see cref="Mc1eAsciiCodec"/>。
+    /// </summary>
+    public const string MitsubishiA1eAscii = "mitsubishi-a1e-ascii";
+
+    /// <summary>
     /// 计算机链接 1C 帧（串行；ASCII 控制码 + 和校验，没有长度字段、没有副头）。
     /// 只有 format 1 与串口两种形态，见 <see cref="Mc1cConstants"/>。
     /// </summary>
@@ -42,6 +48,7 @@ public static class McProtocols
         (KeyenceAscii, new McDialect(McProfiles.Keyence, McEncoding.Ascii)),
         (PanasonicBinary, new McDialect(McProfiles.Panasonic, McEncoding.Binary)),
         (MitsubishiA1e, new McDialect(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E)),
+        (MitsubishiA1eAscii, new McDialect(Mc1eProfiles.Melsec, McEncoding.Ascii, McFrameKind.A1E)),
         (Mitsubishi1c, new McDialect(Mc1cProfiles.Melsec, McEncoding.Binary, McFrameKind.Mc1C)),
     };
 

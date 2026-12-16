@@ -1,18 +1,22 @@
 namespace Uic.Codec.Mitsubishi;
 
 /// <summary>
-/// MC 3E 的两种线上编码。帧结构、命令、端码完全一致，差别只在「字节还是十六进制文本」：
-/// 二进制帧头 9 字节、长度以字节计；ASCII 帧头 18 字符、长度以字符计。
+/// MC 的两种线上编码。帧结构、命令、端码完全一致，差别只在「字节还是十六进制文本」：
+/// 二进制帧头以字节计、长度以字节计；ASCII 帧头以字符计、长度以字符计。
 ///
-/// 1E 没有第三种编码：它只有二进制（见 <see cref="McFrameKind.A1E"/>），
-/// 所以本枚举里没有 <c>A1e</c>——帧代际是另一维，混进来会让「编码」同时表示两件事。
+/// 编码与帧代际是**两个正交的维度**：3E 有二进制/ASCII 两种（<c>mitsubishi-mc-3e</c> /
+/// <c>-ascii</c>），A 兼容 1E 也有二进制/ASCII 两种（<c>mitsubishi-a1e</c> /
+/// <c>mitsubishi-a1e-ascii</c>）。所以本枚举只表示「字节 / 文本」，不表示帧代际；
+/// 具体是 3E 还是 1E 由 <see cref="McFrameKind"/> 决定（见 <see cref="McDialect"/>）。
+/// 计算机链接 1C 是第三类形态（<c>ENQ</c>/<c>ACK</c>/<c>STX</c>/<c>ETX</c> + 和校验），
+/// 走自己的 codec，不塞进这个枚举。
 /// </summary>
 public enum McEncoding
 {
-    /// <summary>Qna-3E 二进制（<c>mitsubishi-mc-3e</c>）。</summary>
+    /// <summary>二进制（3E 或 1E 视帧代际而定）。</summary>
     Binary = 0,
 
-    /// <summary>Qna-3E ASCII（<c>mitsubishi-mc-3e-ascii</c>）。</summary>
+    /// <summary>ASCII 文本（3E 或 1E 视帧代际而定）。</summary>
     Ascii = 1,
 }
 
@@ -54,9 +58,10 @@ public interface IMcCodec
     /// <summary>
     /// 一次请求在**线上**占多少数据字符（不是二进制规范字节）。
     ///
-    /// 3E/1E 的在线表示就是字节（二进制编码），1C 是 ASCII：位 1 字符/点、字 4 字符/点。
-    /// 1C 的回包没有长度字段，<c>STX</c> 形态的剩余字节数只能用这个值算；3E/1E 的
-    /// <see cref="ResponseBodyLength"/> 走头里的长度字段，此值只用于后续长度校验。
+    /// 二进制编码返回字节数；ASCII 编码（3E/1E/1C）返回字符数：位 1 字符/点、字 4 字符/点。
+    /// 1E ASCII 的位读还会把奇数点补齐成偶数个字符（手册 p.403），这里一并返回补齐后的值。
+    /// 1C 的回包没有长度字段，<c>STX</c> 形态的剩余字节数只能用这个值算；3E 的
+    /// <see cref="ResponseBodyLength"/> 走头里的长度字段，1E 的走「结束码 + 点数」，此值只用于后续长度校验。
     /// </summary>
     int WireDataLength(int count, bool bits);
 
@@ -91,7 +96,7 @@ public interface IMcCodec
     McEndResult ParseWrite(ReadOnlySpan<byte> frame, string? protocol = null);
 }
 
-/// <summary>编码 → codec 实例。无状态，按编码固定复用。</summary>
+/// <summary>编码 → 3E codec 实例。无状态，按编码固定复用。1E 用 <see cref="Mc1eCodecs"/>。</summary>
 public static class McCodecs
 {
     public static IMcCodec For(McEncoding encoding) => encoding switch
