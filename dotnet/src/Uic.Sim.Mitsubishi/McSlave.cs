@@ -231,6 +231,107 @@ public static class McSlaveHandler
         return frame;
     }
 
+    // ── A 兼容 1E ASCII ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// A 兼容 1E ASCII 请求 → 响应。与 <see cref="Handle1e"/> 同一套语义判定
+    /// （复用 <see cref="Execute"/>），只把字段解析/组帧换成文本表示：
+    /// 请求头 24 字符（副头2+PC2+定时器4+码4+号8+点数2+固定2），响应头 4 字符。
+    /// <c>null</c> 表示「这条请求不能服务，断开连接」（内置从站没有模块错误码表）。
+    /// </summary>
+    public static byte[]? Handle1eAscii(McSlaveModel model, ReadOnlySpan<byte> request)
+    {
+        if (request.Length < Mc1eAsciiCodec.RequestHeaderLength) return null;
+
+        if (!McAsciiCodec.TryParseHex(request[..2], out var command) ||
+            command > Mc1eConstants.CommandWriteWords) return null;
+
+        if (!McAsciiCodec.TryParseHex(request.Slice(2, 2), out var pc)) return null;
+        if (!McAsciiCodec.TryParseHex(request.Slice(8, 4), out var code)) return null;
+        if (!McAsciiCodec.TryParseHex(request.Slice(12, 8), out var number)) return null;
+        if (!McAsciiCodec.TryParseHex(request.Slice(20, 2), out var pointsRaw)) return null;
+        if (!McAsciiCodec.TryParseHex(request.Slice(22, 2), out var fixedValue)) return null;
+
+        // ACPU 站号：FFH = 本站，01H–40H = 其它站（p.393）。0 与 >40H 是确定的 PC 号错误。
+        if (pc != McConstants.DefaultPc && (pc == 0 || pc > 0x40))
+            return A1eAsciiResponse((byte)command, Mc1eConstants.EndCodeAbnormal,
+                ReadOnlySpan<char>.Empty, Mc1eConstants.AbnormalPcNumber);
+
+        // 固定值域必须是 0；不是 0 说明发帧方把字段拼错了，后面的偏移全不可信。
+        if (fixedValue != Mc1eConstants.FixedValue) return null;
+
+        var count = pointsRaw == 0 ? Mc1eConstants.MaxPoints : pointsRaw;
+
+        if (!TryFindByCode(Mc1eProfiles.Melsec, (ushort)code, out var device)) return null;
+
+        var bits = command is Mc1eConstants.CommandReadBits or Mc1eConstants.CommandWriteBits;
+        var write = command is Mc1eConstants.CommandWriteBits or Mc1eConstants.CommandWriteWords;
+
+        // 请求里的写数据字符数：位写 n 字符（不补齐）、字写 4n 字符；读命令没有数据。
+        var expectedChars = write ? (bits ? count : count * 4) : 0;
+        if (request.Length != Mc1eAsciiCodec.RequestHeaderLength + expectedChars) return null;
+
+        ReadOnlySpan<byte> data = ReadOnlySpan<byte>.Empty;
+        if (write)
+        {
+            try
+            {
+                data = McAsciiCodec.Instance.TextToData(
+                    request[Mc1eAsciiCodec.RequestHeaderLength..], count, bits,
+                    McProtocols.MitsubishiA1eAscii);
+            }
+            catch (DriverException)
+            {
+                // 写数据的字符数/十六进制不合法：与二进制「长度与内容不符」同一个处理（断链）。
+                return null;
+            }
+        }
+
+        var command3e = write ? McConstants.CommandBatchWrite : McConstants.CommandBatchRead;
+        var subcommand = bits ? McConstants.SubcommandBit : McConstants.SubcommandWord;
+
+        Interlocked.Increment(ref model.RequestCount);
+
+        var result = Execute(model, command3e, subcommand, device, number, count, data);
+
+        // 端码非零（越界、命令与软元件不符…）没有可写的厂商码：断链。
+        if (result.EndCode != 0) return null;
+
+        var text = result.Data.Length > 0
+            ? McAsciiCodec.DataToText(result.Data, count, bits)
+            : ReadOnlySpan<char>.Empty;
+
+        // 位读奇数点：设备补 1 个 dummy '0'（p.403）。
+        if (bits && count % 2 == 1)
+        {
+            var padded = new char[text.Length + 1];
+            text.CopyTo(padded.AsSpan(0, text.Length));
+            padded[^1] = '0';
+            text = padded;
+        }
+
+        return A1eAsciiResponse((byte)command, Mc1eConstants.EndCodeNormal, text, abnormal: null);
+    }
+
+    /// <summary>组 1E ASCII 响应：副头 2 字符（命令 + 0x80）+ 结束码 2 字符 + [异常码 2] + 数据字符。</summary>
+    private static byte[] A1eAsciiResponse(
+        byte command, byte endCode, ReadOnlySpan<char> data, byte? abnormal)
+    {
+        var chars = new char[Mc1eAsciiCodec.ResponseHeaderLength + (abnormal is null ? 0 : 2) + data.Length];
+        McAsciiCodec.WriteHex(chars.AsSpan(0, 2), command + Mc1eConstants.ResponseOffset, 2);
+        McAsciiCodec.WriteHex(chars.AsSpan(2, 2), endCode, 2);
+
+        var at = Mc1eAsciiCodec.ResponseHeaderLength;
+        if (abnormal is { } code)
+        {
+            McAsciiCodec.WriteHex(chars.AsSpan(at, 2), code, 2);
+            at += 2;
+        }
+
+        data.CopyTo(chars.AsSpan(at));
+        return Encoding.ASCII.GetBytes(chars);
+    }
+
     /// <summary>
     /// 语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用；
     /// 软元件由调用方按**自己那代帧的码表**反查好再传进来（3E 1 字节、1E 2 字节 ASCII）。
@@ -400,7 +501,9 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         _encoding = encoding;
         _frame = frame;
         _headerLength = frame == McFrameKind.A1E
-            ? Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength
+            ? encoding == McEncoding.Ascii
+                ? Mc1eAsciiCodec.RequestHeaderLength
+                : Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength
             : McCodecs.For(encoding).HeaderLength;
     }
 
@@ -409,7 +512,7 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
     /// <summary>这条监听口说哪种编码。一个端口只说一种：不做首字节自动识别。</summary>
     public McEncoding Encoding => _encoding;
 
-    /// <summary>这条监听口说哪一代帧。1E 只有二进制，所以只由它区分。</summary>
+    /// <summary>这条监听口说哪一代帧。</summary>
     public McFrameKind Frame => _frame;
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -456,7 +559,9 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                 try
                 {
                     response = _frame == McFrameKind.A1E
-                        ? McSlaveHandler.Handle1e(_model, request)
+                        ? _encoding == McEncoding.Ascii
+                            ? McSlaveHandler.Handle1eAscii(_model, request)
+                            : McSlaveHandler.Handle1e(_model, request)
                         : _encoding == McEncoding.Ascii
                             ? McSlaveHandler.HandleAscii(_model, request)
                             : McSlaveHandler.Handle(_model, request);
@@ -476,11 +581,11 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// 先读固定头（3E 二进制 9 字节 / 3E ASCII 18 字符 / 1E 12 字节），再读剩余。
+    /// 先读固定头（3E 二进制 9 字节 / 3E ASCII 18 字符 / 1E 二进制 12 字节 / 1E ASCII 24 字符），再读剩余。
     ///
     /// 3E 的剩余长度来自头里的「请求数据长度」；**1E 的请求里没有长度字段**，
-    /// 只能由「命令 + 点数」推：位写 ⌈n/2⌉ 字节、字写 2n 字节、读命令没有写数据。
-    /// 这也是 1E 的请求头必须读满 12 字节才能定总量的原因。
+    /// 只能由「命令 + 点数」推：二进制位写 ⌈n/2⌉ 字节、字写 2n 字节；ASCII 位写 n 字符、
+    /// 字写 4n 字符；读命令没有写数据。这也是 1E 的请求头必须读满才能定总量的原因。
     /// </summary>
     private async Task<byte[]?> ReadFrameAsync(NetworkStream stream, byte[] header, CancellationToken ct)
     {
@@ -495,17 +600,36 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         int dataLength;
         if (_frame == McFrameKind.A1E)
         {
-            // 1E 没有长度字段：写命令的数据长度只能按「命令 + 点数」算（点数 00H = 256）。
-            var command = header[0];
-            if (command > Mc1eConstants.CommandWriteWords) return null;
-
-            var points = Mc1eConstants.DecodePoints(header[McSlaveHandler.A1eCountOffset]);
-            dataLength = command switch
+            if (_encoding == McEncoding.Ascii)
             {
-                Mc1eConstants.CommandWriteBits => (points + 1) / 2,
-                Mc1eConstants.CommandWriteWords => points * 2,
-                _ => 0,
-            };
+                // 1E ASCII 没有长度字段：写命令的数据长度只能按「命令 + 点数」算（点数 "00" = 256），
+                // 且以**字符**计——位写 n 字符、字写 4n 字符。
+                if (!McAsciiCodec.TryParseHex(header.AsSpan(0, 2), out var asciiCommand) ||
+                    asciiCommand > Mc1eConstants.CommandWriteWords)
+                    return null;
+
+                if (!McAsciiCodec.TryParseHex(header.AsSpan(20, 2), out var asciiPoints))
+                    return null;
+
+                var points = asciiPoints == 0 ? Mc1eConstants.MaxPoints : asciiPoints;
+                dataLength = asciiCommand == Mc1eConstants.CommandWriteBits ? points
+                    : asciiCommand == Mc1eConstants.CommandWriteWords ? points * 4
+                    : 0;
+            }
+            else
+            {
+                // 1E 没有长度字段：写命令的数据长度只能按「命令 + 点数」算（点数 00H = 256）。
+                var command = header[0];
+                if (command > Mc1eConstants.CommandWriteWords) return null;
+
+                var points = Mc1eConstants.DecodePoints(header[McSlaveHandler.A1eCountOffset]);
+                dataLength = command switch
+                {
+                    Mc1eConstants.CommandWriteBits => (points + 1) / 2,
+                    Mc1eConstants.CommandWriteWords => points * 2,
+                    _ => 0,
+                };
+            }
         }
         else if (_encoding == McEncoding.Ascii)
         {
