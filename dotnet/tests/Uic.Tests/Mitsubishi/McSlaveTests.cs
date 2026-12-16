@@ -18,7 +18,69 @@ internal static class McSlaveTests
     public static void Register(List<TestCase> tests)
     {
         tests.Add(new TestCase("mc/slave_round_trips_one_frame", RoundTripsOneFrame));
+        tests.Add(new TestCase("a1e-ascii/slave_handler_round_trip", A1eAsciiHandlerRoundTrip));
     }
+
+    /// <summary>
+    /// 1E ASCII 从站 handler 直接对字节：不经过套接字，让「从站自己」的解析/组帧错误
+    /// （码在号之后、点数 00 当 0、位读不补 dummy）在驱动之前先暴露。
+    /// 请求/响应都取自手册第 18 章的例子。
+    /// </summary>
+    private static Task A1eAsciiHandlerRoundTrip(TestContext t)
+    {
+        var model = new McSlaveModel();
+        var dCode = A1eCode("D");
+        var mCode = A1eCode("M");
+        model.SeedWord(dCode, 100, 0x1234);
+        model.SeedWord(dCode, 101, 0x9876);
+        model.SeedWord(dCode, 102, 0x0109);
+        model.SeedBit(mCode, 100, true);
+        model.SeedBit(mCode, 101, false);
+        model.SeedBit(mCode, 102, true);
+
+        // 字读 D100×3（p.411 的请求形状）：响应 = 81 00 + 每字 4 位 hex。
+        var readWords = McSlaveHandler.Handle1eAscii(model, Ascii("01FF00104420000000640300"));
+        t.Ok(readWords is not null, "a word read is served");
+        t.Equal("8100123498760109", A1eText(readWords!), "word read echoes the three words high-byte first");
+
+        // 位读 M100×3（奇数点）：响应 = 80 00 + 101 + 1 个 dummy '0'（p.403）。
+        var readBits = McSlaveHandler.Handle1eAscii(model, Ascii("00FF00104D20000000640300"));
+        t.Ok(readBits is not null, "a bit read is served");
+        t.Equal("80001010", A1eText(readBits!), "three bit points are padded with one dummy '0'");
+
+        // 字写 D100×3：响应只有 83 00，没有数据；随后读回验证落值。
+        var writeWords = McSlaveHandler.Handle1eAscii(
+            model, Ascii("03FF00104420000000640300" + "123498760109"));
+        t.Ok(writeWords is not null, "a word write is served");
+        t.Equal("8300", A1eText(writeWords!), "a write response carries only the subheader and end code");
+        t.Equal((ushort)0x1234, model.WordAt(dCode, 100), "the slave stored the written word");
+
+        // 位写 M100×3：响应 82 00，且只改目标位。
+        var writeBits = McSlaveHandler.Handle1eAscii(model, Ascii("02FF00104D20000000640300" + "101"));
+        t.Ok(writeBits is not null, "a bit write is served");
+        t.Equal("8200", A1eText(writeBits!), "bit write answered 82 00");
+        t.Equal(true, model.BitAt(mCode, 100), "M100 set");
+        t.Equal(false, model.BitAt(mCode, 101), "M101 cleared");
+        t.Equal(true, model.BitAt(mCode, 102), "M102 set");
+
+        // 站号 0 不是合法 PC 号：回 5B + 10（p.395）。
+        var badPc = McSlaveHandler.Handle1eAscii(model, Ascii("01" + "00" + "00104420000000640300"));
+        t.Ok(badPc is not null, "a bad PC number still produces a response frame");
+        t.Equal("815B10", A1eText(badPc!), "PC number error is 5B + abnormal code 10");
+
+        t.Ok(model.RequestCount >= 4, "every served request reached the handler");
+
+        return Task.CompletedTask;
+    }
+
+    private static byte[] Ascii(string text) => System.Text.Encoding.ASCII.GetBytes(text);
+
+    private static string A1eText(byte[] bytes) => System.Text.Encoding.ASCII.GetString(bytes);
+
+    private static ushort A1eCode(string name) =>
+        Mc1eProfiles.Melsec.TryResolve(name, out var device)
+            ? device.Code
+            : throw new InvalidOperationException(name);
 
     private static async Task RoundTripsOneFrame(TestContext t)
     {

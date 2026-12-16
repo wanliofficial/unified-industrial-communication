@@ -14,7 +14,7 @@ internal static class McProfileTests
 {
     public static void Register(List<TestCase> tests)
     {
-        tests.Add(new TestCase("mc/profile_resolves_seven_protocols", ResolvesSevenProtocols));
+        tests.Add(new TestCase("mc/profile_resolves_registered_protocols", ResolvesRegisteredProtocols));
         tests.Add(new TestCase("mc/keyence_device_table", KeyenceDeviceTable));
         tests.Add(new TestCase("mc/panasonic_device_table", PanasonicDeviceTable));
         tests.Add(new TestCase("mc/panasonic_word_bit_maps_to_absolute", PanasonicWordBit));
@@ -22,7 +22,7 @@ internal static class McProfileTests
         tests.Add(new TestCase("mc/keyence_frames_are_identical_to_mitsubishi", FramesAreIdentical));
     }
 
-    private static Task ResolvesSevenProtocols(TestContext t)
+    private static Task ResolvesRegisteredProtocols(TestContext t)
     {
         var expected = new (string Protocol, string Profile, McEncoding Encoding, McFrameKind Frame)[]
         {
@@ -76,9 +76,10 @@ internal static class McProfileTests
             () => McProtocols.ToProtocol(McProfiles.Panasonic, McEncoding.Ascii),
             "Panasonic has no ASCII dialect");
 
-        t.Equal(7, McProtocols.Names.Count, "seven MC protocol ids are registered");
+        t.Equal(8, McProtocols.Names.Count, "eight MC protocol ids are registered");
         t.Ok(McProtocols.Names.Contains("keyence-mc-3e-ascii"), "the ASCII Keyence id is listed");
-        t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E id is listed");
+        t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E binary id is listed");
+        t.Ok(McProtocols.Names.Contains("mitsubishi-a1e-ascii"), "the A-compatible 1E ASCII id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-1c"), "the computer link 1C id is listed");
 
         return Task.CompletedTask;

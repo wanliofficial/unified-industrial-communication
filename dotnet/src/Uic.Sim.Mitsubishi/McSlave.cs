@@ -301,8 +301,8 @@ public static class McSlaveHandler
             ? McAsciiCodec.DataToText(result.Data, count, bits)
             : ReadOnlySpan<char>.Empty;
 
-        // 位读奇数点：设备补 1 个 dummy '0'（p.403）。
-        if (bits && count % 2 == 1)
+        // 位读奇数点：设备补 1 个 dummy '0'（p.403）。写响应没有数据，不补。
+        if (bits && !write && count % 2 == 1)
         {
             var padded = new char[text.Length + 1];
             text.CopyTo(padded.AsSpan(0, text.Length));

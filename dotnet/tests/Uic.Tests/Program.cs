@@ -63,6 +63,8 @@ McLoopbackTests.Register(tests);
 McSimModeTests.Register(tests);
 Mc1eCodecTests.Register(tests);
 Mc1eLoopbackTests.Register(tests);
+Mc1eAsciiCodecTests.Register(tests);
+Mc1eAsciiLoopbackTests.Register(tests);
 Mc1cCodecTests.Register(tests);
 Mc1cLoopbackTests.Register(tests);
 Mc1cCodecFormat4Tests.Register(tests);
