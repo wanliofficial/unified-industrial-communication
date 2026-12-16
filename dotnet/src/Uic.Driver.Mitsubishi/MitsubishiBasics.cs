@@ -87,14 +87,13 @@ public sealed class MitsubishiBasics
         Frame == McFrameKind.Mc1C ? (ushort)MessageWait : MonitorTimer);
 
     /// <summary>
-    /// 按帧代际选 codec。1E 与 1C 都只有一种编码（见 <see cref="Mc1eCodec"/>/
-    /// <see cref="Mc1cCodec"/>），所以 <see cref="Encoding"/> 在它们下面不参与选择——
-    /// 这也是帧代际必须与编码分开的原因。
+    /// 按帧代际选 codec。1C 只有一种编码（见 <see cref="Mc1cCodec"/>），1E 有二进制与 ASCII
+    /// 两种（见 <see cref="Mc1eCodecs"/>），3E 按编码分（<see cref="McCodecs"/>）。
     /// </summary>
     public IMcCodec Codec() => Frame switch
     {
         McFrameKind.Mc1C => Mc1cCodec.For(FrameFormat),
-        McFrameKind.A1E => Mc1eCodec.Instance,
+        McFrameKind.A1E => Mc1eCodecs.For(Encoding),
         _ => McCodecs.For(Encoding),
     };
 

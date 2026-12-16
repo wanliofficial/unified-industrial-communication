@@ -33,7 +33,7 @@ namespace Uic.Driver.Mitsubishi;
 /// 其余走 QnA 兼容 3E。两代的位/字打包完全一致，所以窗口切分与逐点解码共用。
 ///
 /// 明确不支持（本版，配置校验或运行期明确报错，不静默降级）：4E / 2C-4C 帧、
-/// 1E ASCII、UDP、远程密码、标签通信。
+/// 1E 的其它命令、UDP、远程密码、标签通信。
 /// </summary>
 public sealed class MitsubishiDaq : DaqAbstract<MitsubishiDaq, MitsubishiBasics>
 {

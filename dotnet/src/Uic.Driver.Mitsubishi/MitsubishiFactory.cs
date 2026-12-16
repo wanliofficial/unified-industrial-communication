@@ -13,8 +13,9 @@ namespace Uic.Driver.Mitsubishi;
 /// <c>EnsureSession</c> 负责；每次采集都新建等于每轮重连一次。
 ///
 /// 方言是三维的：厂商表 × 线上编码 × 帧代际。三菱/基恩士 × 二进制/ASCII 是 3E 的
-/// 四种组合，松下只有二进制 3E，`mitsubishi-a1e` 是 A 兼容 1E（只有二进制），
-/// `mitsubishi-1c` 是计算机链接 1C（串行、format 1）——共七个协议名、七个工厂实例。
+/// 四种组合，松下只有二进制 3E，`mitsubishi-a1e` 与 `mitsubishi-a1e-ascii` 是 A 兼容 1E
+/// （二进制 + ASCII），`mitsubishi-1c` 是计算机链接 1C（串行、format 1）——共八个协议名、
+/// 八个工厂实例。
 /// 注册表按协议名分发，具体方言由 <see cref="MitsubishiBasics.From"/> 从通道协议名
 /// 解析——工厂不替通道猜厂商或编码。
 ///
