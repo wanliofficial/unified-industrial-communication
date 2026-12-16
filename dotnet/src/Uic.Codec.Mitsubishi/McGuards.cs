@@ -16,7 +16,7 @@ internal static class McGuards
     /// </summary>
     public static void GuardRange(
         McDeviceInfo device, int offset, int count, bool bits, int maxUnits,
-        string? protocol = null)
+        string? protocol = null, int maxOffset = 0xFFFFFF)
     {
         protocol ??= McFrame.Protocol;
 
@@ -25,9 +25,9 @@ internal static class McGuards
                 $"{device.Name} is a {(device.IsBit ? "bit" : "word")} device; " +
                 $"{(bits ? "bit" : "word")}-unit access was requested");
 
-        if (offset < 0 || offset > 0xFFFFFF)
+        if (offset < 0 || offset > maxOffset)
             throw DriverException.Address(protocol, "encode",
-                $"{device.Name}: offset {offset} is outside 0..0xFFFFFF");
+                $"{device.Name}: offset {offset} is outside 0..0x{maxOffset:X}");
 
         if (count < 1 || count > 0xFFFF)
             throw DriverException.Address(protocol, "encode",
@@ -58,6 +58,15 @@ internal static class McGuards
         three[0] = (byte)(offset & 0xFF);
         three[1] = (byte)((offset >> 8) & 0xFF);
         three[2] = (byte)((offset >> 16) & 0xFF);
+    }
+
+    /// <summary>4E 帧的设备号是 4 字节小端（iQ-R 方言，手册 p.66）。</summary>
+    public static void WriteDevice4(Span<byte> four, int offset)
+    {
+        four[0] = (byte)(offset & 0xFF);
+        four[1] = (byte)((offset >> 8) & 0xFF);
+        four[2] = (byte)((offset >> 16) & 0xFF);
+        four[3] = (byte)((offset >> 24) & 0xFF);
     }
 
     /// <summary>响应数据长度与请求点数不符：这是协议层错误，不是点表问题。</summary>
