@@ -332,6 +332,79 @@ public static class McSlaveHandler
         return Encoding.ASCII.GetBytes(chars);
     }
 
+    // ── iQ-R 4E ─────────────────────────────────────────────────────────
+
+    private const int R4eCommandOffset = 15;
+    private const int R4eSubcommandOffset = 17;
+    private const int R4eDeviceOffset = 19;
+    private const int R4eDeviceCodeOffset = 23;
+    private const int R4eCountOffset = 25;
+    private const int R4eDataOffset = 27;
+
+    /// <summary>
+    /// iQ-R 4E 请求 → 响应。与 <see cref="Handle"/> 同一套语义判定（复用 <see cref="Execute"/>），
+    /// 只把字段偏移换成 4E 的：副头 6 + 路径 5 + 长度 2 + 定时器 2 = 15 字节头，
+    /// 命令/子命令/设备号(4)/设备码(2)/点数(2) 依次排开。
+    ///
+    /// 子命令 <c>0002/0003</c> 归一化成 3E 的 <c>0000/0001</c> 再交给 <see cref="Execute"/>：
+    /// 语义核心只认「字/位」，不认帧代际。
+    /// </summary>
+    public static byte[] Handle4e(McSlaveModel model, ReadOnlySpan<byte> request)
+    {
+        if (request.Length < R4eDataOffset ||
+            request[0] != Mc4eConstants.RequestSubheader0 || request[1] != Mc4eConstants.RequestSubheader1)
+            return R4eResponse(request, 0xC05F, ReadOnlySpan<byte>.Empty); // 请求内容/长度错误
+
+        var requestDataLength = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(11, 2));
+        if (request.Length != Mc4eConstants.HeaderLength + requestDataLength)
+            return R4eResponse(request, 0xC05F, ReadOnlySpan<byte>.Empty);
+
+        Interlocked.Increment(ref model.RequestCount);
+
+        var command = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(R4eCommandOffset, 2));
+        var subcommand = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(R4eSubcommandOffset, 2));
+        var offset = (int)BinaryPrimitives.ReadUInt32LittleEndian(request.Slice(R4eDeviceOffset, 4));
+        var code = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(R4eDeviceCodeOffset, 2));
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(request.Slice(R4eCountOffset, 2));
+
+        if (!TryFindByCode(McProfiles.Melsec, code, out var device))
+            return R4eResponse(request, 0xC05C, ReadOnlySpan<byte>.Empty); // 软元件代码错误
+
+        // iQ-R 子命令 0002/0003 → 3E 的 0000/0001；其它值原样交给 Execute 报 0xC059。
+        var subcommand3e = subcommand switch
+        {
+            Mc4eConstants.SubcommandWord => McConstants.SubcommandWord,
+            Mc4eConstants.SubcommandBit => McConstants.SubcommandBit,
+            _ => subcommand,
+        };
+
+        var result = Execute(model, command, subcommand3e, device, offset, count, request[R4eDataOffset..]);
+        return R4eResponse(request, result.EndCode, result.Data);
+    }
+
+    /// <summary>
+    /// 组 4E 响应：<c>D4 00</c> + 回显序号(2) + 保留(2) + 回显路径(5) + 响应数据长度(2) + 端码(2) + 数据。
+    /// 长度从**端码**算起（含端码 2 字节），与请求「从监视定时器算起」同口径。
+    /// </summary>
+    private static byte[] R4eResponse(ReadOnlySpan<byte> request, ushort endCode, ReadOnlySpan<byte> data)
+    {
+        var frame = new byte[Mc4eConstants.HeaderLength + 2 + data.Length];
+        frame[0] = Mc4eConstants.ResponseSubheader0;
+        frame[1] = Mc4eConstants.ResponseSubheader1;
+        frame[2] = request.Length > 2 ? request[2] : (byte)0; // 序号低
+        frame[3] = request.Length > 3 ? request[3] : (byte)0; // 序号高
+        // frame[4..6] 保留，恒 0。
+        frame[6] = request.Length > 6 ? request[6] : (byte)0;  // network
+        frame[7] = request.Length > 7 ? request[7] : (byte)0;  // pc
+        frame[8] = request.Length > 8 ? request[8] : (byte)0;  // io low
+        frame[9] = request.Length > 9 ? request[9] : (byte)0;  // io high
+        frame[10] = request.Length > 10 ? request[10] : (byte)0; // station
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(11, 2), (ushort)(2 + data.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(13, 2), endCode);
+        data.CopyTo(frame.AsSpan(Mc4eConstants.HeaderLength + 2));
+        return frame;
+    }
+
     /// <summary>
     /// 语义核心：一条请求 → 端码 + 数据。编码无关，二进制与 ASCII 共用；
     /// 软元件由调用方按**自己那代帧的码表**反查好再传进来（3E 1 字节、1E 2 字节 ASCII）。
@@ -477,8 +550,9 @@ public static class McSlaveHandler
 /// TCP 从站：MC 没有会话状态，一条连接上一次只服务一个请求即可，
 /// 与真实 CPU 的「请求/响应」行为一致。
 ///
-/// 一个监听口只说一代帧（3E 或 A 兼容 1E），不做首字节自动识别：真机也不会。
-/// 两代的收帧方式不同——3E 头里有请求数据长度，1E 没有，只能按「命令 + 点数」算。
+/// 一个监听口只说一代帧（3E / A 兼容 1E / iQ-R 4E），不做首字节自动识别：真机也不会。
+/// 各代的收帧方式不同——3E 与 4E 头里有请求数据长度（偏移不同），1E 没有，
+/// 只能按「命令 + 点数」算。
 /// </summary>
 public sealed class McTcpSlaveServer : IAsyncDisposable
 {
@@ -500,11 +574,14 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
         _model = model;
         _encoding = encoding;
         _frame = frame;
-        _headerLength = frame == McFrameKind.A1E
-            ? encoding == McEncoding.Ascii
+        _headerLength = frame switch
+        {
+            McFrameKind.A1E => encoding == McEncoding.Ascii
                 ? Mc1eAsciiCodec.RequestHeaderLength
-                : Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength
-            : McCodecs.For(encoding).HeaderLength;
+                : Mc1eConstants.StationHeaderLength + Mc1eConstants.DeviceAreaLength,
+            McFrameKind.R4E => Mc4eConstants.HeaderLength,
+            _ => McCodecs.For(encoding).HeaderLength,
+        };
     }
 
     public McSlaveModel Model => _model;
@@ -558,13 +635,16 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                 byte[]? response;
                 try
                 {
-                    response = _frame == McFrameKind.A1E
-                        ? _encoding == McEncoding.Ascii
+                    response = _frame switch
+                    {
+                        McFrameKind.A1E => _encoding == McEncoding.Ascii
                             ? McSlaveHandler.Handle1eAscii(_model, request)
-                            : McSlaveHandler.Handle1e(_model, request)
-                        : _encoding == McEncoding.Ascii
+                            : McSlaveHandler.Handle1e(_model, request),
+                        McFrameKind.R4E => McSlaveHandler.Handle4e(_model, request),
+                        _ => _encoding == McEncoding.Ascii
                             ? McSlaveHandler.HandleAscii(_model, request)
-                            : McSlaveHandler.Handle(_model, request);
+                            : McSlaveHandler.Handle(_model, request),
+                    };
                 }
                 catch (DriverException)
                 {
@@ -581,11 +661,13 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// 先读固定头（3E 二进制 9 字节 / 3E ASCII 18 字符 / 1E 二进制 12 字节 / 1E ASCII 24 字符），再读剩余。
+    /// 先读固定头（3E 二进制 9 字节 / 3E ASCII 18 字符 / 1E 二进制 12 字节 / 1E ASCII 24 字符 /
+    /// 4E 二进制 13 字节），再读剩余。
     ///
-    /// 3E 的剩余长度来自头里的「请求数据长度」；**1E 的请求里没有长度字段**，
-    /// 只能由「命令 + 点数」推：二进制位写 ⌈n/2⌉ 字节、字写 2n 字节；ASCII 位写 n 字符、
-    /// 字写 4n 字符；读命令没有写数据。这也是 1E 的请求头必须读满才能定总量的原因。
+    /// 3E 与 4E 的剩余长度来自头里的「请求数据长度」（3E 偏移 7、4E 偏移 11）；
+    /// **1E 的请求里没有长度字段**，只能由「命令 + 点数」推：二进制位写 ⌈n/2⌉ 字节、
+    /// 字写 2n 字节；ASCII 位写 n 字符、字写 4n 字符；读命令没有写数据。
+    /// 这也是 1E 的请求头必须读满才能定总量的原因。
     /// </summary>
     private async Task<byte[]?> ReadFrameAsync(NetworkStream stream, byte[] header, CancellationToken ct)
     {
@@ -630,6 +712,11 @@ public sealed class McTcpSlaveServer : IAsyncDisposable
                     _ => 0,
                 };
             }
+        }
+        else if (_frame == McFrameKind.R4E)
+        {
+            // 4E 头里有长度字段（偏移 11，从监视定时器算起），与 3E 同构，只是偏移不同。
+            dataLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(11, 2));
         }
         else if (_encoding == McEncoding.Ascii)
         {
