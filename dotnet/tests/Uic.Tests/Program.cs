@@ -69,6 +69,8 @@ Mc1cCodecTests.Register(tests);
 Mc1cLoopbackTests.Register(tests);
 Mc1cCodecFormat4Tests.Register(tests);
 Mc1cFormat4LoopbackTests.Register(tests);
+Mc4eCodecTests.Register(tests);
+Mc4eLoopbackTests.Register(tests);
 EipAddressTests.Register(tests);
 EipCodecTests.Register(tests);
 EipConnectionCodecTests.Register(tests);

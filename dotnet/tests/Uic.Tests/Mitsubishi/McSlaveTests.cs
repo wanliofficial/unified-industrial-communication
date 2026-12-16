@@ -19,6 +19,65 @@ internal static class McSlaveTests
     {
         tests.Add(new TestCase("mc/slave_round_trips_one_frame", RoundTripsOneFrame));
         tests.Add(new TestCase("a1e-ascii/slave_handler_round_trip", A1eAsciiHandlerRoundTrip));
+        tests.Add(new TestCase("4e/slave_handler_round_trip", R4eHandlerRoundTrip));
+    }
+
+    /// <summary>
+    /// 4E 从站 handler 直接对字节：不经过套接字，让「从站自己」的解析/组帧错误
+    /// （长度字段偏移、设备号 4 字节、子命令 0002/0003、序号回显）在驱动之前先暴露。
+    /// 请求/响应都按手册第 5/8 章的字段定义逐字节写出。
+    /// </summary>
+    private static Task R4eHandlerRoundTrip(TestContext t)
+    {
+        var model = new McSlaveModel();
+        var dCode = Code("D");
+        var mCode = Code("M");
+        model.SeedWord(dCode, 100, 0x1234);
+        model.SeedWord(dCode, 101, 0x9876);
+        model.SeedWord(dCode, 102, 0x0109);
+        model.SeedBit(mCode, 100, true);
+        model.SeedBit(mCode, 101, false);
+        model.SeedBit(mCode, 102, true);
+
+        // 字读 D100×3：响应 = D400 + 回显序号 0100 + 路径 + 长度 0800 + 端码 0000 + 三字小端。
+        var readWords = McSlaveHandler.Handle4e(
+            model, Convert.FromHexString("54000100000000FFFF03000E0010000104020064000000A8000300"));
+        t.Equal("D4000100000000FFFF030008000000341276980901", Convert.ToHexString(readWords),
+            "word read echoes the serial, the route, and three little-endian words");
+
+        // 位读 M100×3（奇数点）：响应 = 0000 + 1010（2 字节，末点低 4 位补 0）。
+        var readBits = McSlaveHandler.Handle4e(
+            model, Convert.FromHexString("54000100000000FFFF03000E001000010403006400000090000300"));
+        t.Equal("D4000100000000FFFF0300040000001010", Convert.ToHexString(readBits),
+            "three bit points are packed two per byte, first point in the high nibble");
+
+        // 字写 D100×3：响应只有头 + 端码 0000，没有数据；随后读回验证落值。
+        var writeWords = McSlaveHandler.Handle4e(
+            model, Convert.FromHexString(
+                "54000100000000FFFF0300140010000114020064000000A8000300341276980901"));
+        t.Equal("D4000100000000FFFF030002000000", Convert.ToHexString(writeWords),
+            "a write response carries only the end code");
+        t.Equal((ushort)0x1234, model.WordAt(dCode, 100), "the slave stored the written word");
+
+        // 位写 M100×3：响应 0000，且只改目标位。
+        var writeBits = McSlaveHandler.Handle4e(
+            model, Convert.FromHexString(
+                "54000100000000FFFF0300100010000114030064000000900003001010"));
+        t.Equal("D4000100000000FFFF030002000000", Convert.ToHexString(writeBits),
+            "bit write answered end code 0000");
+        t.Equal(true, model.BitAt(mCode, 100), "M100 set");
+        t.Equal(false, model.BitAt(mCode, 101), "M101 cleared");
+        t.Equal(true, model.BitAt(mCode, 102), "M102 set");
+
+        // 未知软元件码 00FF：回 C05C（软元件代码错误），序号与路径照样回显。
+        var badCode = McSlaveHandler.Handle4e(
+            model, Convert.FromHexString("54000100000000FFFF03000E0010000104020064000000FF000300"));
+        t.Equal("D4000100000000FFFF030002005CC0", Convert.ToHexString(badCode),
+            "an unknown device code is answered with C05C (little-endian on the wire)");
+
+        t.Ok(model.RequestCount >= 4, "every served request reached the handler");
+
+        return Task.CompletedTask;
     }
 
     /// <summary>
