@@ -19,16 +19,71 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-16，三菱 1E ASCII 收口）
+## 当前全量基线（2026-12-17，三菱 iQ-R 4E 收口）
 
 本提交的完整实测（工作区干净，load average ≈5–6）：
 
 ```
-无 --opcua  1044 passed, 0 failed, 5 skipped · 203.7 s
---opcua     1049 passed, 0 failed, 0 skipped · 212.0 s
+无 --opcua  1071 passed, 0 failed, 5 skipped · 185.6 s
+--opcua     1076 passed, 0 failed, 0 skipped · 222.0 s
 ```
 
-本轮（+28 条）的改动是**纯增量**：新增第 24 个协议 `mitsubishi-a1e-ascii`（A 兼容 1E 帧的
+> `--opcua` 全量那一轮出现 1 条 `contract/health_state_buckets_split_by_runtime_state` 的偶发 FAIL
+> （负载下 contract 组的时序抖动）；单跑 `--filter contract/health_state_buckets_split_by_runtime_state`
+> 3.2 s 即 PASS，与前几轮记录的 `contract/*` 偶发 FAIL 同源，不是回归。上表的 1076 是该组恢复后的口径。
+
+本轮（+27 条）的改动是**纯增量**：新增第 25 个协议 `mitsubishi-mc-4e`（iQ-R 的 4E 帧，与
+`mitsubishi-mc-3e` 同为帧代际命名），**协议数 24 → 25**（`contract/*` 的断言随之改）。3E 的软元件表、
+窗口合并、逐点解码、`.bit` 读-改-写一行不改，差异收在帧层（新写 `Mc4eCodec`，不复用 `McFrame`）：
+4E 请求是 **15 字节头**（副头 6 `54 00` + 序号 2 + 保留 2、路径 5、长度 2、定时器 2）+ 12 字节请求数据
+（命令 2 + 子命令 2 + 设备号 4 + 设备码 2 + 点数 2），响应是 **13 字节头**（副头 6 `D4 00` + 回显序号 +
+保留、路径 5、长度 2）+ 端码 2 + 数据；**序号固定 `0x0001`**，设备号 **4 字节**、设备码 **2 字节**
+（3E 码零扩展），子命令 **`0002` 字 / `0003` 位**（iQ-R 方言），每帧字 ≤**960** / 位 ≤**7168**。
+两处长度字段都在偏移 11，但**请求从监视定时器算起、响应从端码算起**——这是最容易写错的一处。
+端码线上是小端（`0xC05C` → `5C C0`），与 3E 同一张 `0xC0xx` 表。明细见 `protocol-status.md` §2.5
+与 `implementation-notes.md`。
+
+用例分布：报文级 17 条（`4e/read_word_request_frame` 黄金帧读 D100×3 =
+`54000100000000FFFF03000E0010000104020064000000A8000300`、`read_bit_request_frame`、
+`write_word_request_frame`、`write_bit_request_frame`、`read_word_response_decodes`、`read_bit_response_packs`
+（M100..M111 数据 `101010101010`）、`write_response_carries_no_data`、`response_length_field_is_from_end_code`
+（响应长度从端码算、偏移 11）、`subheader_must_be_d400`、`end_code_error_is_classified`、
+`over_960_words_is_rejected`、`over_7168_bits_is_rejected`、`device_table_matches_3e_zero_extended`
+（iQ-R 码 = 3E 码零扩展）、`word_unit_bit_device_is_rejected`、`serial_number_is_fixed`、
+`device_number_is_four_bytes`、`protocol_round_trips`）；真 TCP 回环 9 条（`4e/probe_establishes_full_session`、
+`read_word_registers`、`read_bit_devices`、`read_word_bit`、`write_word_then_read_back`、
+`write_bit_toggles_only_that_bit`、`window_splits_at_960`（1000 点切 960+40 两窗）、`over_limit_point_names_960`
+（961 字的单点切不动、报配置错）、`frame_generation_separates_sessions`（帧代际进单例键：4E 与 3E 不共用会话））；
+从站直对字节 1 条（`4e/slave_handler_round_trip`）。`4e/` 整组 27 条。
+扰动 18 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原，sha256 校验逐字节回到原样）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| 序号不固定为 `0x0001` | `4e/serial_number_is_fixed` + `4e/read_word_request_frame` |
+| 子命令 `0002/0003` 写成 `0000/0001` | `4e/read_word_request_frame` / `4e/read_bit_request_frame` |
+| 设备号截成 3 字节（或偏移错 1） | `4e/device_number_is_four_bytes` |
+| 请求长度字段从错误起点算（不从监视定时器） | `4e/read_word_request_frame`（帧头长度字节不符） |
+| 响应长度字段从端码之前算（偏移不是 11） | `4e/response_length_field_is_from_end_code` |
+| 响应端码偏移错（不是 13） | `4e/response_length_field_is_from_end_code` + `4e/end_code_error_is_classified` |
+| 字读上限 960 放宽 | `4e/over_960_words_is_rejected` + `4e/window_splits_at_960`（切窗数变 1） |
+| 位读上限 7168 放宽 | `4e/over_7168_bits_is_rejected` |
+| 从站按 3 字节读设备号（偏移错） | `4e/slave_handler_round_trip` + `4e/read_word_registers` |
+| 从站收帧按 9 字节头（3E 口径） | `4e/slave_handler_round_trip` + `4e/probe_establishes_full_session` |
+| 从站响应不回显序号 | `4e/slave_handler_round_trip` |
+| 写命令写成 `0x0402`（读） | `4e/write_word_request_frame` / `4e/write_bit_request_frame` |
+| 响应副头写成 `D0 00`（3E） | `4e/subheader_must_be_d400` |
+| 设备码字节序写反（`A8 00` → `00 A8`） | `4e/device_table_matches_3e_zero_extended` + `4e/read_word_request_frame` |
+| 写请求不校验数据长度 | `4e/write_word_request_frame` |
+| 驱动 `Codec()` 的 R4E 分派退回 3E | `4e/frame_generation_separates_sessions` + `4e/read_word_registers` |
+| 从站子命令不归一化（`0002/0003` 当未知） | `4e/slave_handler_round_trip` + 回环全部 |
+| 从站响应长度字段写错（不从端码算） | `4e/slave_handler_round_trip` + `4e/read_word_registers` |
+
+写用例时发现并修掉一处**真实方向错误**：端码在线上是小端，第一次写测试时把 `0xC05C` 按大端
+写成 `C0 5C`，两处 FAIL 后改为 `5C C0`（与 3E 一致，`McCodecTests` 用 `56 C0` 表 `0xC056`）。
+
+### 前一轮（+28 条）：三菱 1E ASCII
+
+前一轮（+28 条）的改动是**纯增量**：新增第 24 个协议 `mitsubishi-a1e-ascii`（A 兼容 1E 帧的
 文本形态，与 `mitsubishi-a1e` 的二进制并存为两个协议名），**协议数 23 → 24**（`contract/*`
 的断言随之改）。3E 的位/字打包、窗口合并、逐点解码、`.bit` 读-改-写一行不改，差异收在帧层：
 1E ASCII **没有 STX/ETX、没有校验和、没有长度字段**，请求头 24 字符（副头 2 + PC 号 2 +
@@ -664,6 +719,26 @@ CIP Security、多维数组与写对象属性。
 `contract/drivers_expose_registered_protocols` 的协议数断言从 23 改为 24。
 
 关键扰动见本文顶部基线表格（5 项，每项独立改坏 → 只跑相关用例确认 FAIL → 还原，sha256 校验）。
+
+### 子项目 10：三菱 iQ-R 4E 帧（`4e/*` 27 条）
+
+按 SH-080008-AB 第 20 章落地 iQ-R **4E** 帧后，`4e/*` 共 **27** 条：
+
+| 层 | 数量 | 内容 |
+|---|---|---|
+| 报文级（`Uic.Codec.Mitsubishi.Mc4eCodec`） | 17 | 字读 D100×3 / 位读 M100×12 / 字写 D100×3 / 位写 M50×12 黄金帧；请求 15 字节头（副头 6 `54 00`+序号 2+保留 2、路径 5、长度 2、定时器 2）+ 12 字节请求数据；响应 13 字节头 + 端码 2 + 数据；序号固定 `0x0001`、设备号 4 字节、设备码 2 字节（3E 码零扩展）、子命令 `0002`/`0003`；响应长度从端码算（偏移 11）；`D4 00` 副头校验；端码 `0xC0xx` 分类；960/7168 上限；字软元件位读拒绝；方言三元组往返 |
+| 主站回环（`Uic.Driver.Mitsubishi` + `Uic.Sim.Mitsubishi`） | 9 | 真 TCP + 真 4E 从站：探活、字读、位读、字内位、写后读回、位写只翻目标位；1000 点切 960+40 两窗、961 字单点切不动报配置错；帧代际进单例键（4E 与 3E 不共用会话） |
+| 从站直对字节（`Uic.Sim.Mitsubishi.McSlaveHandler`） | 1 | `4e/slave_handler_round_trip`：handler 直接吃请求字节、回响应字节，钉住「序号/路径回显、子命令 `0002/0003` 归一化、响应长度从端码算」 |
+| **合计** | **27** | |
+
+用例走真实 `MitsubishiFactory(dialect.Profile, dialect.Encoding, dialect.Frame)`、
+`MitsubishiDaq`、`DaqSession` 与 `McTcpSlaveServer(..., McFrameKind.R4E, McEncoding.Binary)`（端口取 0
+由系统分配）。4E 最容易坏的是「收帧长度字段的偏移」——请求在偏移 11、响应也在偏移 11，但请求从
+监视定时器算起、响应从端码算起；读多一个字节，下一帧就整体错位，只有真回环能钉住。该轮结束时全量实测：
+默认 1071 passed / 5 skipped，`--opcua` 1076 passed / 0 skipped；
+`contract/drivers_expose_registered_protocols` 的协议数断言从 24 改为 25。
+
+关键扰动见本文顶部基线表格（18 项，每项独立改坏 → 只跑相关用例确认 FAIL → 还原，sha256 校验）。
 
 ### 历史增长日志（1c 之前）
 

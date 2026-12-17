@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -416,6 +416,43 @@ D/W/R/ZR/Z/TN/CN/SD/SW，位软元件 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC。
 用的那套）里的 `mc-1` 设备直连二进制口，放 D0/D1 温度、D2/D3 压力、D4/D5 计数、M0
 运行状态——和 Modbus/S7/BACnet 从站共用同一份脉搏，但软元件内存与它们不同源。
 端码与不支持项的完整清单见 [protocol-status.md](protocol-status.md) §2.5。
+
+### 三菱 MC 4E 通道（iQ-R，主站）
+
+`protocol: "mitsubishi-mc-4e"` 表示走 **iQ-R 的 4E 帧（二进制）**——iQ-R 系列内置以太网口、
+RJ71EN71，以及把 QJ71E71 配成 4E 时用它，`transport` 仍是 `tcp`，端口同样默认 **5000**。
+4E 与 3E 的软元件表、站参数、`addressName` 形状、`byteOrder`、`.bit` 读-改-写语义**全部相同**，
+只是帧层换了一代：请求副头带 2 字节序号（固定 `0x0001`，响应原样回显）、设备号 **4 字节**、
+设备码 **2 字节**（3E 码零扩展）、子命令 `0002` 字 / `0003` 位。一个端口只说一种帧代际：
+3E 端口配 4E（或反之）会表现为「连上了但永远无响应」或端码报软元件代码错误，驱动不做自动识别。
+
+```json
+{
+  "id": "mc-4e-1",
+  "name": "三菱 iQ-R",
+  "protocol": "mitsubishi-mc-4e",
+  "transport": "tcp",
+  "host": "192.168.1.51",
+  "port": 5000
+}
+```
+
+设备 `labels` 与 3E 完全一致（`networkNo` / `pcNo` / `ioNo` / `stationNo` / `monitorTimer`，
+默认 `0` / `0xFF` / `0x03FF` / `0` / `0x0010`），见上文「三菱 MC 3E 通道」的标签表。软元件表也是
+三菱那张 25 项（字 D/W/R/ZR/Z/TN/CN/SD/SW，位 M/X/Y/L/B/F/V/S/SM/SB/DX/DY/TS/TC/CS/CC），
+`addressName` 形状（`D:100`、`D:100.3`、`M:0`）、`byteOrder`、`.bit` 语义都照搬上一节。
+
+**批量窗口是 4E 自己的上限**：读/写字 ≤**960** 字、位 ≤**7168** 位（iQ-R + E71 二进制上限）；
+同软元件、同访问形态、首尾相接的点才合并进一帧，跨空洞另起一帧。单个字点自身超过 960 字
+无法切窗，发帧前就标 `address_error` 并点名上限，同批其它点照常读。**端码与 3E 共用同一张
+`0xC0xx` 表**（`0xC050..0xC052` / `0xC056` / `0xC05B` / `0xC05C` → `address_error`，`0xC059` →
+`unsupported`，其余非零 → `protocol`，原始端码始终进消息）。本版只做 **iQ-R 方言**，不做 Q/L 的
+4E（`0000/0001`、3 字节号 + 1 字节码）。边界与不支持项的完整清单见
+[protocol-status.md](protocol-status.md) §2.5。
+
+**内置从站也认 4E**：`Uic.Sim.Mitsubishi` 的 `McTcpSlaveServer` 以 `McFrameKind.R4E` 起一个
+13 字节响应头、序号/路径原样回显的 4E 从站（`4e/*` 回环用例用的就是它）；但 `uic sim` 的默认
+示例配置只把 3E 二进制/ASCII 两个口接进 DemoConfig，4E 目前用于主站↔从站回环自测。
 
 ### 三菱 A 兼容 1E 通道（主站）
 
@@ -1195,6 +1232,8 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 软元件名**（`D`/`W`/`M`/`X`…），`offset` 是该软元件的编号。软元件表、字/位规则、位号范围
 （0..15）与 `.bit` 读-改-写语义见前文「三菱 MC 3E 通道」；字软元件的 `bool` 点位必须带
 `.bit`，位软元件只能按 `bool` 读，两者配错都在组帧前报 `address_error`。
+`protocol: "mitsubishi-mc-4e"` 的 `area` 表与形状跟 3E **完全一样**（同一张三菱 25 项表），
+只是帧层换成 iQ-R 4E、单帧上限 960 字 / 7168 位，见前文「三菱 MC 4E 通道」。
 `protocol: "mitsubishi-a1e"` 的形状完全相同，只是 `area` 取 A 系列世代的表
 （字 `D`/`W`/`R`/`TN`/`CN`，位 `X`/`Y`/`M`/`L`/`S`/`F`/`B`/`TS`/`TC`/`CS`/`CC`），
 单帧上限 256 点，见前文「三菱 A 兼容 1E 通道」；`mitsubishi-a1e-ascii` 是同一代帧的 ASCII
