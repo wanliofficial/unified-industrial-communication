@@ -69,7 +69,7 @@ internal static class Mc1cFormat4LoopbackTests
     /// <summary>起一个跑在 pty 主端的**格式 4** 1C 从站。</summary>
     private static Mc1cStreamSlave StartSlave(PtyPair pty, McSlaveModel model)
     {
-        var slave = new Mc1cStreamSlave(new PtyStream(pty), model, Mc1cFormat.Format4);
+        var slave = new Mc1cStreamSlave(new PtyMasterStream(pty), model, Mc1cFormat.Format4);
         slave.Start();
         return slave;
     }
@@ -163,75 +163,6 @@ internal static class Mc1cFormat4LoopbackTests
                 "the .bit write set bit 3 and kept the neighbouring bit 2");
             t.Equal(2, model.RequestCount, "a .bit write on a word device is a read followed by a write");
         });
-    }
-
-    // ── pty 主端的 Stream 适配 ──────────────────────────────────────────
-
-    /// <summary>
-    /// 把 <see cref="PtyPair"/> 的 master fd 包成 <see cref="Stream"/>，给
-    /// <see cref="Mc1cStreamSlave"/> 用。读按 50 ms 切片轮询，好让关闭时能及时退出
-    /// （pty 上的阻塞读只有内核关闭 fd 才会被打断）。
-    /// </summary>
-    private sealed class PtyStream : Stream
-    {
-        private readonly PtyPair _pty;
-
-        public PtyStream(PtyPair pty) => _pty = pty;
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => true;
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush() { }
-
-        public override int Read(byte[] buffer, int offset, int count)
-            => Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            while (true)
-            {
-                var n = _pty.Read(buffer, TimeSpan.FromMilliseconds(50));
-                if (n > 0) return n;
-                if (n < 0) return 0; // 对端关闭：当 EOF，让从站循环退出
-            }
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
-        {
-            // 必须在这里看取消：pty 上的阻塞读只有内核关闭 fd 才会被打断，
-            // 不看 token 的话从站 dispose 会永远等在这个读上。
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-
-                var n = _pty.Read(buffer.Span, TimeSpan.FromMilliseconds(50));
-                if (n > 0) return new ValueTask<int>(n);
-                if (n < 0) return new ValueTask<int>(0); // 对端关闭：当 EOF
-            }
-        }
-
-        public override void Write(byte[] buffer, int offset, int count)
-            => _pty.Write(buffer.AsSpan(offset, count));
-
-        public override void Write(ReadOnlySpan<byte> buffer) => _pty.Write(buffer);
-
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
-        {
-            _pty.Write(buffer.Span);
-            return ValueTask.CompletedTask;
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     private static Task RunAsync(Func<Task> body) => body();

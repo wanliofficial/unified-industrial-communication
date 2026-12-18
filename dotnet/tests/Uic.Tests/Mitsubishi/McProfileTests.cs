@@ -79,11 +79,12 @@ internal static class McProfileTests
             () => McProtocols.ToProtocol(McProfiles.Panasonic, McEncoding.Ascii),
             "Panasonic has no ASCII dialect");
 
-        t.Equal(9, McProtocols.Names.Count, "nine MC protocol ids are registered");
+        t.Equal(10, McProtocols.Names.Count, "ten MC protocol ids are registered");
         t.Ok(McProtocols.Names.Contains("keyence-mc-3e-ascii"), "the ASCII Keyence id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-a1e"), "the A-compatible 1E binary id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-a1e-ascii"), "the A-compatible 1E ASCII id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-1c"), "the computer link 1C id is listed");
+        t.Ok(McProtocols.Names.Contains("inovance-computer-link"), "the Inovance computer link id is listed");
         t.Ok(McProtocols.Names.Contains("mitsubishi-mc-4e"), "the iQ-R 4E id is listed");
 
         return Task.CompletedTask;
