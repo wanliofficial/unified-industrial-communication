@@ -2,11 +2,11 @@
 
 > 评估对象：[`runtime.thingsgateway.cn/docs/collection/plugins/plc/`](https://runtime.thingsgateway.cn/docs/collection/plugins/plc/)
 > 的「03 数据采集 → 协议插件配置 → PLC 与控制器」章节，**20 个厂商组 / 51 个协议页**（2026-12 快照）。
-> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（25 个协议）。
+> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（26 个协议）。
 >
-> 结论先行：**51 页里真正落地的有 20 页（20 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
-> 剩下 29 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
-> 其中「同一帧换编码」的变体（欧姆龙 CIP、汇川 CIP）成本最低，应该在写新厂商
+> 结论先行：**51 页里真正落地的有 22 页（22 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
+> 剩下 27 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
+> 其中「同一帧换编码」的变体（汇川 CIP）成本最低，应该在写新厂商
 > 之前先吃掉；「同一帧换软元件表」的变体（基恩士 MC ×2、松下 MC）已随 MC profile 化一次吃完；
 > 「同一份 Modbus 报文换地址表」的四页（台达 / 汇川 / 信捷 / 麦格米特）已按设备标签 `profile` 落地（§3.5）。
 > EDPF-NT 与 DL-EN1/SR-2000 不是「缺驱动」，是**采集模型对不上**（见 §4 的 D 档）。
@@ -53,7 +53,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 捷太格特 TOYOPUC | 1 | ❌ | — | 计算机链接（TCP，字/位按十六进制） |
 | 罗克韦尔 AB | 6 | ◐ | `ethernet-ip-cip` | DF1 串行、CSP Ethernet（TCP 2222）、CIP `Execute PCCC`（0x1F） |
 | 麦格米特 Megmeet | 1 | ✅ | `modbus-*`（profile: megmeet-mc） | 其余软元件区基址未公布（明确拒绝） |
-| 欧姆龙 Omron | 5 | ◐ | `fins` | Host Link（串行 FA/FINS）、Host Link C-Mode、Omron CIP（非连接式/连接式） |
+| 欧姆龙 Omron | 5 | ◐ | `fins` / `omron-cip` | Host Link（串行 FA/FINS）、Host Link C-Mode |
 | 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` | A3C、FX Serial 编程口、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
 | 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
@@ -63,12 +63,12 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
 | GE | 1 | ❌ | — | SRTP（TCP 18245） |
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
-| **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **29 页全缺** |
+| **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **27 页全缺** |
 
-> 统计口径：**按页**算 ✅ 20 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
+> 统计口径：**按页**算 ✅ 22 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
 > Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Logix CIP、ControlLogix CIP、
-> Micro CIP、台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），◐ 2 页（汇川 Connected CIP +
-> AB PCCC），❌ 29 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
+> Micro CIP、欧姆龙 CIP、欧姆龙 Connected CIP、台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），
+> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 27 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
 > 汇川 / 基恩士 / AB / 欧姆龙 / 三菱 / 松下 / 西门子 / 信捷 8 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
@@ -86,7 +86,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 汇川 | 汇川 Modbus | Modbus + AM/H3U/H5U 映射 | ✅ | `modbus-*` + 设备标签 `profile`（8 档，见 §3.5） |
 | 汇川 | 汇川 Computer Link | ASCII Computer Link 格式 4，串口 | ❌ | — |
 | 汇川 | 汇川 EasyNet | 专用二进制，TCP 客户端 | ❌ | — |
-| 汇川 | 汇川 Connected CIP | EtherNet/IP 连接式显式报文 + 符号标签 | ◐ | `ethernet-ip-cip` `transport=connected`（GVL 前缀/1444B 上限未验证） |
+| 汇川 | 汇川 Connected CIP | EtherNet/IP 连接式显式报文 + 符号标签 | ◐ | `ethernet-ip-cip` `transport=connected`（连接式链路已通；汇川自己的标签前缀/类型表未验证，`omron-cip` 是可对照的画像实现） |
 | 基恩士 | Keyence MC Binary | QnA 兼容 3E 二进制 | ✅ | `keyence-mc-3e`（Keyence profile，17 项） |
 | 基恩士 | Keyence MC ASCII | QnA 兼容 3E ASCII | ✅ | `keyence-mc-3e-ascii`（同表 + ASCII 编码） |
 | 基恩士 | Keyence KV Old | 旧 KV 单值 RD/WR/WS/ST/RS，TCP 8501 | ❌ | — |
@@ -104,8 +104,8 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 欧姆龙 | 欧姆龙 FINS | FINS/TCP + FINS/UDP | ✅ | `fins` |
 | 欧姆龙 | 欧姆龙 Host Link | 串行 Host Link FA/FINS | ❌ | — |
 | 欧姆龙 | 欧姆龙 Host Link C-Mode | ASCII RD/RR/RC/RG | ❌ | — |
-| 欧姆龙 | 欧姆龙 CIP | 非连接式 CIP 标签（NJ/NX） | ❌ | `ethernet-ip-cip` 的 CIP 层可复用，地址与类型表需新增 |
-| 欧姆龙 | 欧姆龙 Connected CIP | Class 3 + Large Forward Open(5B) | ❌ | 同上（`5B` 协商已在 `ethernet-ip-cip` 实现） |
+| 欧姆龙 | 欧姆龙 CIP | 非连接式 CIP 标签（NJ/NX） | ✅ | `omron-cip`（`ethernet-ip-cip` 的方言+画像：GVL/POU/裸标签、1000B 读上限、UDT 拒绝） |
+| 欧姆龙 | 欧姆龙 Connected CIP | Class 3 + Large Forward Open(5B) | ✅ | `omron-cip` `transport=connected`（Large Forward Open 5B + SendUnitData） |
 | 三菱 | MC 3E Binary | 3E 二进制，副头 `50 00`/`D0 00` | ✅ | `mitsubishi-mc-3e`（仅 TCP） |
 | 三菱 | MC 3E ASCII | 3E ASCII | ✅ | `mitsubishi-mc-3e-ascii`（同一驱动的 ASCII 编码，窗口/解码零改动） |
 | 三菱 | MC 1E Binary | A 兼容 1E，副头 `01`/`81` | ✅ | `mitsubishi-a1e`（无长度字段、2 字节软元件码、每帧 256 点；位/字打包复用 3E） |
@@ -175,8 +175,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 
 - **Host Link（串行 FA/FINS）** 与 **Host Link C-Mode** 是两套 ASCII 报文（`@` + 单元号 + 命令 +
   `*` + FCS + CR），与 FINS 二进制帧无关；C-Mode 的 `RD/RR/RC/RG` 是另一组命令。
-- **Omron CIP / Connected CIP**：CIP 层与 `ethernet-ip-cip` 高度重叠（`Large Forward Open 5B`
-  已实现），缺的是 NJ/NX 的**类型表**与「GVL 或无前缀」两种标签模式、单标签 1000/1444 字节上限。
+- **Omron CIP / Connected CIP（✅ 已落地，协议 `omron-cip`）**：CIP 层与 `ethernet-ip-cip` 高度重叠
+  （`Large Forward Open 5B` 已实现），欧姆龙差异只在**地址方言**（`GVL.Var` / 无前缀 / `Program.POU.Var` /
+  `Var[n]` / `Var.Member` / `Var.0` 位段）与**单标签字节上限**（读 1000B / 写 1444B），外加 UDT（`DataType.None`）
+  与 STRING 明确拒绝、`transport=connected` 走 LargeForwardOpen+SendUnitData。按 dialect+profile 复用整套
+   CIP 栈，帧层零改动、驱动/从站直接复用。证据 `omron/*` 21 条。
 - 已明确不做：跨网络层路由（FINS 的 `DNA/DA1/DA2` 多跳）。
 
 ### 3.5 Modbus 厂商地址映射（台达 / 汇川 / 信捷 / 麦格米特）—— 已落地
@@ -230,14 +233,14 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
-| **A. 同帧换编码/换表** | 汇川/欧姆龙 CIP ×3 | 3 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、MC 1E ASCII、Keyence ×2、松下 MC 已按此路径落地；MC R Binary/4E 只新增 `Mc4eCodec`，驱动与回环零改动） |
+| **A. 同帧换编码/换表** | 汇川 Connected CIP | 1 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、MC 1E ASCII、Keyence ×2、松下 MC 已按此路径落地；欧姆龙 CIP 的方言+画像复用正是此路径——协议数 25 → 26，帧层零改动） |
 | **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、汇川 Computer Link、富士 SPB | 19 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 已按此路径落地） |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **31** = 51 − 20 ✅ | |
+| **小计** | | **29** = 51 − 22 ✅ | |
 
-> A 档 3 页的合计工作量，大致等于 B 档里 1–2 个协议——先做 A 档仍是明显的性价比。
+> A 档 1 页的合计工作量，大致等于 B 档里 1 个协议——先做 A 档仍是明显的性价比。
 
 ## 5. 建议的落地顺序
 
@@ -264,6 +267,12 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
    文本形态：24 字符头、无长度字段、软元件码在号之前，数据表示复用 3E ASCII；A 档该页已消。
 7. **不建议现在做**：EDPF-NT / DL-EN1 / SR-2000（§4 D 档）、TCP 服务端（除非有明确的
    「设备主动连网关」现场）。
+8. **已完成 A 档：欧姆龙 CIP（`omron-cip`）**（协议数 25 → 26）。欧姆龙 NJ/NX 用 `ethernet-ip-cip` 的
+   dialect + profile 复用整套 CIP 栈：新增 `OmronCipAddress` 标签解析（`GVL.Var`/`Program.POU.Var`/无前缀/
+   `Var[n]`/`Var.Member`/`Var.0` 位段，多维数组与非法文法明确拒绝）、`OmronCipConstants` 画像
+   （读 1000B / 写 1444B 单标签上限，UDT 与 STRING 拒绝）、`OmronCipFactory`；帧层、驱动主体、内置从站
+   零改动。`omron-cip` 与 `ethernet-ip-cip` 单例键隔离（`ProtocolName` 不同，绝不共用会话）。§3.4 的
+   欧姆龙 CIP / Connected CIP 两页由 ❌ 转 ✅。证据 `omron/*` 21 条（地址 6 + 黄金帧 4 + 主站↔从站回环 11）。
 
 ## 6. 与 Snet 文档的差异
 
@@ -280,7 +289,7 @@ ADS）里，缺口主要在「同一帧的其它编码/其它软元件表」，�
 
 ## 7. 怎么核对这份文档
 
-- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（25 个协议，唯一事实来源）。
+- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（26 个协议，唯一事实来源）。
 - 页级事实：`/tmp/opencode/tg-plc/*.txt`（51 页正文，`fetch.py` 可重跑；正文抽取只取 `<main>`，
   站点 HTML 约 577 KB，直接看原文会撑爆上下文）。
 - 统计口径：本文的「✅/◐/❌」按页算，厂商汇总表按「该厂商是否有一页落地」算；

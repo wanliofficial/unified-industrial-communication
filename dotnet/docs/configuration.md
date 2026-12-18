@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -748,6 +748,56 @@ CIP 上是 USINT）。协议细节见 [protocol-status.md](protocol-status.md) �
 `check`；要真跑起来需要自备 CIP 从站，或在测试里按该示例起进程内从站
 （见 `tests/Uic.Tests/EipCip/EipCipLoopbackTests.cs`）。
 
+### 欧姆龙 CIP 通道（主站）
+
+`protocol: "omron-cip"` 面向欧姆龙 NJ/NX，是 `ethernet-ip-cip` 的**方言 + 画像**：通道/封装/
+会话/ReadTag/WriteTag/分片全部与上一节相同（`transport: "tcp"`、`port` 填 **44818**），差别只在
+地址文法、单标签字节上限与两处明确拒绝。点表按 NJ/NX 的变量名写，**不需要** `GVL.` 前缀。
+
+```json
+{
+  "id": "ch-omron",
+  "name": "欧姆龙 NJ/NX CIP",
+  "protocol": "omron-cip",
+  "transport": "tcp",
+  "host": "192.168.1.30",
+  "port": 44818,
+  "maxConcurrency": 1,
+  "timeout": "1s",
+  "connectTimeout": "3s"
+}
+```
+
+设备 `labels`（都可省略）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `dialect` | `omron` | 缺省即 `omron`（欧姆龙标签解析器：拒绝多维数组、数组下标必须 ≥1）；显式写 `symbolic`/`auto` 会退回 ControlLogix 的宽松解析器，只有确实要用那套文法时才写 |
+| `transport` | `unconnected` | `connected` 时走 LargeForwardOpen + SendUnitData |
+| `slot` | `0` | 背板槽号（`connected` 时用 Port Segment） |
+| `maxReadBytes` | `1000` | 单标签读字节上限；按元素宽度换算元素数，超出在发帧前逐点标坏 |
+| `maxWriteBytes` | `1444` | 单标签写字节上限；超出自动走 `WriteTagFragmented`(0x53) 分片 |
+
+点位地址 `addressName`：
+
+| 写法 | 含义 |
+|---|---|
+| `GVL.Velocity` | 全局变量表里的变量 |
+| `Velocity` | 无前缀全局变量（点号分段仍生效） |
+| `Program.Main.Count` | POU 局部变量（`Program.<POU>.<变量>`） |
+| `GVL.Values[3]` | 数组元素（元素数也可写点位 `count`，两处都写必须相等） |
+| `GVL.Motor.Speed` | 结构体成员（成员本身必须是标量） |
+| `GVL.Word.1` | 位段：末尾纯数字段是位号，编码成 BitSegment |
+
+**明确拒绝**（发帧前报错、逐点标坏，不假装解码）：多维数组 `GVL.Matrix[0,1]`（不静默按
+单维解析）、UDT 结构体（`dataType: "none"`）的读与写、CIP STRING，以及空段/数字开头/非法
+下标这类语法错。**超限读**是配置错（`DataTypeError`），不会拖垮同轮其它好点；**超限写**按
+字节切块，从站侧看到的是多条 `0x53` 而不是一条超长 `0x4D`。
+
+`omron-cip` 与 `ethernet-ip-cip` 是**两个单例**：即使通道/设备配置相同也各持一条会话，
+因为两者的设备画像不同（字节上限、UDT 支持、方言）。边界见
+[protocol-status.md](protocol-status.md) §2.7。
+
 ### FINS 通道（主站）
 
 `protocol: "fins"` 表示网关作为主站，走欧姆龙 FINS 命令（W342/W421）。同一个协议名支持
@@ -826,7 +876,7 @@ FINS/UDP 从站（`--fins-port` 可改；默认不取 9600 是为了不挡住现
 
 **本版本明确不支持**：跨网络层路由（DNA/DA2 与 SNA/SA2 固定 0，只做本地网络 CPU）、
 CMND 与 0101/0102 之外的命令族、串行/HostLink、订阅（纯轮询）。边界见
-[protocol-status.md](protocol-status.md) §2.7。
+[protocol-status.md](protocol-status.md) §2.8。
 
 ### ADS 通道（主站）
 
@@ -894,7 +944,7 @@ NetId 的六个八位组越界（>255）或个数不对在配置校验阶段拒�
 
 **本版本明确不支持**：订阅/通知（AddNotification）、UDP 承载、AMS 路由（跨路由器的 NetId
 转发）、符号浏览（`0xF009` SYM_INFO 仅常量保留未接驱动）、事件/日志/文件等其它命令族。
-边界见 [protocol-status.md](protocol-status.md) §2.8。
+边界见 [protocol-status.md](protocol-status.md) §2.9。
 
 ### `protocol: "iec104"`（IEC 60870-5-104 主站）
 
@@ -923,7 +973,7 @@ NetId 的六个八位组越界（>255）或个数不对在配置校验阶段拒�
 `uic sim` 也能跑通这条链路：`sim` 模式会在 `127.0.0.1:2404` 上起一个 104 从站
 （`--iec104-port` 可改），与其它从站共用一份脉搏。示例配置的 `iec104-1` 设备点位覆盖
 IOA 1（bool 单点）、IOA 2/4（float 短浮点）、IOA 3（uint32 计数）。`iec104/sim_mode_demo_config_reads_iec104_points`
-把「示例配置 → 真实从站 → 真实主站」串起来跑一遍。边界见 [protocol-status.md](protocol-status.md) §2.9。
+把「示例配置 → 真实从站 → 真实主站」串起来跑一遍。边界见 [protocol-status.md](protocol-status.md) §2.10。
 
 ## 设备 `devices[]`
 

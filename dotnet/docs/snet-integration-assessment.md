@@ -11,7 +11,7 @@
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
 > `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
-> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII 与 iQ-R 4E 落地，现为 25 个，见下条）。
+> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E 与欧姆龙 CIP 落地，现为 26 个，见下条）。
 >
 > **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
 > 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
@@ -52,6 +52,13 @@
 > 端码同 3E `0xC0xx` 表。软元件表、站参数、`addressName` 形状、`byteOrder`、`.bit` 语义全部复用 3E，
 > 只新写 `Mc4eCodec`，驱动/窗口/回环零改动（证据 `4e/*` 27 条）。三菱的剩余老变体只剩 A1E/A3C/A4C/FX。
 
+> **A 档（2026-12）**：欧姆龙 CIP（`omron-cip`，NJ/NX）落地，协议数 25 → 26。它是 `ethernet-ip-cip`
+> 的**方言 + 画像**：封装、会话、ReadTag/WriteTag、分片、ForwardOpen/LargeForwardOpen + SendUnitData
+> 全部复用，帧层零改动；新增的只有 `OmronCipAddress`（`GVL.Var`/`Program.POU.Var`/裸标签/`Var[n]`/
+> `Var.Member`/`Var.0` 位段，多维数组与非法文法在解析期拒绝）、`OmronCipConstants`（单标签读 1000B /
+> 写 1444B）与 `OmronCipFactory`；驱动侧按画像决定 UDT 策略（欧姆龙拒绝）与写分片粒度（证据 `omron/*` 21 条）。
+> ThingsGateway 的「欧姆龙 CIP」与「欧姆龙 Connected CIP」两页由 ❌ 转 ✅。
+
 ## 1. 两套驱动模型对不上的地方
 
 当前网关的驱动抽象（`Uic.Driver`）与 Snet 的 `DaqAbstract`/`IDaq` 是两套并行世界：
@@ -67,7 +74,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（25 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（26 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -89,6 +96,7 @@
 | `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1/4，ASCII；格式 4 = 格式 1 + 尾部 `CR LF`，设备标签 `frameFormat`）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`、不含 `CR LF`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
 | `mitsubishi-mc-4e` | Master | tcp | register（软元件名） | 自研，iQ-R 4E 帧（二进制）：请求头 15 字节（副头 `54 00` + 序号 + 保留、路径、长度、定时器）、响应头 13 字节（副头 `D4 00` + 回显序号），序号固定 `0x0001`、设备号 4 字节、设备码 2 字节（3E 码零扩展）、子命令 `0002`/`0003`；长度字段在偏移 11（请求从定时器、响应从端码）；每帧字 ≤960 / 位 ≤7168；端码同 3E `0xC0xx` 表；驱动/窗口/`.bit` 读改写/回环全部复用 3E，只新写 `Mc4eCodec` |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
+| `omron-cip` | Master | tcp | symbol（GVL/POU 标签） | 自研，`ethernet-ip-cip` 的方言+画像（NJ/NX）：`GVL.Var`/`Program.POU.Var`/裸标签/`Var[n]`/`Var.Member`/`Var.0` 位段；单标签读 1000B / 写 1444B（超限读逐点标坏、超限写 0x53 分片）；UDT 与 STRING 拒绝；`transport=connected` 走 LargeForwardOpen + SendUnitData |
 | `fins` | Master | tcp, udp | register | 自研，同一 `fins` 按 `transport` 走 FINS/TCP 或 FINS/UDP；0101/0102 字/位读写、连续地址合并成窗 |
 | `ads` | Master | tcp | symbol | 自研，AMS/TCP 符号名 → 句柄 → 值；ReadWrite / ReadState / ReadDeviceInfo，`0x711` 自愈 |
 | `iec104` | Master | tcp | register（`ca:ioa`） | 自研，APDU 直载 TCP（无 TPKT/COTP）、STARTDT/STOPDT/TESTFR、总召唤读、单点/设定写、时钟同步 |
@@ -121,7 +129,7 @@
 | `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制/ASCII、计算机链接 1C 与 iQ-R 4E | 低-中：只剩 UDP 与 Q/L 的 4E、FX 串行、A1E/A3C/A4C 等变体 |
 | `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 + Fetch/Write 主站 | 中：缺 S7-200 的 PPI、S7Plus（1200/1500 优化协议）；FetchWrite 已补齐（`siemens-fetch-write`，证据 `fetchwrite/*` 50 条） |
 | `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址） | 中：缺 Micro800（MicroCip）、DF1 串口 |
-| `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP） | 中：缺 HostLink / HostLink C-Mode、Omron CIP |
+| `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP）与 CIP（`omron-cip`，NJ/NX） | 中：缺 HostLink / HostLink C-Mode |
 | `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 主站 | ✅ 已补齐（三变体均有用例） |
 | `Snet.Keyence` | 基恩士 MC/KV Nano（5 变体） | 无 | 中 |
 | `Snet.Delta` | 台达 DVP/AS（5 变体） | Modbus 地址映射（`profile: delta-dvp`/`delta-as300`） | 低：5 个变体里 Modbus 映射已落，其余为专有帧 |
@@ -158,7 +166,7 @@
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
 | 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制/ASCII、计算机链接 1C（格式 1/4）、iQ-R 4E 均已落地；缺 UDP 与 Q/L 的 4E、FX Serial 编程口、A1E、A3C、A4C |
-| 日系 PLC | 欧姆龙 Omron | ◐ | HostLink / HostLink C-Mode、Omron CIP |
+| 日系 PLC | 欧姆龙 Omron | ◐ | HostLink / HostLink C-Mode |
 | 日系 PLC | 基恩士 Keyence | ◐ | MC 二进制 / ASCII 已落（`keyence-mc-3e` / `-ascii`）；缺旧 KV 单值（TCP 8501）、Nano Upper Link、DL-EN1、SR-2000 |
 | 日系 PLC | 安川 Yaskawa | ❌ | Memobus TCP/UDP |
 | 日系 PLC | 横河 Yokogawa | ❌ | FA-M3 Link |
@@ -184,12 +192,12 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 25 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 26 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上（三菱/欧姆龙/基恩士/松下/倍福式的「一页不少」只倍福），其余仍缺；
 > 变体级缺口集中在已覆盖的 6 个厂商（西门子/三菱/罗克韦尔/欧姆龙/基恩士/松下）——
 > Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E（二进制 + ASCII）、计算机链接 1C（FX Links 格式 1/4）、
-> 西门子 Fetch/Write、iQ-R 4E（MC R Binary）、Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口
-> （其中的 1E/1C/4E/Fetch/Write 是新协议名，故协议数 25；`profile` 仍只是设备标签）。
+> 西门子 Fetch/Write、iQ-R 4E（MC R Binary）、欧姆龙 CIP（非连接式 + 连接式）、Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口
+> （其中的 1E/1C/4E/Fetch/Write/CIP 方言是新协议名，故协议数 26；`profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：
@@ -223,6 +231,6 @@
 
 ## 7. 建议的下一步（二选一，都还不动代码）
 
-1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Omron` 的 FINS，或 `Snet.Driver` 里的电表规约 DLT645/CJT188），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。**不要再用 `Snet.Mitsubishi` 当例子**——MC 3E / 1E / 1C / 4E 已自研落地并有用例覆盖，它恰好证明了「自研一个变体」比桥接一个 47 包框架更可控；剩余缺口是 Delta/Inovance/XinJE 等全新厂商、基恩士/松下的非 MC 变体、三菱的 FX/A3C/A4C 老变体、
+1. **PoC 骨架**：挑一个你确实缺的协议（如 `Snet.Omron` 的 FINS，或 `Snet.Driver` 里的电表规约 DLT645/CJT188），写一个适配器骨架，落实地址/能力/错误三处翻译点 + `Snet.Core` 副作用实测，直观看到工作量。**不要再用 `Snet.Mitsubishi` 当例子**——MC 3E / 1E / 1C / 4E 已自研落地并有用例覆盖，它恰好证明了「自研一个变体」比桥接一个 47 包框架更可控；剩余缺口是 Delta/Inovance/XinJE 等全新厂商、基恩士/松下的非 MC 变体、三菱的 FX/A3C/A4C 老变体、欧姆龙的 Host Link 两页、
 以及仪表规约这些（清单见 §3.4）。
 2. **先定清单**：先明确你到底缺哪几个协议，用第 3 节的增量表对齐，再决定 A/B/C。

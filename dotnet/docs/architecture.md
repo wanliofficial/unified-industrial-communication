@@ -68,7 +68,7 @@
 | `Uic.Codec.S7` | TPKT/COTP 分帧、S7 PDU 编解码、区名与字节偏移解析 | socket、会话状态 |
 | `Uic.Codec.Bacnet` | BVLC/NPDU/APDU、应用标签、ReadProperty/WriteProperty/RPM/COV 编解码、SegmentACK 与响应分段重组、对象标识符 | UDP socket、重试 |
 | `Uic.Codec.Mitsubishi` | MC 3E 副头/站参数/命令帧编解码、软元件名↔代码表、端码分类、16 位寄存器字节对调 | TCP socket、会话状态 |
-| `Uic.Codec.EipCip` | EtherNet/IP 24B 封装头与 Register Session、CIP 路径段/类型码/读写报文、status 分类、方言地址解析（符号标签 / 文件地址 / 对象属性） | TCP/UDP socket、会话状态 |
+| `Uic.Codec.EipCip` | EtherNet/IP 24B 封装头与 Register Session、CIP 路径段/类型码/读写报文、status 分类、方言地址解析（符号标签 / 文件地址 / 对象属性 / 欧姆龙 GVL·POU 标签与位段）、欧姆龙画像常量（单标签 1000B 读 / 1444B 写） | TCP/UDP socket、会话状态 |
 | `Uic.Codec.Fins` | FINS 帧编解码（ICF..SID 头、0101/0102 参数字段、FINS/TCP 16B 外层头与节点地址握手）、内存区名↔区代码（word/bit 两套）、结束码分类 | TCP/UDP socket、会话状态、值字节序 |
 | `Uic.Codec.Mqtt` | MQTT 3.1.1 报文编解码、订阅登记与重发、主题匹配、TLS 装载 | 采集节奏、点位映射 |
 | `Uic.Transport` | 字节流（TCP / 串口 / 内存）、超时、分帧 | 业务语义 |
@@ -76,7 +76,7 @@
 | `Uic.Driver.S7` | 主站：COTP 会话、PDU 协商、按 PDU 切片、位读写 | 采集节奏 |
 | `Uic.Driver.Bacnet` | 主站：常驻接收泵、invoke-id 路由、RP/RPM、响应分段重组、数组索引/写优先级、COV 订阅与通知分发 | 采集节奏、把 COV 接入 `DeviceActor` |
 | `Uic.Driver.Mitsubishi` | 主站：按软元件/字位拆帧、窗口合并与 480/3584 切分、`.bit` 读-改-写、端码→质量、断线重连 | 采集节奏、订阅（MC 无推送） |
-| `Uic.Driver.EipCip` | 主站：Register Session、SendRRData 显式信息、逐点规划（地址/类型码/元素数）、GetAttributesSingle 对象读、UCMM 裸 CIP、status→质量、断线重连 | 采集节奏、Class 1 I/O、分片读写 |
+| `Uic.Driver.EipCip` | 主站：Register Session、SendRRData 显式信息、逐点规划（地址/类型码/元素数）、GetAttributesSingle 对象读、UCMM 裸 CIP、status→质量、断线重连；同一套栈按画像服务 `ethernet-ip-cip` 与 `omron-cip`（后者 UDT 拒绝 + 字节上限 + 超限写分片） | 采集节奏、Class 1 I/O、分片读写 |
 | `Uic.Driver.Fins` | 主站：同一 `fins` 协议按 `transport` 走 TCP（握手 + 16B 分帧）或 UDP（datagram），0101/0102 字/位读写、连续地址合并成窗（word ≤499 / bit ≤998）、SID 配对、结束码→质量、读遇断线整窗重试一次（写不重试） | 采集节奏、跨网络层路由、订阅（FINS 无推送） |
 | `Uic.Driver.OpcUa` | 主站（客户端）：NodeId 寻址、批量读、写、订阅、证书/PKI | 采集节奏、地址空间暴露 |
 | `Uic.Driver.Mqtt` | 订阅方：主题寻址、JSON 字段取值、订阅缓存、质量/过期判定 | 采集节奏、南向命令通道、写点位 |

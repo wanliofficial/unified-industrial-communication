@@ -19,20 +19,62 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-17，三菱 iQ-R 4E 收口）
+## 当前全量基线（2026-12-18，欧姆龙 CIP 收口）
 
-本提交的完整实测（工作区干净，load average ≈5–6）：
+本提交的完整实测（工作区干净，load average ≈4–6）：
 
 ```
-无 --opcua  1071 passed, 0 failed, 5 skipped · 185.6 s
---opcua     1076 passed, 0 failed, 0 skipped · 222.0 s
+无 --opcua  1092 passed, 0 failed, 5 skipped · 196.0 s
+--opcua     1097 passed, 0 failed, 0 skipped · 212.9 s
 ```
 
-> `--opcua` 全量那一轮出现 1 条 `contract/health_state_buckets_split_by_runtime_state` 的偶发 FAIL
-> （负载下 contract 组的时序抖动）；单跑 `--filter contract/health_state_buckets_split_by_runtime_state`
-> 3.2 s 即 PASS，与前几轮记录的 `contract/*` 偶发 FAIL 同源，不是回归。上表的 1076 是该组恢复后的口径。
+本轮没有出现此前几轮记录的 `contract/*` 偶发 FAIL（两组全量都是 0 failed）。
 
-本轮（+27 条）的改动是**纯增量**：新增第 25 个协议 `mitsubishi-mc-4e`（iQ-R 的 4E 帧，与
+本轮（+21 条）的改动是**纯增量**：新增第 26 个协议 `omron-cip`（欧姆龙 NJ/NX，作为
+`ethernet-ip-cip` 的**方言 + 画像**复用整套 CIP 栈），**协议数 25 → 26**（`contract/*` 的断言随之改）。
+帧层（24B 封装 / 会话 / ReadTag / WriteTag / 分片 / ForwardOpen）、驱动主体、内置从站一行不改；
+新增的只有 `OmronCipAddress`（标签解析）、`OmronCipConstants`（协议名 + 单标签读 1000B / 写 1444B）、
+`OmronCipFactory`，以及 `EipCipBasics` 的画像字段（`ProtocolName`/`MaxReadBytes`/`MaxWriteBytes`/
+`SupportsStructTemplates`）与 `EipCipDaq` 里三处「读画像而不是写死常量」的改动。明细见
+`protocol-status.md` §2.7 与 `implementation-notes.md`。
+
+用例分布：地址 6 条（`omron/address_global_variable`、`address_gvl_and_program_paths`、
+`address_array_and_member`、`address_bit_segment`（位段留在标签路径里，交给 `CipPath` 编码）、
+`address_dialect_dispatch`（`dialect=omron` 派发到欧姆龙解析器）、`address_rejects_multidim_and_garbage`
+（多维数组必须点名 multi-dimensional，另有 8 类语法错逐个拒绝））；黄金帧 4 条（`read_tag_golden_gvl`、
+`read_tag_golden_global`、`write_tag_golden`，以及 `frames_match_ethernet_ip_cip` 把同一份点位分别
+按 `omron` 与 `symbolic` 解析后组帧、逐字节比对，钉住「帧层零差异」）；真 TCP + 真驱动回环 11 条
+（`probe_establishes_session`、`read_gvl_and_pou_tags`、`read_array_and_bit`、`write_tag_round_trips`、
+`write_bit_uses_masked_write`、`read_over_limit_rejected`、`write_over_limit_fragments`、
+`udt_read_rejected`、`udt_write_rejected`、`connected_transport_round_trips`、
+`sessions_are_not_shared_with_ethernet_ip_cip`）。
+
+这一轮**用例当场抓到一个真 bug**：`write_over_limit_fragments` 最初断言「1600B 的数组写应切成 2 片」，
+实测 `model.RequestCount = 400`——`WriteFragmentedAsync` 在**首次建会话之前**就用 `_packetBytes`
+（此时还是 0）算分片粒度，`perFragment` 退化成 1，一次数组写被拆成 400 帧逐元素写。
+修法是分片写入口先 `EnsureSessionAsync`（与 `ReadAsync` 一致），断言随后变成 2 帧。
+
+扰动 13 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原，sha256 校验逐字节回到原样）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| 多维数组不再拒绝（`inner.Contains(',')` 短路） | `omron/address_rejects_multidim_and_garbage` |
+| 数组下标允许 0（`index < 1` → `< 0`） | `omron/address_rejects_multidim_and_garbage` |
+| 位段纯数字段不再接受 | `omron/address_bit_segment` |
+| `dialect=omron` 派发回符号解析器 | `omron/address_rejects_multidim_and_garbage`（错误文案不再是 multi-dimensional） |
+| 标签路径里剥掉 `GVL.` 前缀 | `omron/read_tag_golden_gvl` |
+| 读上限 1000B → 4000B | `omron/read_over_limit_rejected` |
+| 写上限 1444B → 4000B | `omron/write_over_limit_fragments`（只剩 1 帧） |
+| 分片写入口去掉 `EnsureSessionAsync` | `omron/write_over_limit_fragments`（退回 400 帧） |
+| UDT 读不再拒绝 | `omron/udt_read_rejected` |
+| UDT 写不再拒绝 | `omron/udt_write_rejected` |
+| 工厂不再传协议名（单例键与 eip 重合） | `omron/sessions_are_not_shared_with_ethernet_ip_cip` |
+| 画像恒为「非欧姆龙」 | `omron/read_over_limit_rejected` |
+| `transport=connected` 被当成 unconnected | `omron/connected_transport_round_trips` |
+
+### 前一轮（+27 条）：三菱 iQ-R 4E
+
+本轮的改动是**纯增量**：新增第 25 个协议 `mitsubishi-mc-4e`（iQ-R 的 4E 帧，与
 `mitsubishi-mc-3e` 同为帧代际命名），**协议数 24 → 25**（`contract/*` 的断言随之改）。3E 的软元件表、
 窗口合并、逐点解码、`.bit` 读-改-写一行不改，差异收在帧层（新写 `Mc4eCodec`，不复用 `McFrame`）：
 4E 请求是 **15 字节头**（副头 6 `54 00` + 序号 2 + 保留 2、路径 5、长度 2、定时器 2）+ 12 字节请求数据
@@ -121,7 +163,7 @@ p.404/406/408/410/411、`read_bit_response_packs`、`read_bit_odd_count_pads`、
 
 本轮（+50 条）的改动是**纯增量**：新增第 23 个协议 `siemens-fetch-write`（西门子的 16 字节定长头
 老取数协议，与 `s7` 的两代帧并存为两个协议名），**协议数 22 → 23**（`contract/*` 的断言随之改）。
-`s7`（ISO-on-TCP 上的 S7comm）一行不改。明细见 `protocol-status.md` §2.10。
+`s7`（ISO-on-TCP 上的 S7comm）一行不改。明细见 `protocol-status.md` §2.11。
 
 用例分布：报文级 23 条（`fetchwrite/fetch_db_frame` 等黄金帧对到 NCM S7 手册
 `C79000-G8976-C129-06` Appendix C p.212–214、`fetch_response_decodes_data`、

@@ -97,7 +97,7 @@
 | MQTT QoS2 | 现场 QoS1 + 持久化队列已经够用，QoS2 的握手复杂度不划算 | 在 `MqttClient` 里加 PUBREL 状态机 |
 | MQTT WebSocket | 现场 Broker 走原生 TCP；浏览器不直连 MQTT，控制台只走 REST/SSE | 在 `MqttClient` 的连接建立处换成 WebSocket 传输 |
 | MQTT 命令的 ACL 与跨重启幂等 | MQTT 命令这一版没有用户身份（TLS 只保护链路，不认证发布者），幂等窗口在进程内，重启即清空；命令本身已进审计 | 在 Broker 侧做主题 ACL；需要跨重启幂等时把幂等台账落到外部存储 |
-| 多协议（OPC DA / IEC 104 …；MC 3E / 1E / 1C / 4E、EtherNet/IP CIP、FINS 与 Siemens Fetch/Write 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E / 1E / 1C / 4E、CIP、FINS 与 Fetch/Write 是这条原则的多次延伸——它们是 Wave 2 里已经真正补齐的协议，仍有 UDP 与 Q/L 的 4E、以及 MC 的其它变体（1C 格式 2/3/5、FX 编程口、A3C/A4C）、CIP 的 Class 1 I/O 与分片读写、FINS 的跨网络层路由与 CMND 命令族、西门子的 PPI 与 S7Plus 没做 | 见下「扩展点」 |
+| 多协议（OPC DA / IEC 104 …；MC 3E / 1E / 1C / 4E、EtherNet/IP CIP、欧姆龙 CIP、FINS 与 Siemens Fetch/Write 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E / 1E / 1C / 4E、CIP、欧姆龙 CIP、FINS 与 Fetch/Write 是这条原则的多次延伸——它们是 Wave 2 里已经真正补齐的协议，仍有 UDP 与 Q/L 的 4E、以及 MC 的其它变体（1C 格式 2/3/5、FX 编程口、A3C/A4C）、CIP 的 Class 1 I/O 与分片读写、FINS 的跨网络层路由与 CMND 命令族、西门子的 PPI 与 S7Plus 没做 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
 | MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
 | OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（暴露为 `ISubscriptionSession`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `bad`，断线重订阅时按代次丢弃旧回调 |
@@ -544,6 +544,15 @@
 只看到一个 `addressName` 字符串。差别只在于「方言差异」被推进了解析层：两个方言解析器
 产出同一个 `EipTarget`，封装与报文路由对「这是符号标签还是文件地址」完全无感。加下一个
 多方言协议时照这个形状做，不要在每个报文组装点上都写 `if (方言 == ...)`。
+
+欧姆龙 CIP（`omron-cip`）是第三次验证，方向却是反的：**不新增帧、也不新增程序集**，只给
+同一套 CIP 栈换一份「画像」。`EipCipBasics.From(device, channel, protocolName)` 在构造时注入
+协议名、单标签字节上限（读 1000B / 写 1444B）、UDT 是否可用与缺省方言；驱动里原本写死的
+`Protocol` 常量改成读画像，于是同一个 `EipCipDaq` 在 `ethernet-ip-cip` 下按 500 元素分片、
+在 `omron-cip` 下按字节上限分片，并对 UDT 采取两种策略（解码 / 拒绝）。新增的代码只有
+`OmronCipAddress`（标签解析器）、`OmronCipConstants`（画像常量）与 `OmronCipFactory`（注册）。
+**单例键必须带上协议名**：配置相同但协议不同就是两套设备画像，共用会话会把「拒绝 UDT」
+与「解码 UDT」混在一条连接上。
 
 不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到 `IDaq` 的目的。
 

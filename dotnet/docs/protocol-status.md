@@ -45,6 +45,7 @@
 | MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
+| 欧姆龙 CIP（NJ/NX） | 主站 | 已实现（`ethernet-ip-cip` 的方言+画像：GVL/POU 标签、1000/1444B 上限、Connected） | `Uic.Codec.EipCip` + `Uic.Driver.EipCip`（`OmronCipFactory`） | 协议数 25 → 26（PRD 之外，复用 CIP 栈的 dialect 补齐） |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
 | FINS（欧姆龙） | 从站 | 已实现（仅仿真） | `Uic.Sim.Fins` | FINS 的自测 |
 | ADS/AMS（Beckhoff TwinCAT） | 主站 | 已实现（AMS/TCP、符号读写、ReadWrite） | `Uic.Codec.Ads` + `Uic.Driver.Ads` | FR-COL-16（PRD 之外，Wave 2 第四个补齐） |
@@ -59,7 +60,7 @@
 先给结论：
 
 - **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + Fetch/Write 主站 + BACnet/IP 主站 +
-  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + 欧姆龙 CIP 主站（NJ/NX） + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -84,22 +85,25 @@
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
   标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
   UDT 结构体与在线变量树、`.acd` 离线解析；不做 Class 1 I/O 与 CIP Security（见 §2.6）。
+- **欧姆龙 CIP 已落主站**（NJ/NX，`omron-cip`）：同一套 CIP 栈换「方言 + 画像」——GVL/POU/裸标签、
+  位段、单标签读 1000B / 写 1444B（超限读拒绝、超限写分片）、UDT 与 STRING 明确拒绝、
+  `transport=connected` 走 LargeForwardOpen + SendUnitData（见 §2.7）。
 - **FINS 已落主站**（欧姆龙 CS/CJ/CP 系列，本地网络 + 内存区读写）：同一份 `fins` 协议
   按 `transport` 走 FINS/TCP 或 FINS/UDP，0101/0102 字/位读写、连续地址合并成窗；
-  不做跨网络层路由与 CMND 等其它命令族（见 §2.7）。
+  不做跨网络层路由与 CMND 等其它命令族（见 §2.8）。
 - **ADS/AMS 已落主站**（Beckhoff TwinCAT，AMS over TCP）：符号名 → 句柄 → 值的标准路径、
   标量/数组读写、ReadWrite 与 ReadState/ReadDeviceInfo 探活、0x711 在线变更自愈；
-  不做订阅（AddNotification）、UDP 承载、AMS 路由与符号浏览（见 §2.8）。
+  不做订阅（AddNotification）、UDP 承载、AMS 路由与符号浏览（见 §2.9）。
 - **IEC 60870-5-104 已落主站**（电力 RTU/站内远动）：APDU 直接承载于 TCP 字节流
   （`0x68`+长度自定界，**没有 TPKT/COTP**）、STARTDT/STOPDT/TESTFR、总召唤快照逐点位取值、
   单点（C_SC_NA_1）与短浮点设定（C_SE_NC_1）命令 + 激活确认、时钟同步（C_CS）确认；
   值字节序为 Mode 1（小端在前）→ `DataFormat.DCBA`，复用 `ValueCodec`；不做
-   TCP 连接外的 TPKT/COTP、文件传输（FT1.2）与带时标类型（见 §2.9）。
+   TCP 连接外的 TPKT/COTP、文件传输（FT1.2）与带时标类型（见 §2.10）。
 - **Fetch/Write 已落主站**（西门子 S5 协议族，`siemens-fetch-write`）：16 字节定长头直接落在
   普通 TCP 上，**没有 TPKT/COTP、没有握手、没有帧序号**，严格一问一答；ORG 01–04
   （DB/M/I/Q），长度字段随区而变（DB 按字、M/I/Q 按字节）；老 S7-300/400 配 CP343-1/CP443-1
   时 S7comm 是被动连接，`s7` 主站连不上，这条是现场唯一接法。不做 T/C（ORG ID 未在官方
-  16 字节头文档中定义）、不做 ISO 承载（见 §2.10）。
+  16 字节头文档中定义）、不做 ISO 承载（见 §2.11）。
 - **PROFINET、EtherCAT、GB/T 28181 不在协议路线图内**，原因是它们与轮询式采集模型
   冲突或需要专用硬件，不是「以后补个驱动」的事（见 §4）。
 
@@ -617,7 +621,26 @@ LargeForwardOpen + SendUnitData、会话句柄校验），**没有接进 `uic si
 `examples/eip-cip-loopback.json` 目前是「字段齐全、能过 check」的示例，直接跑需要自备一台
 CIP 从站或按该示例起进程内从站。
 
-## 2.7 FINS（欧姆龙）主站
+## 2.7 欧姆龙 CIP（NJ/NX）主站
+
+`protocol: "omron-cip"` 表示网关作为主站，走 EtherNet/IP 封装 + CIP 显式报文，面向欧姆龙
+NJ/NX。它是 `ethernet-ip-cip` 的**方言 + 画像**：封装层、会话、RegisterSession、ReadTag/WriteTag、
+MultipleService、分片读写、ForwardOpen/LargeForwardOpen + SendUnitData 全部复用同一套 CIP 栈，帧层零
+改动；新增的只有地址文法与欧姆龙画像。
+
+| 差异点 | omron-cip | 说明 |
+|---|---|---|
+| 标签模式 | `GVL.Var` / 无前缀 `Var` / `Program.POU.Var` / `Var[n]` / `Var.Member` / `Var.0` | 由 `OmronCipAddress` 产出 `Symbolic` 目标；多维数组 `Var[0,1]` 明确拒绝，不静默按单维解析 |
+| 单标签字节上限 | 读 **1000B** / 写 **1444B** | 按 `CipTypes.SizeOf(ElementType)` 换算元素上限，可被设备标签 `maxReadBytes`/`maxWriteBytes` 覆盖；超限读逐点标坏（配置错，不连累同轮好点），超限写走 0x53 分片 |
+| UDT | **拒绝** | `DataType.None` 的读与写在发帧前就报错并逐点标坏，不假装解码 |
+| STRING | 拒绝 | 沿用 v1 口径 |
+| Connected | `transport: "connected"` 走 LargeForwardOpen + SendUnitData | 覆盖「欧姆龙 Connected CIP」页；`omron-cip` 与 `ethernet-ip-cip` 单例键隔离（`ProtocolName` 不同），绝不共用会话 |
+
+证据：`omron/*` 21 条（地址 6、黄金帧 4、主站↔内置从站回环 11）。回环走真 TCP 与真驱动，
+覆盖探活、GVL/POU/裸标签读、数组与位段、字/位写、超读上限拒绝、超写上限分片（切成两片）、
+UDT 读/写拒绝、Connected 传输，以及「omron 与 ethernet-ip-cip 不共用会话」。
+
+## 2.8 FINS（欧姆龙）主站
 
 `protocol: "fins"` 表示网关作为主站，走欧姆龙 FINS 命令（W342/W421）。**同一个协议名两种承载**：
 `transport: "tcp"` 是 FINS/TCP，`"udp"` 是 FINS/UDP。两种传输在 FINS 里只差最外层封装，
@@ -673,7 +696,7 @@ CIP 从站或按该示例起进程内从站。
 `fins/reads_numeric_array_with_value_codec`；`uic sim` 端到端
 `fins/sim_mode_demo_config_reads_tcp_and_udp_points`。共 36 条。
 
-## 2.8 ADS/AMS（Beckhoff TwinCAT）主站
+## 2.9 ADS/AMS（Beckhoff TwinCAT）主站
 
 `protocol: "ads"` 表示网关作为 ADS 主站，走 AMS over TCP（`transport: "tcp"`，默认端口
 **48898**）。地址用 **PLC 符号名**（`MAIN.Temp`）而不是固定索引组 + 偏移：符号名是 TwinCAT
@@ -729,7 +752,7 @@ codec 负责——驱动只做「整段翻转」这一件事，不重复实现�
 `ads/loopback_times_out_when_server_drops`；`uic sim` 端到端
 `ads/sim_mode_demo_config_reads_points`。共 35 条。
 
-### 2.9 IEC 60870-5-104（电力 RTU/站内远动）主站
+### 2.10 IEC 60870-5-104（电力 RTU/站内远动）主站
 
 `protocol: "iec104"` 表示网关作为主站（控制站），走 IEC 60870-5-104 遥测/遥控
 （W3/WA/WS 等命令族）。APDU **直接承载于 TCP 字节流**：起始字节 `0x68` + 1 字节长度自定界，
@@ -761,7 +784,7 @@ S 帧标记、单点/设定/时钟同步、COT=47）；主站连接/读/写 `iec
 逐点位类型映射、缺失 IOA、质量映射、命令与否定确认、命令不重发）；`uic sim` 端到端
 `iec104/sim_mode_demo_config_reads_iec104_points`。共 45 条。
 
-## 2.10 Fetch/Write（西门子，S5 协议族）主站
+## 2.11 Fetch/Write（西门子，S5 协议族）主站
 
 `protocol: "siemens-fetch-write"` 是西门子的**老**取数协议：16 字节定长头直接落在**普通
 TCP** 上，**没有 TPKT、没有 COTP、没有 S7 头、没有握手、没有帧序号**。它和 `s7` 是两条
@@ -960,11 +983,11 @@ Basic128Rsa15/Aes 系列策略、结构体/ExtensionObject 类型的值、BCD �
 |---|---|---|
 | BACnet/IP | Wave 2（实现已落地） | `docs/03-product/07-roadmap.md` |
 
-**MC 3E / A 兼容 1E / 计算机链接 1C（三菱）、EtherNet/IP + CIP、FINS、ADS/AMS 与 IEC 60870-5-104 已在本版落地**，
-不再是路线图缺口，见 §2.5、§2.6、§2.7、§2.8、§2.9。本表的计划标记记录原路线图，
-不代表当前实现状态；BACnet/IP 与 IEC 104 均已补齐，见 §2.4、§2.9。
+**MC 3E / A 兼容 1E / 计算机链接 1C（三菱）、EtherNet/IP + CIP、欧姆龙 CIP（NJ/NX）、FINS、ADS/AMS 与 IEC 60870-5-104 已在本版落地**，
+不再是路线图缺口，见 §2.5、§2.6、§2.7、§2.8、§2.9、§2.10。本表的计划标记记录原路线图，
+不代表当前实现状态；BACnet/IP 与 IEC 104 均已补齐，见 §2.4、§2.10。
 FINS、ADS 与 IEC 104 三行已从本表移出：它们原本标的是 Wave 2 的「计划」，现在已经实现，
-留在「不做」的表里会与 §1、§2.7、§2.8、§2.9 自相矛盾。
+留在「不做」的表里会与 §1、§2.8、§2.9、§2.10 自相矛盾。
 
 这些协议的扩展点与 S7 相同：一个驱动包 + 黄金帧 + 一致性用例，不需要改调度、
 北向或 UI。差别只在协议本身的复杂度（104 的遥测/遥信分类）。
