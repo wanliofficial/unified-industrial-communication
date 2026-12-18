@@ -69,6 +69,7 @@ public static class EipAddress
     {
         new EipSymbolicParser(),
         new EipFileParser(),
+        new OmronCipAddress(),
     };
 
     /// <summary>
@@ -148,6 +149,7 @@ public static class EipAddress
         var hint = labelDialect?.Trim().ToLowerInvariant();
         if (hint == "symbolic") return Parsers[0];
         if (hint == "file") return Parsers[1];
+        if (hint == "omron") return Parsers[2];
 
         // auto / 未知 / 缺省：形态猜测。文件地址一定带冒号（N7:0 / T4:2.ACC），
         // 符号标签不含冒号（Motor1.Run 的点号不是冒号）。
