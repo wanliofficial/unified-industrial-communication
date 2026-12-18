@@ -29,6 +29,15 @@ public static class FinsMessage
     /// <summary>网关计数：本驱动只走本地网络，固定 2（W342 默认跳数预算）。</summary>
     private const byte GatewayCount = 0x02;
 
+    /// <summary>
+    /// Host Link 直连（FA 帧）的命令 ICF。W342 §3-5-3 明写「直连时置 00」——
+    /// 不是 80：直连不经过网关，ICF 的 bit7（使用网关）必须清零。
+    /// </summary>
+    private const byte DirectCommandIcf = 0x00;
+
+    /// <summary>Host Link 直连时 FINS 头只有 ICF/DA2/SA2/SID 四字节（W342 §3-5-3/§3-5-5）。</summary>
+    public const int DirectHeaderLength = 4;
+
     public static byte[] BuildMemoryAreaRead(
         byte sid, byte targetNode, byte sourceNode, FinsAddress address, ushort count)
         => BuildRequest(
@@ -38,6 +47,15 @@ public static class FinsMessage
     public static byte[] BuildMemoryAreaWrite(
         byte sid, byte targetNode, byte sourceNode, FinsAddress address, ushort count,
         ReadOnlySpan<byte> data)
+    {
+        ValidateWritePayload(address, count, data);
+        return BuildRequest(
+            sid, targetNode, sourceNode, address, count,
+            FinsConstants.SubRequestMemoryAreaWrite, data);
+    }
+
+    /// <summary>写数据的宽度与取值校验：网络帧与直连帧共用，避免两处规则分叉。</summary>
+    private static void ValidateWritePayload(FinsAddress address, ushort count, ReadOnlySpan<byte> data)
     {
         var width = address.IsBit ? 1 : 2;
         var expected = count * width;
@@ -49,10 +67,72 @@ public static class FinsMessage
         if (address.IsBit && data.IndexOfAnyExcept((byte)0x00, (byte)0x01) >= 0)
             throw DriverException.Address(Protocol, "encode",
                 "FINS bit write accepts only 0x00 (OFF) or 0x01 (ON) per bit");
+    }
 
-        return BuildRequest(
-            sid, targetNode, sourceNode, address, count,
-            FinsConstants.SubRequestMemoryAreaWrite, data);
+    /// <summary>
+    /// Host Link FA 帧里的直连 FINS 读命令：头只有 ICF/DA2/SA2/SID 四字节。
+    ///
+    /// 与 <see cref="BuildMemoryAreaRead"/> 共用同一段命令体（MRC/SRC + 6 字节寻址参数），
+    /// 差别只在头：直连没有 DNA/DA1/SNA/SA1，也没有网关计数。
+    /// </summary>
+    public static byte[] BuildDirectMemoryAreaRead(byte sid, FinsAddress address, ushort count)
+        => BuildDirectRequest(sid, address, count, FinsConstants.SubRequestMemoryAreaRead, ReadOnlySpan<byte>.Empty);
+
+    public static byte[] BuildDirectMemoryAreaWrite(
+        byte sid, FinsAddress address, ushort count, ReadOnlySpan<byte> data)
+    {
+        ValidateWritePayload(address, count, data);
+        return BuildDirectRequest(sid, address, count, FinsConstants.SubRequestMemoryAreaWrite, data);
+    }
+
+    /// <summary>
+    /// 解析直连 FA 响应的 FINS 段。
+    ///
+    /// 直连响应的头是 ICF/DA2/SA2/SID 四字节，<paramref name="frame"/> 是**已去掉
+    /// Host Link 外壳**的裸字节。ICF 的 bit6 必须是 1（这是响应），SID 与命令码
+    /// 必须与请求一致——Host Link 是半双工串行链路，迟到的上一帧长得和正常响应一模一样。
+    /// </summary>
+    public static FinsResponse ParseDirectResponse(
+        ReadOnlySpan<byte> frame, byte expectedSid, byte expectedMrc, byte expectedSrc,
+        int expectedDataLength)
+    {
+        const int minimum = DirectHeaderLength + FinsConstants.CommandLength + 2;
+        if (frame.Length < minimum)
+            throw DriverException.ProtocolError(Protocol, "decode",
+                $"FINS frame inside Host Link is {frame.Length} bytes; at least {minimum} are required");
+
+        if ((frame[0] & ResponseBit) == 0)
+            throw DriverException.ProtocolError(Protocol, "decode",
+                $"FINS frame inside Host Link is a command (ICF 0x{frame[0]:X2}), not a response");
+
+        var sid = frame[3];
+        if (sid != expectedSid)
+            throw DriverException.ProtocolError(Protocol, "decode",
+                $"FINS response SID 0x{sid:X2} does not match request SID 0x{expectedSid:X2}");
+
+        var mrc = frame[4];
+        var src = frame[5];
+        if (mrc != expectedMrc || src != expectedSrc)
+            throw DriverException.ProtocolError(Protocol, "decode",
+                $"FINS response command {mrc:X2}{src:X2} does not match request " +
+                $"{expectedMrc:X2}{expectedSrc:X2}");
+
+        var endCode = BinaryPrimitives.ReadUInt16BigEndian(frame[6..8]);
+        var data = frame[8..].ToArray();
+
+        if (endCode == 0)
+        {
+            if (data.Length != expectedDataLength)
+                throw DriverException.ProtocolError(Protocol, "decode",
+                    $"FINS response carries {data.Length} data bytes; expected {expectedDataLength}");
+        }
+        else if (data.Length != 0)
+        {
+            throw DriverException.ProtocolError(Protocol, "decode",
+                $"FINS error response 0x{endCode:X4} must not carry data, got {data.Length} bytes");
+        }
+
+        return new FinsResponse(sid, mrc, src, endCode, data);
     }
 
     /// <summary>
@@ -111,11 +191,9 @@ public static class FinsMessage
     {
         ValidateNode(targetNode, nameof(targetNode));
         ValidateNode(sourceNode, nameof(sourceNode));
-        ValidateCount(address, count);
 
-        var frame = new byte[
-            FinsConstants.HeaderLength + FinsConstants.CommandLength +
-            FinsConstants.MemoryAreaParameterLength + data.Length];
+        var body = BuildBody(address, count, subRequest, data);
+        var frame = new byte[FinsConstants.HeaderLength + body.Length];
 
         frame[0] = CommandIcf;
         frame[1] = Reserved;
@@ -127,16 +205,45 @@ public static class FinsMessage
         frame[7] = sourceNode;        // SA1
         frame[8] = 0x00;              // SA2：CPU 单元
         frame[9] = sid;
-        frame[10] = FinsConstants.MainRequestMemoryArea;
-        frame[11] = subRequest;
-        frame[12] = address.AreaCode;
 
-        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(13, 2), (ushort)address.WordAddress);
-        frame[15] = (byte)address.BitAddress;
-        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(16, 2), count);
-
-        data.CopyTo(frame.AsSpan(18));
+        body.CopyTo(frame.AsSpan(FinsConstants.HeaderLength));
         return frame;
+    }
+
+    private static byte[] BuildDirectRequest(
+        byte sid, FinsAddress address, ushort count, byte subRequest, ReadOnlySpan<byte> data)
+    {
+        var body = BuildBody(address, count, subRequest, data);
+        var frame = new byte[DirectHeaderLength + body.Length];
+
+        frame[0] = DirectCommandIcf;   // 直连：不使用网关
+        frame[1] = 0x00;               // DA2：CPU 单元
+        frame[2] = 0x00;               // SA2：CPU 单元
+        frame[3] = sid;
+
+        body.CopyTo(frame.AsSpan(DirectHeaderLength));
+        return frame;
+    }
+
+    /// <summary>MRC/SRC + 6 字节寻址参数 + 数据：网络头与直连头共用的命令体。</summary>
+    private static byte[] BuildBody(
+        FinsAddress address, ushort count, byte subRequest, ReadOnlySpan<byte> data)
+    {
+        ValidateCount(address, count);
+
+        var body = new byte[
+            FinsConstants.CommandLength + FinsConstants.MemoryAreaParameterLength + data.Length];
+
+        body[0] = FinsConstants.MainRequestMemoryArea;
+        body[1] = subRequest;
+        body[2] = address.AreaCode;
+
+        BinaryPrimitives.WriteUInt16BigEndian(body.AsSpan(3, 2), (ushort)address.WordAddress);
+        body[5] = (byte)address.BitAddress;
+        BinaryPrimitives.WriteUInt16BigEndian(body.AsSpan(6, 2), count);
+
+        data.CopyTo(body.AsSpan(8));
+        return body;
     }
 
     private static void ValidateNode(byte node, string what)
