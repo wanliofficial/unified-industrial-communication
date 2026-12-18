@@ -258,7 +258,8 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 不另起炉灶：
 
 1. **P0 Part B**：`mitsubishi-a1e`（1E Binary，✅ 已落地，A 档该页已消）+ `mitsubishi-a1e-ascii`
-   （1E ASCII，✅ 已落地，A 档该页已消）+ `mitsubishi-fx-serial`（待做，对应 B 档 1 页）。
+   （1E ASCII，✅ 已落地，A 档该页已消）；原定的 `mitsubishi-fx-serial` **已由计算机链接 1C 替代**
+   （FX 编程口的地址换算是厂商私有、没有手册章节，1C 有完整规格，见 §2.2 的 FX Serial 行）。
 2. **P0 Part C（已评估）**：`siemens-ppi`。ROI 取决于存量 S7-200 现场数量；若无现场，
    同样的工作量建议换成 AB **DF1 串行**（文件表地址已经能落在 `file` 方言里，改动面更小）。
 3. **P1（已完成）：MC 3E ASCII + 软元件表 profile 化**。3E ASCII（`mitsubishi-mc-3e-ascii`）
