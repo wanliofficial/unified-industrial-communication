@@ -413,6 +413,7 @@ internal static partial class Program
             new MitsubishiFactory(Mc1cProfiles.Melsec, McEncoding.Binary, McFrameKind.Mc1C),
             new MitsubishiFactory(McProfiles.Melsec, McEncoding.Binary, McFrameKind.R4E));
         daqs.Register(new EipCipFactory());
+        daqs.Register(new OmronCipFactory());
         daqs.Register(new BacnetFactory());
         daqs.Register(new FinsFactory());
         daqs.Register(new AdsFactory());

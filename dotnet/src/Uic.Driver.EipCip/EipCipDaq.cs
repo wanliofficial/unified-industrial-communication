@@ -31,7 +31,7 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
     public const string TransportUnconnected = "unconnected";
     public const string TransportConnected = "connected";
 
-    private const string Protocol = EipConstants.ProtocolName;
+    private string Protocol => _basics.ProtocolName;
 
     /// <summary>CIP “带句柄的结构体”类型码：值区前 2 字节是模板句柄，其后是 UDT 字节。</summary>
     private const ushort StructWithHandle = 0x02A0;
@@ -249,7 +249,7 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
                     }
                     else
                     {
-                        result[plan.Point.Id] = ToAddressValue(DecodePoint(plan, group.Result));
+                        result[plan.Point.Id] = ToAddressValue(DecodePoint(plan, group.Result, Protocol));
                     }
                 }
                 catch (DriverException ex)
@@ -302,6 +302,10 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
                 // 0x02A0 句柄解析，不猜 UDT 布局。
                 if (write.Value is ValueStruct structValue)
                 {
+                    if (!_basics.SupportsStructTemplates)
+                        throw DriverException.Unsupported(Protocol, "write",
+                            $"{point.AddressName}: Omron UDT struct write is not supported in v1 " +
+                            "(NJ/NX does not expose the Logix template object)");
                     await WriteStructAsync(point, target, structValue, token).ConfigureAwait(false);
                     result[name] = new SnetData.AddressValue(QualityType.Normal, structValue, null, null)
                     {
@@ -324,6 +328,11 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
                         $"{point.Elements}; they must agree (or drop the [n])");
 
                 var elements = Math.Max(target.Elements, point.Elements);
+
+                // 欧姆龙画像：单标签写字节上限。超限走 WriteTagFragmented（0x53）按字节切块，
+                // 每片仍 ≤ 上限——不静默塞进一条超长请求（设备侧会回 0x03/0x06，现场很难定位），
+                // 也不直接拒绝（CIP 本来就用 byteOffset 分片写，这是协议内的合法路径）。
+                var width = CipTypes.SizeOf(point.DataType.ElementType());
                 var payload = EncodeValue(point, value, elements);
 
                 // 位写（Tag.0 / Tag.7）：不能把整个 DINT 覆盖成 0/1，用 0x4E MaskedWrite
@@ -340,7 +349,7 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
                     var reply = await SendAsync(cip, token).ConfigureAwait(false);
                     if (!reply.IsOk) throw CipStatus.ToException(reply.Status, "masked_write");
                 }
-                else if (elements > EipConstants.MaxWriteElements)
+                else if (elements > MaxWriteElementsFor(width))
                 {
                     await WriteFragmentedAsync(target, point, payload, elements, token).ConfigureAwait(false);
                 }
@@ -442,6 +451,14 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
     {
         plan = default;
 
+        // 欧姆龙画像：UDT 结构体不走 Logix 模板对象（Class 0x6C），明确拒绝而不是假装能读。
+        if (point.DataType == DataType.None && !_basics.SupportsStructTemplates)
+        {
+            error = $"{point.AddressName}: Omron UDT struct read is not supported in v1 " +
+                    "(NJ/NX does not expose the Logix template object)";
+            return false;
+        }
+
         if (!EipAddress.TryParse(_basics.Dialect, point.AddressName, out var target, out error))
             return false;
 
@@ -489,9 +506,43 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
         }
 
         var elements = Math.Max(target.Elements, point.Elements);
+
+        // 欧姆龙画像：单标签读字节上限。按点位元素类型换算，超限在发帧前拦下、逐点标坏。
+        // 读用 ReadTag 不带 byteOffset（无法安全切分），故直接拒绝而非分片。
+        if (_basics.MaxReadBytes > 0 && point.DataType != DataType.None &&
+            point.DataType.ElementType() != DataType.String)
+        {
+            var width = CipTypes.SizeOf(point.DataType.ElementType());
+            if (elements > MaxReadElementsFor(width))
+            {
+                error = $"{point.AddressName}: {elements} x {width}B exceeds the Omron single-tag " +
+                        $"read limit ({_basics.MaxReadBytes}B)";
+                return false;
+            }
+        }
+
         plan = new ReadPlan(point, target with { Elements = elements }, elements);
         return true;
     }
+
+    /// <summary>
+    /// 单标签读的元素上限：欧姆龙按字节上限（1000B）换算，其余沿用元素上限（500）。
+    /// 超限的读在没有 MAX 协商前无法安全切分（ReadTag 不带 byteOffset），故在 <see cref="TryPlan"/>
+    /// 里直接拒绝；这里只用于分片读的每片粒度。
+    /// </summary>
+    private int MaxReadElementsFor(int width)
+        => _basics.MaxReadBytes > 0
+            ? Math.Max(1, _basics.MaxReadBytes / Math.Max(1, width))
+            : EipConstants.MaxReadElements;
+
+    /// <summary>
+    /// 单标签写的元素上限：欧姆龙按字节上限（1444B）换算，其余沿用元素上限（500）。
+    /// 写可用 byteOffset 分片，故超限不拒绝、而是按此粒度切块发送。
+    /// </summary>
+    private int MaxWriteElementsFor(int width)
+        => _basics.MaxWriteBytes > 0
+            ? Math.Max(1, _basics.MaxWriteBytes / Math.Max(1, width))
+            : EipConstants.MaxWriteElements;
 
     /// <summary>按协商包阈值把可打包的标签组切成 MultipleService 批次。</summary>
     private void PackBatches(List<ReadGroup> groups)
@@ -634,7 +685,8 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
         EipTarget target, int elements, int width, CancellationToken token)
     {
         width = Math.Max(1, width);
-        var perFragment = Math.Max(1, Math.Min(EipConstants.MaxReadElements, _packetBytes / width));
+        var maxElements = MaxReadElementsFor(width);
+        var perFragment = Math.Max(1, Math.Min(maxElements, _packetBytes / width));
         var gathered = new List<byte>(elements * width);
         ushort? typeCode = null;
         uint byteOffset = 0;
@@ -771,8 +823,16 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
     private async Task WriteFragmentedAsync(
         EipTarget target, PointRef point, byte[] payload, int elements, CancellationToken token)
     {
+        // 先建会话：分片粒度依赖协商出的包大小（_packetBytes），全新实例上它还是 0——
+        // 若不先协商就按 0 算，perFragment 会退化成 1，把一次数组写拆成逐元素的上百帧。
+        await EnsureSessionAsync(token).ConfigureAwait(false);
+
         var width = Math.Max(1, ValueCodec.ElementBytes(point.DataType));
-        var perFragment = Math.Max(1, Math.Min(EipConstants.MaxWriteElements, _packetBytes / width));
+        // 分片粒度取「字节上限换算的元素数」与「协商包容量」的较小者：
+        // 欧姆龙写上限 1444B，ethernet-ip-cip 沿用 500 元素。用同一 width 换算，
+        // 保证每片字节数 ≤ 上限（bool 在 ValueCodec 里按 2B 计，偏保守但不会越界）。
+        var maxElements = MaxWriteElementsFor(width);
+        var perFragment = Math.Max(1, Math.Min(maxElements, _packetBytes / width));
         var written = 0;
         while (written < elements)
         {
@@ -814,21 +874,21 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
     /// CIP 值是逐元素小端，故交给 <see cref="ValueCodec"/> 的 DCBA 逐元素反转，
     /// 把每个元素还原成大端后再按类型解释——不写第二份字节序。
     /// </summary>
-    private static RawSample DecodePoint(ReadPlan plan, ReadResult read)
+    private static RawSample DecodePoint(ReadPlan plan, ReadResult read, string protocol)
     {
         var point = plan.Point;
         var expectedCode = CipTypes.CodeFor(point.DataType);
 
         if (read.Struct is not null)
-            throw DriverException.Unsupported(Protocol, "read_tag",
+            throw DriverException.Unsupported(protocol, "read_tag",
                 $"{point.AddressName}: UDT value must be read as a struct, not a scalar");
 
         if (expectedCode == CipTypes.String)
-            throw DriverException.Unsupported(Protocol, "read_tag",
+            throw DriverException.Unsupported(protocol, "read_tag",
                 $"{point.AddressName}: CIP STRING is a structure; v1 does not decode it");
 
         if (read.TypeCode is { } actual && actual != expectedCode)
-            throw DriverException.Address(Protocol, "read_tag",
+            throw DriverException.Address(protocol, "read_tag",
                 $"{point.AddressName}: the device returned CIP type 0x{actual:X2} " +
                 $"but the point declares {point.DataType} (0x{expectedCode:X2})");
 
@@ -838,7 +898,7 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
         if (expectedCode == CipTypes.Bool)
         {
             if (valueBytes.Length != elements)
-                throw DriverException.ProtocolError(Protocol, "read_tag",
+                throw DriverException.ProtocolError(protocol, "read_tag",
                     $"{point.AddressName}: CIP BOOL reply carries {valueBytes.Length} bytes, " +
                     $"expected {elements} (one byte per element)");
 
@@ -857,7 +917,7 @@ public sealed class EipCipDaq : DaqAbstract<EipCipDaq, EipCipBasics>
         // 这里是唯一的交叉校验：回 32 字节的 product_name 被点表写成 UInt16 时，只截前 2 字节
         // 会得到一个「看起来正常」的数字，比报错难查得多。
         if (valueBytes.Length != need)
-            throw DriverException.ProtocolError(Protocol, "read_tag",
+            throw DriverException.ProtocolError(protocol, "read_tag",
                 $"{point.AddressName}: CIP reply carries {valueBytes.Length} value bytes, " +
                 $"expected {need} for {elements} x {point.DataType}");
 
