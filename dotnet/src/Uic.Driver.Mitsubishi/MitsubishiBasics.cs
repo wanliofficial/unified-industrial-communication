@@ -91,22 +91,24 @@ public sealed class MitsubishiBasics
     /// 按帧代际选 codec。1C 只有一种编码（见 <see cref="Mc1cCodec"/>），1E 有二进制与 ASCII
     /// 两种（见 <see cref="Mc1eCodecs"/>），4E 只有 iQ-R 二进制一种（见 <see cref="Mc4eCodec"/>），
     /// 3E 按编码分（<see cref="McCodecs"/>）。
+    /// 1C 还要按厂商换表：同一套帧体，三菱与汇川的软元件表/编号基数/站号上限不同。
     /// </summary>
     public IMcCodec Codec() => Frame switch
     {
-        McFrameKind.Mc1C => Mc1cCodec.For(FrameFormat),
+        McFrameKind.Mc1C => Mc1cCodec.For(FrameFormat, Mc1cProfiles.For(Profile)),
         McFrameKind.A1E => Mc1eCodecs.For(Encoding),
         McFrameKind.R4E => Mc4eCodec.Instance,
         _ => McCodecs.For(Encoding),
     };
 
     /// <summary>
-    /// 解析 <c>addressName</c>。1C 的编号基数**按软元件区分**（<c>X/Y/B/W</c> 十六进制），
-    /// 其余代际一律十进制，所以这里要分流；<c>AddressText</c> 本身不背这条规则。
+    /// 解析 <c>addressName</c>。1C 的编号基数**按软元件区分**（三菱 <c>X/Y/B/W</c> 十六进制、
+    /// 汇川 <c>X/Y</c> 八进制），其余代际一律十进制，所以这里要分流；
+    /// <c>AddressText</c> 本身不背这条规则。
     /// </summary>
     public PointAddress ParseAddress(string? addressName)
         => Frame == McFrameKind.Mc1C
-            ? Mc1cAddress.Parse(addressName, Protocol)
+            ? Mc1cAddress.Parse(addressName, Mc1cProfiles.For(Profile), Protocol)
             : AddressText.Parse(addressName, Protocol);
 
     /// <summary>从 <see cref="Device"/>/<see cref="Channel"/> 解析运行时配置。越界/非法标签在构造期拒绝。</summary>
@@ -120,15 +122,16 @@ public sealed class MitsubishiBasics
         else if (channel.Serial is not null)
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 "only the computer link 1C frame runs over serial; 3E/1E/4E are TCP-only " +
-                "(remove channel.serial or use protocol mitsubishi-1c)");
+                "(remove channel.serial or use protocol mitsubishi-1c / inovance-computer-link)");
 
         // frameFormat 只对 1C 有意义：3E/1E/4E 只有一种消息封装，出现该标签说明配置抄错了。
         if (dialect.Frame != McFrameKind.Mc1C && device.Label("frameFormat") is not null)
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
-                "labels.frameFormat only applies to the computer link 1C frame (mitsubishi-1c); " +
-                "3E/1E/4E have a single message format");
+                "labels.frameFormat only applies to the computer link 1C frame " +
+                "(mitsubishi-1c / inovance-computer-link); 3E/1E/4E have a single message format");
 
         var serial = dialect.Frame == McFrameKind.Mc1C ? channel.Serial : null;
+        var table = serial is null ? null : Mc1cProfiles.For(dialect.Profile);
 
         return new()
         {
@@ -144,20 +147,23 @@ public sealed class MitsubishiBasics
                 : (byte)0,
             Pc = serial is null
                 ? (byte)ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol)
-                : (byte)Guard1cPc(device, protocol),
+                : (byte)Guard1cPc(device, protocol, table!),
             IoModule = serial is null
                 ? (ushort)ParseLabel(device, "ioNo", McConstants.DefaultIoModule, 0, 0xFFFF, protocol)
                 : (ushort)0,
             Station = serial is null
                 ? (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 0xFF, protocol)
-                : (byte)ParseLabel(device, "stationNo", McConstants.DefaultStation, 0, 31, protocol),
+                : (byte)ParseLabel(
+                    device, "stationNo", McConstants.DefaultStation, 0, table!.MaxStation, protocol),
             MonitorTimer = serial is null
                 ? (ushort)ParseLabel(device, "monitorTimer", McConstants.DefaultMonitorTimer, 0, 0xFFFF, protocol)
                 : (ushort)0,
             MessageWait = serial is null
                 ? 0
                 : ParseLabel(device, "messageWait", 0, 0, Mc1cConstants.MaxMessageWait, protocol),
-            FrameFormat = serial is null ? Mc1cFormat.Format1 : ParseFrameFormat(device, protocol),
+            FrameFormat = serial is null
+                ? Mc1cFormat.Format1
+                : ParseFrameFormat(device, protocol, table!.DefaultFormat),
             SerialPort = serial?.Port,
             Baud = serial?.Baud ?? 9600,
             DataBits = serial?.DataBits ?? 8,
@@ -181,7 +187,7 @@ public sealed class MitsubishiBasics
 
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",
                 $"labels.{key} does not exist in a computer link 1C frame; " +
-                "1C has only stationNo (0..31), pcNo, and messageWait (0..15, 10 ms units)");
+                "1C has only stationNo, pcNo, and messageWait (0..15, 10 ms units)");
         }
 
         if (channel.Serial is null)
@@ -194,10 +200,21 @@ public sealed class MitsubishiBasics
     /// PC 号（p.52 的 Network No., PC No.）：<c>FF</c> 本站、<c>01</c>–<c>78</c> 其它站、
     /// <c>7D</c> 指定的控制站、<c>7E</c> 当前运行的控制站。其余值（含 <c>00</c>）会让
     /// 模块直接不回包——手册原话是「Specifying improper value may result in no response」。
+    ///
+    /// 汇川/FX 系是另一条口径：这个字段是**固定字面量 FF**，写别的值是抄错了配置。
     /// </summary>
-    private static int Guard1cPc(Device device, string protocol)
+    private static int Guard1cPc(Device device, string protocol, Mc1cDeviceTable table)
     {
         var pc = ParseLabel(device, "pcNo", McConstants.DefaultPc, 0, 0xFF, protocol);
+
+        if (table.FixedPc is { } fixedPc)
+        {
+            if (pc == fixedPc) return pc;
+
+            throw new DriverException(ErrorKind.Unsupported, protocol, "open",
+                $"labels.pcNo is fixed at 0x{fixedPc:X2} in the {table.Profile.Name} computer link " +
+                $"(FX series: the field is a literal, not a target station), got 0x{pc:X2}");
+        }
 
         if (pc is McConstants.DefaultPc or 0x7D or 0x7E || pc is >= 0x01 and <= 0x78) return pc;
 
@@ -207,14 +224,14 @@ public sealed class MitsubishiBasics
     }
 
     /// <summary>
-    /// 1C 的消息封装格式（<c>frameFormat</c>）：<c>1</c> 或 <c>4</c>，默认 <c>1</c>。
-    /// 格式是模块侧设置（Engineering 工具里选「格式 1 / 格式 4」），主站必须跟随；
-    /// 只做 1 与 4，其余值点名合法集。格式 4 = 格式 1 + 尾部 <c>CR LF</c>（p.32）。
+    /// 1C 的消息封装格式（<c>frameFormat</c>）：<c>1</c> 或 <c>4</c>。格式是模块侧设置
+    /// （D8120 b15 选协议），主站必须跟随；只做 1 与 4，其余值点名合法集。
+    /// 缺省值按厂商：三菱 <c>1</c>（p.32），汇川 <c>4</c>（现场 HMI 常用）。
     /// </summary>
-    private static Mc1cFormat ParseFrameFormat(Device device, string protocol)
+    private static Mc1cFormat ParseFrameFormat(Device device, string protocol, Mc1cFormat fallback)
     {
         var raw = device.Label("frameFormat");
-        if (raw is null) return Mc1cFormat.Format1;
+        if (raw is null) return fallback;
 
         if (!TryParseNumber(raw, out var value) || value is not (1 or 4))
             throw new DriverException(ErrorKind.Unsupported, protocol, "open",

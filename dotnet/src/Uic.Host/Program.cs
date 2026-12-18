@@ -402,7 +402,8 @@ internal static partial class Program
         // 上的 S7comm 是被动连接，s7 主站连不上，只能走这条。
         daqs.Register(new FetchWriteFactory());
         // 方言是三维的：厂商表 × 编码 × 帧代际。3E 有五种组合（松下没有 ASCII），
-        // 另有 A 兼容 1E（二进制 + ASCII）、计算机链接 1C 与 iQ-R 的 4E——按「厂商 + 编码」反查不出来。
+        // 另有 A 兼容 1E（二进制 + ASCII）、计算机链接 1C（三菱 / 汇川两张表）与 iQ-R 的 4E
+        // ——按「厂商 + 编码」反查不出来。
         daqs.Register(
             new MitsubishiFactory(McProfiles.Melsec, McEncoding.Binary),
             new MitsubishiFactory(McProfiles.Melsec, McEncoding.Ascii),
@@ -412,6 +413,7 @@ internal static partial class Program
             new MitsubishiFactory(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E),
             new MitsubishiFactory(Mc1eProfiles.Melsec, McEncoding.Ascii, McFrameKind.A1E),
             new MitsubishiFactory(Mc1cProfiles.Melsec.Profile, McEncoding.Binary, McFrameKind.Mc1C),
+            new MitsubishiFactory(Mc1cProfiles.Inovance.Profile, McEncoding.Binary, McFrameKind.Mc1C),
             new MitsubishiFactory(McProfiles.Melsec, McEncoding.Binary, McFrameKind.R4E));
         daqs.Register(new EipCipFactory());
         daqs.Register(new OmronCipFactory());
