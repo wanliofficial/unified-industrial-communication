@@ -11,7 +11,8 @@
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
 > `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
-> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E、欧姆龙 CIP 与 Host Link 落地，现为 27 个，见下条）。
+> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E、欧姆龙 CIP、Host Link 与汇川 Computer Link
+> 落地，现为 28 个，见下条）。
 >
 > **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
 > 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
@@ -68,6 +69,16 @@
 > 不做多帧拼接（证据 `hostlink/*` 27 条）。ThingsGateway 的「欧姆龙 Host Link」与「Host Link C-Mode」
 > 两页由 ❌ 转 ✅，欧姆龙在厂商矩阵里随之从 ◐ 转 ✅。
 
+> **A 档（2026-12）**：汇川计算机链接（`inovance-computer-link`）落地，协议数 27 → 28。它与三菱
+> ACPU 通用命令（`mitsubishi-1c`）是**同一套帧体**（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、
+> 无长度字段、每帧上限 256/160/64/64 逐项相同），因此按「同帧换表」只加表这一层：
+> `McNumberBase.Octal` + `Mc1cNumber`（基数/位数/区间）+ `Mc1cDeviceTable`（软元件码 + 编号口径 +
+> 站号上限 + 缺省消息封装 + 协议名），帧层、驱动主体、窗口与内置从站零改动。汇川侧 `X/Y` 八进制、
+> 位 `T`/`C` 用裸字母、字 `TN`/`CN` 3 位编号、站号 `00`–`0F`、`pcNo` 固定 `FF`、缺省格式 4；
+> 三菱侧（十六进制 `X/Y`、站号 31、缺省格式 1）逐条不变。和校验必须开启（D8120 b13=1），
+> 证据 `inovance-cl/*` 17 条（报文级 13 + pty 回环 4）。ThingsGateway 的「汇川 Computer Link」
+> 页由 ❌ 转 ✅。
+
 ## 1. 两套驱动模型对不上的地方
 
 当前网关的驱动抽象（`Uic.Driver`）与 Snet 的 `DaqAbstract`/`IDaq` 是两套并行世界：
@@ -83,7 +94,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（27 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（28 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -103,6 +114,7 @@
 | `mitsubishi-a1e` | Master | tcp | register（软元件名） | 自研，A 兼容 1E 二进制帧：请求/响应都没有长度字段、软元件码 2 字节 ASCII、每帧 256 点；位/字打包与逐点解码复用 3E |
 | `mitsubishi-a1e-ascii` | Master | tcp | register（软元件名） | 自研，A 兼容 1E ASCII 帧：同一代 1E 的文本形态，请求头 24 字符、响应头 4 字符、**没有长度字段/STX/ETX/校验和**，软元件码 4 位 hex 且**在号之前**（`D` = `4420` + 号 8 位）；数据表示（字 4 hex 大端、位 1 字符）复用 3E ASCII；位/字打包复用 `McWords`，编码与帧代际正交 |
 | `mitsubishi-1c` | Master | serial | register（软元件名） | 自研，计算机链接 1C 帧（格式 1/4，ASCII；格式 4 = 格式 1 + 尾部 `CR LF`，设备标签 `frameFormat`）：`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验（不含 `ENQ`/`STX`、含 `ETX`、不含 `CR LF`）、无长度字段、`X/Y/B/W` 十六进制编号、读写上限 256/160/64/64；位/字打包与逐点解码复用 3E；站号回显校验在驱动侧 |
+| `inovance-computer-link` | Master | serial | register（软元件名） | 自研，同一套 1C 帧换表（H1U/H2U/H3U 计算机链接，19010209 C08 §5.6）：`X/Y` 八进制、位 `X/Y/M/S/T/C`、字 `D/TN/CN`、站号 `00`–`0F`（D8121）、`pcNo` 固定 `FF`、缺省格式 4；和校验必须开启（D8120 b13=1）；单帧上限与和校验范围与三菱 1C 相同 |
 | `mitsubishi-mc-4e` | Master | tcp | register（软元件名） | 自研，iQ-R 4E 帧（二进制）：请求头 15 字节（副头 `54 00` + 序号 + 保留、路径、长度、定时器）、响应头 13 字节（副头 `D4 00` + 回显序号），序号固定 `0x0001`、设备号 4 字节、设备码 2 字节（3E 码零扩展）、子命令 `0002`/`0003`；长度字段在偏移 11（请求从定时器、响应从端码）；每帧字 ≤960 / 位 ≤7168；端码同 3E `0xC0xx` 表；驱动/窗口/`.bit` 读改写/回环全部复用 3E，只新写 `Mc4eCodec` |
 | `ethernet-ip-cip` | Master | tcp | symbol, file | 自研，Class 3 unconnected/connected + UCMM；符号标签与 PLC-5/SLC 文件两方言、批量/分片、UDT 与在线变量树、`.acd` 离线解析 |
 | `omron-cip` | Master | tcp | symbol（GVL/POU 标签） | 自研，`ethernet-ip-cip` 的方言+画像（NJ/NX）：`GVL.Var`/`Program.POU.Var`/裸标签/`Var[n]`/`Var.Member`/`Var.0` 位段；单标签读 1000B / 写 1444B（超限读逐点标坏、超限写 0x53 分片）；UDT 与 STRING 拒绝；`transport=connected` 走 LargeForwardOpen + SendUnitData |
@@ -182,7 +194,7 @@
 | 日系 PLC | 富士 Fuji | ❌ | SPH/SPB |
 | 日系 PLC | 松下 Panasonic | ◐ | FP7 MC 3E 已落（`panasonic-mc-3e`）；缺 MEWTOCOL-COM/DAT（另属 ASCII 族）与 FP0R 串口 |
 | 日系 PLC | 丰田 Toyota / 东方马达 OrientalMotor | ❌ | Puc Serial / EIP |
-| 国产 PLC | 汇川 Inovance | ◐ | Modbus 地址映射（H3U/H5U/AM，`profile`）已落；缺 ComputerLink/EasyNet |
+| 国产 PLC | 汇川 Inovance | ◐ | Modbus 地址映射（H3U/H5U/AM，`profile`）与计算机链接（`inovance-computer-link`）已落；缺 EasyNet |
 | 国产 PLC | 信捷 XinJE | ◐ | Modbus 地址映射（XC/XD，`profile`）已落；缺内部 TCP 24 位地址 |
 | 国产 PLC | 台达 Delta | ✅ | DVP/AS300 走 Modbus `profile`（含分段区） |
 | 国产 PLC | 麦格米特 Megmeet | ✅ | MC 系列走 Modbus `profile: megmeet-mc`（D/R/M） |
@@ -201,14 +213,14 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 27 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 28 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上，其中欧姆龙一页不少（FINS + Host Link FA/C-Mode + CIP 两种传输），
 > 三菱/基恩士/松下/西门子/罗克韦尔仍缺变体，其余厂商仍缺；
 > 变体级缺口集中在已覆盖的 5 个厂商（西门子/三菱/罗克韦尔/基恩士/松下）——
 > Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E（二进制 + ASCII）、计算机链接 1C（FX Links 格式 1/4）、
 > 西门子 Fetch/Write、iQ-R 4E（MC R Binary）、欧姆龙 CIP（非连接式 + 连接式）、欧姆龙 Host Link（FA + C-Mode）、
 > Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口
-> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link 是新协议名，故协议数 27；`profile` 仍只是设备标签）。
+> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link/汇川 Computer Link 是新协议名，故协议数 28；`profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：

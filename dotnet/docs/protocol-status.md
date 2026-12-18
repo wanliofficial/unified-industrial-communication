@@ -42,7 +42,8 @@
 | MC 3E 族（三菱 / 基恩士 / 松下；二进制 / ASCII） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13（PRD 之外，Wave 2 首个补齐；同帧换表解锁基恩士 2 页、松下 1 页） |
 | MC A 兼容 1E（三菱；二进制） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13 的同族老帧（Wave 2 内补；软元件码 2 字节、请求/响应都没有长度字段） |
 | MC 计算机链接 1C（三菱；ASCII、串口） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | FR-COL-13 的同族串行帧（控制码划界、ASCII + 和校验、无长度字段；FX3U-232/485、QJ71C24 的格式 1 / 格式 4，`frameFormat` 标签选择） |
-| MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
+| 计算机链接 1C（汇川 H1U/H2U/H3U；同一套 1C 帧换表） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | 协议数 27 → 28（PRD 之外；同一套帧体换表：`X/Y` 八进制、位 `T/C` 裸字母、站号 `00`–`0F`、PC 号固定 `FF`、缺省格式 4） |
+| MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`；1C 从站可指定三菱/汇川两张表） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | 欧姆龙 CIP（NJ/NX） | 主站 | 已实现（`ethernet-ip-cip` 的方言+画像：GVL/POU 标签、1000/1444B 上限、Connected） | `Uic.Codec.EipCip` + `Uic.Driver.EipCip`（`OmronCipFactory`） | 协议数 25 → 26（PRD 之外，复用 CIP 栈的 dialect 补齐） |
@@ -72,15 +73,18 @@
   （仍是轮询），Basic256Sha256 没有仓内端到端（见 §3.4）。
 - **BACnet/IP 已实现**：对象读写、ReadPropertyMultiple、响应分段重组、COV 订阅、
   数组元素索引与写优先级；COV 通过可选订阅会话提供，采集主路径仍轮询（见 §2.4）。
-- **MC 已落一族主站**（9 个协议名）：三菱 Q/L 的二进制/ASCII（`mitsubishi-mc-3e` /
+- **MC 已落一族主站**（10 个协议名）：三菱 Q/L 的二进制/ASCII（`mitsubishi-mc-3e` /
   `mitsubishi-mc-3e-ascii`）、基恩士 KV 的二进制/ASCII（`keyence-mc-3e` / `keyence-mc-3e-ascii`）、
   松下 FP7 的二进制（`panasonic-mc-3e`），A 兼容 1E 二进制/ASCII（`mitsubishi-a1e` /
-  `mitsubishi-a1e-ascii`）、计算机链接 1C（`mitsubishi-1c`，**ASCII、串口**），以及 iQ-R 的 4E
+  `mitsubishi-a1e-ascii`）、计算机链接 1C（`mitsubishi-1c`，**ASCII、串口**）与汇川的计算机链接
+  （`inovance-computer-link`，**同一套 1C 帧换表**：`X/Y` 八进制、位 `T/C` 用裸字母、站号 `00`–`0F`、
+  缺省格式 4），以及 iQ-R 的 4E
   二进制（`mitsubishi-mc-4e`，副头带序号、设备号 4 字节、设备码 2 字节、子命令 `0002/0003`）。
   字/位软元件批量读写、`D:n.bit` 位寻址，黄金帧与主站↔内置从站回环验证；3E 内差异只是
   **软元件表**与**位寻址口径**，1E 换了一代帧（无长度字段、2 字节软元件码、每帧 256 点，
   二进制与 ASCII 两种编码），1C 则是串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、
-  两位和校验、十六进制软元件编号），消息封装分格式 1/4（格式 4 = 格式 1 + 尾部 `CR LF`，
+  两位和校验、十六进制软元件编号；汇川用同一套帧体换表——`X/Y` 八进制、位 `T/C` 裸字母、
+  站号 `00`–`0F`），消息封装分格式 1/4（格式 4 = 格式 1 + 尾部 `CR LF`，
   设备标签 `frameFormat`）；4E 是 iQ-R 方言（副头多 4 字节序号、软元件区 6→8 字节、
   子命令 `0002/0003`、每帧字 960 / 位 7168 点）。
   TCP 上无 UDP，也不做 Q/L 的 4E（本版只做 iQ-R 方言：`0002/0003` + 4 字节设备号 + 2 字节码），
@@ -300,9 +304,9 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 回环里有一条专测 invoke-id 配对（从站故意先回一条 invoke-id 不对的响应），
 还原成「收到就用」会立刻失败。
 
-## 2.5 MC 3E / A 兼容 1E / 计算机链接 1C / iQ-R 4E 族（三菱 / 基恩士 / 松下）主站
+## 2.5 MC 3E / A 兼容 1E / 计算机链接 1C / iQ-R 4E 族（三菱 / 基恩士 / 松下 / 汇川）主站
 
-一家/一代一页、一个协议名：
+一家/一代一页、一个协议名（1C 是唯一例外：一套帧体两家厂商，两家各一个协议名）：
 
 | `protocol` | 厂商 | 软元件表 | 编码 |
 |---|---|---|---|
@@ -314,6 +318,7 @@ BACnet/IP 从站（`--bacnet-port` 可改；不占标准的 47808，那一个常
 | `mitsubishi-a1e` | 三菱 A/Q（1E 端口） | Melsec1E | 二进制（A 兼容 1E 帧） |
 | `mitsubishi-a1e-ascii` | 三菱 A/Q（1E 端口） | Melsec1E | ASCII（A 兼容 1E 帧） |
 | `mitsubishi-1c` | 三菱 A/Q/FX（计算机链接端口） | Melsec1C | ASCII（串行，1C 格式 1 / 格式 4） |
+| `inovance-computer-link` | 汇川 H1U/H2U/H3U（计算机链接） | Inovance1C | ASCII（串行，同一套 1C 帧，缺省格式 4） |
 | `mitsubishi-mc-4e` | 三菱 iQ-R（4E 端口） | Melsec | 二进制（iQ-R 4E 帧） |
 
 三家的 **3E 帧、命令、端码完全一致**，差异是两个正交维度，各收一层：
@@ -522,6 +527,29 @@ p.37）。格式是**模块侧设置**，由设备标签 `frameFormat`（`1` | `
 （`F8/F9/FB` 属 4C/3C/2C，1C 不需要）、和校验可关闭。**`uic sim`
 不提供 1C 从站**（模拟器没有串口监听，Modbus RTU 也没有）；1C 的从站只跑在测试的 pty 回环里。
 
+**汇川 Computer Link（`inovance-computer-link`，同一套 1C 帧换表）**：汇川 H1U/H2U/H3U 的
+「计算机链接」口说的是同一套帧（`ENQ` + 站号 + PC 号 + 命令 + 消息等待 + 头元件 + 点数 +
+[数据] + 和校验 + 可选 `CR LF`），规格在《H1U/H2U-XP 系列 可编程逻辑控制器 指令及编程手册》
+资料编码 19010209 C08 §5.6（p.223–228）与 §3.10（p.35）。控制码、和校验范围、每帧上限
+（位读 256 / 字读 64 / 位写 160 / 字写 64）与三菱 1C **逐项相同**，差异只有软元件表与站参数，
+全部收在 `Mc1cDeviceTable` 这张表里：
+
+| 差异点 | 三菱 ACPU 通用命令 | 汇川 Computer Link |
+|---|---|---|
+| 位软元件 | `X/Y/M/L/S/F/B/TS/TC/CS/CC` | `X/Y/M/S/T/C`（位 `T/C` 用**裸字母** + 4 位编号） |
+| 字软元件 | `TN/CN/D/W/R` | `D/TN/CN`（两字符码 + 3 位编号，手册 WT 例子写 `CN100`） |
+| 编号基数 | `X/Y/B/W` 十六进制 | `X/Y` **八进制**（`X8`/`X9` 不存在，`X:0x10` 被拒；`X:10` 线上仍是 `X0010`） |
+| 区间 | 见上表 | `X/Y` 0–0377、`M` 0–7679 + 8000–8511、`S` 0–4095、`T` 0–511、`C` 0–255、`D` 0–8511、`TN` 0–511、`CN` 0–255（取 H3U 各档最大；更小的机型由 PLC 侧 NAK 兜底，错误码原样上报） |
+| 站号 | `00`–`1F` | `00`–`0F`（D8121） |
+| PC 号 | `FF` / `01`–`78` / `7D` / `7E` | 固定 `FF`（FX 系同源，字段是字面量而不是目标站） |
+| 缺省消息封装 | 格式 1 | 格式 4（D8120 b15；现场 HMI 常用） |
+
+和校验**必须开启**（D8120 b13=1）：手册的五条示例帧逐条复算吻合，范围与三菱 1C 相同
+（请求「站号…最后一个内容字符」，响应含 `ETX`、不含 `STX`）。不做 `SM/SD/R/V/Z`（§5.6 的
+软元件清单里没有）、`BT/WT/RR/RS/PC/GW/TT` 命令、位区「16 点为一单元」的字访问模式、
+无校验和模式。顺序上先有码表后有一切：`McNumberBase.Octal` 与「表」这一层是为它加的，
+三菱的行为（十六进制 `X/Y`、站号 31、缺省格式 1）逐条保持不变。
+
 **1C 的证据**（`1c/*` 共 35 条 + `1c-f4/*` 共 18 条；黄金帧、软元件表、和校验范围全部对到 SH-080008-AB
 第 17 章，每帧上限对到附录 5 p.469；格式 4 的黄金帧 = 格式 1 + `0D0A`，手册附录无格式 4 现成示例，
 按 p.32 模板与 p.37 范围图推导）：报文级 `1c/golden_read_words_d100_x3`、`1c/golden_read_bits_m100_x12`、
@@ -550,6 +578,23 @@ pty 回环 `1c/probe_establishes_full_session`、`1c/read_word_registers`、`1c/
 `1c-f4/frame_format_four_in_3e_rejected` / `1c-f4/two_formats_distinct_sessions`
 （格式进单例键），pty 回环 `1c-f4/pty_read_words` / `1c-f4/pty_write_read_back` /
 `1c-f4/pty_write_word_bit_is_read_modify_write`。
+
+汇川（`inovance-cl/*`，17 条）：报文级 `inovance-cl/protocol_dialect`（协议名反查、与三菱 1C 是两张表）、
+`inovance-cl/device_table`（9 项逐项代码/位字/站号上限/缺省格式，并确认 `SM/SD/R/V/Z/TS…` 不在表里）、
+`inovance-cl/table_must_cover_both_sides`（表与软元件码两侧键在构造期对齐）、
+`inovance-cl/octal_addressing`（`X:10`=8、`Y:100`=64、`X8/X9`/`X:0x10` 被拒、组帧原样回写 `X0010`）、
+`inovance-cl/device_ranges`（各档边界 + 同一个 `D:1024` 在三菱被拒、在汇川合法）、
+黄金帧 `inovance-cl/golden_read_bits_from_manual`（`\ENQ05FFBRAX00400547`）、
+`inovance-cl/golden_write_bits_from_manual`（`\ENQ05FFBW0M090305011012B`）、
+`inovance-cl/golden_read_response_from_manual`（`\STX05FF01101\ETXE7`，另含站号回显不符与格式 1 回包被拒）、
+`inovance-cl/golden_word_and_octal_frames`（WR/WW 与 `T0100`/`TN100`/`C0000`/`CN255`/`X0377`）、
+`inovance-cl/station_ceiling`（16 在汇川越界、在三菱合法）、
+`inovance-cl/basics_defaults_to_format_4`（缺省格式 4、`X:10` 在两家是不同点位）、
+`inovance-cl/basics_label_guards`（`pcNo` 固定 FF、站号 15 边界、`frameFormat=2` 拒绝、`networkNo` 拒绝）、
+`inovance-cl/mitsubishi_devices_are_not_inovance`；pty 回环（9600 / 7 位 / 偶校验 / 2 停止位）
+`inovance-cl/pty_read_words`、`inovance-cl/pty_write_read_back`、
+`inovance-cl/pty_read_octal_bits`（从站若按十进制解析就落到第 10 位）、
+`inovance-cl/pty_read_timer_value`（`TN100` 三字编号）。
 
 **明确不支持并报错**：UDP、Q/L 的 4E（本版只做 iQ-R 方言：`0002/0003` + 4 字节设备号 + 2 字节码）、
 A1E/A3C/A4C、FX 编程口私有协议、1C 格式 2/3/5、远程控制命令（`0x1001` 等）、

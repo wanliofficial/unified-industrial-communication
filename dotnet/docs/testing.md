@@ -19,7 +19,53 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-18，欧姆龙 Host Link 收口）
+## 当前全量基线（2026-12-18，汇川 Computer Link 收口）
+
+本提交的完整实测（工作区干净，load average ≈4–6）：
+
+```
+无 --opcua  1136 passed, 0 failed, 5 skipped · 184.0 s
+--opcua     1141 passed, 0 failed, 0 skipped · 197.2 s
+```
+
+两组全量都是 0 failed（此前几轮记录的 `contract/*` 偶发 FAIL 本轮未出现）。
+
+本轮（+17 条）是**纯增量**：注册第 28 个协议 `inovance-computer-link`（汇川 H1U/H2U/H3U 的
+计算机链接），**协议数 27 → 28**（`contract/*` 与 `mc/profile_resolves_registered_protocols`
+的断言随之改）。它和三菱 1C 是**同一套帧体**（控制码、和校验范围、每帧上限 256/160/64/64
+逐项相同），改动收在「表」这一层：`McNumberBase.Octal` + `Mc1cNumber`（基数/位数/区间）+
+`Mc1cDeviceTable`（软元件码 + 编号口径 + 站号上限 + 缺省消息封装 + 协议名）。`Mc1cCodec`
+从「按消息封装格式缓存」扩成「按格式 + 表」，`Mc1cAddress.Parse` 按表分流基数，
+`MitsubishiBasics` 的站号上限 / `pcNo` / `frameFormat` 缺省值改为从表取，内置从站
+`Mc1cSlaveHandler`/`Mc1cStreamSlave` 接受表参数并按同一份口径解析头元件编号。三菱的行为
+逐条不变（十六进制 `X/Y`、站号 31、缺省格式 1），`1c/*` 35 条与 `1c-f4/*` 18 条原样通过。
+
+用例分布：报文级 13 条（`protocol_dialect`、`device_table`、`table_must_cover_both_sides`、
+`octal_addressing`、`device_ranges`、4 条手册黄金帧、`station_ceiling`、
+`basics_defaults_to_format_4`、`basics_label_guards`、`mitsubishi_devices_are_not_inovance`）；
+pty 回环 4 条（读 D 两字、写后读回、`X:10` 八进制点、`TN100` 定时器值；链路按现场常见的
+9600 / 7 位 / 偶校验 / 2 停止位）。`uic sim` 仍不提供 1C 从站（没有串口监听），内置从站只跑在
+测试的伪终端上。
+
+手册黄金帧只取帧体形态相同的 4 条（`\ENQ05FFBRAX00400547\r\n`、`\ENQ05FFBW0M090305011012B\r\n`、
+`\STX05FF01101\ETXE7\r\n`，以及按 §5.6 字段顺序自组并独立复算和校验的 WR/WW/TN/CN 帧）；
+手册里 `WR0X004002` 与 WT 例子是「位区按 16 点为单元」的第二形态，本实现不做，不拿来断言。
+
+### 本轮扰动验证（7 项）
+
+逐项独立验过：改坏 → 只跑相关用例确认 FAIL → 还原，两个改动文件 sha256 逐字节回到原样。
+
+| 改坏点 | 命中用例 |
+|---|---|
+| 八进制解析改成十进制 | `inovance-cl/octal_addressing` |
+| 汇川表站号上限 `0F` → `1F` | `inovance-cl/station_ceiling` |
+| 汇川缺省格式 `4` → `1` | `inovance-cl/basics_defaults_to_format_4` |
+| 去掉 `pcNo` 的固定值 | `inovance-cl/basics_label_guards` |
+| `T` 的软元件码 `54` → `53` | `inovance-cl/device_table` |
+| 从站忽略表参数（恒用三菱表） | `inovance-cl/pty_read_octal_bits` |
+| 八进制编号按十进制回写 | `inovance-cl/golden_word_and_octal_frames` |
+
+## 上一轮基线（2026-12-18，欧姆龙 Host Link 收口）
 
 本提交的完整实测（工作区干净，load average ≈4–6）：
 
@@ -54,7 +100,7 @@ N passed, 0 failed, 0 skipped · <耗时>
 `driver_cmode_reads_and_writes`、`driver_cmode_rejects_bit_points`）；伪终端串口
 （7 位数据位 + 偶校验）2 条（`pty_fa_reads_words`、`pty_cmode_reads_words`）。
 
-### 本轮抓到的三个问题
+### 该轮抓到的三个问题（欧姆龙 Host Link）
 
 1. **C-mode 写回执被当成残帧**（写用例时对不上才发现，实现 bug）：`HostLinkFrame.ParseResponse`
    的最短长度一开始写成 11，而一条写回执是 `@` + 单元号(2) + `WD` + 结束码(2) + FCS(2) + `*`
@@ -84,7 +130,7 @@ N passed, 0 failed, 0 skipped · <耗时>
 
 明细见 `protocol-status.md` §2.8.1 与 `implementation-notes.md`。
 
-## 上一轮基线（2026-12-18，欧姆龙 CIP 收口）
+## 更早基线（2026-12-18，欧姆龙 CIP 收口）
 
 本提交的完整实测（工作区干净，load average ≈4–6）：
 
@@ -1027,6 +1073,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `a1e-ascii/*` | 28 | 三菱 A 兼容 1E ASCII（同一代 1E 帧的文本形态）：16 条报文级（字读/位读/字写/位写黄金帧逐字符对到 SH-080008-AB 第 18 章 p.404/406/408/410/411、请求头 24 字符/响应头 4 字符、无长度字段/无 STX/ETX/无校验和、软元件码 4 位 hex 在号之前、`00` = 256 点、奇数位读补 dummy `0`、`5B`+2 字符异常码、副头错配、软元件表与二进制一致、方言三元组往返）、11 条主站↔内置 1E ASCII 从站真 TCP 回环（探活、字/位读、奇数位、写后读回、位写只翻目标位、正好 256 点一帧、300 点切窗、257 点单点失败、PC 号错误、编码进单例键不共用会话）、1 条从站 handler 直对字节；协议数 23 → 24 |
 | `1c/*` | 35 | 三菱计算机链接 1C（串行 ASCII 格式 1）：25 条报文级（字读/位读/字写/位写/定时器读黄金帧对到 SH-080008-AB 第 17 章、`00` = 256 点、三型回包定长 `ACK`5/`NAK`7/`STX` 按点数、和校验不含 `ENQ`/`STX` 含 `ETX`、`X/Y/B/W` 十六进制编号、`TN010` 三位编号、特殊区、窗口 256/160/64/64）、10 条主站↔内置 1C 从站 pty 回环（探活、字/位读、`X:10` 十六进制点、写后读回、写位、`D:100.3` 读-改-写两帧、130 字切三窗、静默总线超时、站号回显不符被驱动拒绝）；协议数 21 → 22 |
 | `1c-f4/*` | 18 | 三菱计算机链接 1C 的格式 4（尾部 `CR LF`，设备标签 `frameFormat`）：5 条黄金帧（格式 1 黄金帧 + `0D0A`，和校验值不变）、回包三型 `ACK`7/`NAK`9/`STX` 按点数 `+2`、边界（缺/错 `CR LF` 报协议错、和校验不含 `CR LF`）、配置（默认格式 1、3E 上拒收 `frameFormat`、格式进单例键不共用会话）、3 条格式 4 pty 回环（字读、写后读回、`.bit` 读改写）；协议数仍 22 |
+| `inovance-cl/*` | 17 | 汇川计算机链接（同一套 1C 帧换表）：13 条报文级（表 9 项逐项/站号上限 `0F`/缺省格式 4、表两侧键必须在构造期对齐、八进制解析与 `X8`/`X9`/`X:0x10` 拒绝、各档区间边界（`D:1024` 三菱拒/汇川收）、4 条手册黄金帧（BR 读位/BW 写位/STX 读响应/WR·WW·TN·CN 自组帧）、站号 16 越界、`pcNo` 固定 `FF`、三菱专有区名被拒）+ 4 条 pty 回环（9600/7E2 读字、写后读回、`X:10` 落在第 8 点、`TN100` 三字编号） |
 | `serial/*` | 10 | 真实伪终端上的 RTU / ASCII、半双工、帧间静默、deadline、关闭打断读；帧间静默的取值规则（低速按 3.5 字符时间缩放、>19200 bps 固定 1.75 ms）用纯函数断言，不需要 pty；帧间隔计时的「重新计时」状态机（`SerialBus.MarkFrameEnd` 后 `WaitFrameGapAsync` 等满静默、连续两次各自重新计时——protocol-status.md 承诺的「超时后同样重新计时」的底层机制；超时路径在真实 tty 上无法稳定断言，3.5 字符时间约 128 ms 的信号被内核伪终端调度噪声淹没，故直接钉状态机，见 `serial/bus_rearms_frame_gap_on_mark`） |
 | `bacnet/*` | 70 | BACnet/IP：38 条 codec/地址用例（BVLC/NPDU、RP/WP、地址索引/优先级、RPM、SegmentACK/重组、SubscribeCOV/通知）；31 条真实 UDP 主站↔从站回环（invoke-id、读写、数组元素、RPM 回退、分段与超时、COV 初始/更新/过滤/退订/回滚）；1 条 `uic sim` 示例配置端到端。当前完整增量与扰动记录见上方「子项目 2：BACnet/IP 剩余能力」。|
 | `fins/*` | 36 | 欧姆龙 FINS：14 条 codec/地址纯函数（区名↔区代码字/位两套、地址越界拒绝、

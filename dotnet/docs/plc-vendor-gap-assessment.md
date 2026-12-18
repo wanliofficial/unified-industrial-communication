@@ -2,7 +2,7 @@
 
 > 评估对象：[`runtime.thingsgateway.cn/docs/collection/plugins/plc/`](https://runtime.thingsgateway.cn/docs/collection/plugins/plc/)
 > 的「03 数据采集 → 协议插件配置 → PLC 与控制器」章节，**20 个厂商组 / 51 个协议页**（2026-12 快照）。
-> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（27 个协议）。
+> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（28 个协议）。
 >
 > 结论先行：**51 页里真正落地的有 24 页（24 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
 > 剩下 25 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
@@ -48,7 +48,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 富士电机 Fuji | 3 | ❌ | — | Command Setting（二进制 TCP）、SPB（ASCII 串口）、SPH（Ethernet Loader） |
 | 国能智深 EDPF-NT | 1 | ❌ | — | UDP 单向接收（**采集模型对不上**，见 §5） |
 | 横河 Yokogawa | 1 | ❌ | — | FA-M3 二进制上位链接（TCP 12291） |
-| 汇川 Inovance | 4 | ◐ | `ethernet-ip-cip`（connected）+ `modbus-*`（profile） | Computer Link 格式 4、EasyNet |
+| 汇川 Inovance | 4 | ◐ | `ethernet-ip-cip`（connected）+ `modbus-*`（profile）+ `inovance-computer-link` | EasyNet |
 | 基恩士 Keyence | 6 | ◐ | `keyence-mc-3e` / `keyence-mc-3e-ascii` | 旧 KV、Nano Upper Link、DL-EN1、SR-2000（MC 名之外的工程名别名不做） |
 | 捷太格特 TOYOPUC | 1 | ❌ | — | 计算机链接（TCP，字/位按十六进制） |
 | 罗克韦尔 AB | 6 | ◐ | `ethernet-ip-cip` | DF1 串行、CSP Ethernet（TCP 2222）、CIP `Execute PCCC`（0x1F） |
@@ -63,13 +63,14 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
 | GE | 1 | ❌ | — | SRTP（TCP 18245） |
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
-| **合计** | **51** | **4 ✅ / 7 ◐ / 9 ❌ 厂商** | | **25 页全缺** |
+| **合计** | **51** | **4 ✅ / 7 ◐ / 9 ❌ 厂商** | | **24 页全缺** |
 
-> 统计口径：**按页**算 ✅ 24 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
+> 统计口径：**按页**算 ✅ 25 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
+> 汇川 Computer Link、
 > Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Logix CIP、ControlLogix CIP、
 > Micro CIP、欧姆龙 CIP、欧姆龙 Connected CIP、欧姆龙 Host Link、欧姆龙 Host Link C-Mode、台达 Modbus、
 > 汇川 Modbus、信捷 Modbus、麦格米特 Modbus），
-> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 25 页。**按厂商**算倍福 / 台达 / 麦格米特 / 欧姆龙 4 家是 ✅；
+> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 24 页。**按厂商**算倍福 / 台达 / 麦格米特 / 欧姆龙 4 家是 ✅；
 > 汇川 / 基恩士 / AB / 三菱 / 松下 / 西门子 / 信捷 7 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
@@ -85,7 +86,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 智深 | EDPF-NT | UDP 单向推送 | ❌ | —（需被动接收，见 §4 D 档） |
 | 横河 | Yokogawa Link | FA-M3 二进制上位链接，TCP 12291 | ❌ | — |
 | 汇川 | 汇川 Modbus | Modbus + AM/H3U/H5U 映射 | ✅ | `modbus-*` + 设备标签 `profile`（8 档，见 §3.5） |
-| 汇川 | 汇川 Computer Link | ASCII Computer Link 格式 4，串口 | ❌ | — |
+| 汇川 | 汇川 Computer Link | ASCII Computer Link 格式 4，串口 | ✅ | `inovance-computer-link`（同一套 1C 帧换表：`X/Y` 八进制、位 `T`/`C` 裸字母、站号 `00`–`0F`、`pcNo` 固定 `FF`、缺省格式 4） |
 | 汇川 | 汇川 EasyNet | 专用二进制，TCP 客户端 | ❌ | — |
 | 汇川 | 汇川 Connected CIP | EtherNet/IP 连接式显式报文 + 符号标签 | ◐ | `ethernet-ip-cip` `transport=connected`（连接式链路已通；汇川自己的标签前缀/类型表未验证，`omron-cip` 是可对照的画像实现） |
 | 基恩士 | Keyence MC Binary | QnA 兼容 3E 二进制 | ✅ | `keyence-mc-3e`（Keyence profile，17 项） |
@@ -136,9 +137,12 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 ### 3.1 MC 3E 族（`mitsubishi-*` / `keyence-*` / `panasonic-*`）
 
 MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进制/ASCII 的表示差异，`McProfile` 收
-厂商的「名字 → 设备码 + 位寻址口径」，帧代际（3E / 1E / 1C / 4E）进单例键。9 个协议名共用同一份驱动
+厂商的「名字 → 设备码 + 位寻址口径」，帧代际（3E / 1E / 1C / 4E）进单例键。1C 另有第四维：
+**编号基数**（十进制 / 十六进制 / 八进制）、站号上限与缺省消息封装，收在 `Mc1cDeviceTable` 里
+（三菱 `X/Y` 十六进制、汇川 `X/Y` 八进制）。10 个协议名共用同一份驱动
 骨架、窗口与会话逻辑（见 `protocol-status.md` §2.5）：三菱 3E 二进制/ASCII、基恩士二进制/ASCII、
-松下二进制、三菱 A 兼容 1E 二进制/ASCII、三菱计算机链接 1C（串行）、三菱 iQ-R 4E（`mitsubishi-mc-4e`，
+松下二进制、三菱 A 兼容 1E 二进制/ASCII、三菱计算机链接 1C（串行）、汇川计算机链接
+（`inovance-computer-link`，同一套 1C 帧换表）、三菱 iQ-R 4E（`mitsubishi-mc-4e`，
 即 MC R Binary 页）。下表只剩三菱其余变体：
 
 | TG 页 | 差异点 | 影响 |
@@ -240,11 +244,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
 | **A. 同帧换编码/换表** | 汇川 Connected CIP | 1 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、MC 1E ASCII、Keyence ×2、松下 MC 已按此路径落地；欧姆龙 CIP 的方言+画像复用正是此路径——协议数 25 → 26，帧层零改动） |
-| **B. 简单 ASCII 串行 / 一问一答** | PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、汇川 Computer Link、富士 SPB | 17 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 与 Host Link 已按此路径落地） |
+| **B. 简单 ASCII 串行 / 一问一答** | PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、富士 SPB | 16 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 与 Host Link 已按此路径落地） |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **27** = 51 − 24 ✅ | |
+| **小计** | | **26** = 51 − 25 ✅ | |
 
 > A 档 1 页的合计工作量，大致等于 B 档里 1 个协议——先做 A 档仍是明显的性价比。
 
@@ -279,6 +283,13 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
    （读 1000B / 写 1444B 单标签上限，UDT 与 STRING 拒绝）、`OmronCipFactory`；帧层、驱动主体、内置从站
    零改动。`omron-cip` 与 `ethernet-ip-cip` 单例键隔离（`ProtocolName` 不同，绝不共用会话）。§3.4 的
    欧姆龙 CIP / Connected CIP 两页由 ❌ 转 ✅。证据 `omron/*` 21 条（地址 6 + 黄金帧 4 + 主站↔从站回环 11）。
+9. **已完成 A 档：汇川 Computer Link（`inovance-computer-link`）**（协议数 27 → 28）。汇川 H1U/H2U/H3U
+   的计算机链接与三菱 ACPU 通用命令是**同一套帧体**（控制码、和校验范围、每帧上限 256/160/64/64
+   逐项相同），差异只有软元件表与站参数，因此按「同帧换表」落地：新增 `McNumberBase.Octal`、
+   `Mc1cNumber`（基数 + 位数 + 区间）与 `Mc1cDeviceTable`（软元件码 + 编号口径 + 站号上限 +
+   缺省消息封装 + 协议名），帧层、驱动主体、窗口、内置从站零改动。`X/Y` 八进制、位 `T`/`C`
+   裸字母、站号 `00`–`0F`、`pcNo` 固定 `FF`、缺省格式 4 全部由表驱动，三菱行为逐条不变。
+   §2.2 的汇川 Computer Link 页由 ❌ 转 ✅；证据 `inovance-cl/*` 17 条（报文级 13 + pty 回环 4）。
 
 ## 6. 与 Snet 文档的差异
 
@@ -295,7 +306,7 @@ ADS）里，缺口主要在「同一帧的其它编码/其它软元件表」，�
 
 ## 7. 怎么核对这份文档
 
-- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（27 个协议，唯一事实来源）。
+- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（28 个协议，唯一事实来源）。
 - 页级事实：`/tmp/opencode/tg-plc/*.txt`（51 页正文，`fetch.py` 可重跑；正文抽取只取 `<main>`，
   站点 HTML 约 577 KB，直接看原文会撑爆上下文）。
 - 统计口径：本文的「✅/◐/❌」按页算，厂商汇总表按「该厂商是否有一页落地」算；

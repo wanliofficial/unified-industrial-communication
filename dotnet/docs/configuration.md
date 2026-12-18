@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `inovance-computer-link` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -593,6 +593,65 @@ FX3U-485-BD / FX3U-232ADP、QJ71C24 这类串行通信模块的「计算机链�
 
 `uic sim` **不提供 1C 从站**（模拟器没有串口监听，Modbus RTU 也没有）；仓内 1C 回环用例跑在
 测试的伪终端上。完整边界与不支持项见 [protocol-status.md](protocol-status.md) §2.5。
+
+### 汇川计算机链接通道（主站，串口）
+
+`protocol: "inovance-computer-link"` 表示走汇川 H1U / H2U / H3U 的**计算机链接**口（格式 1 /
+格式 4，ASCII）——它与三菱 1C 是**同一套帧体**（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、
+无长度字段、每帧上限 256/160/64/64），换的是**软元件表与站参数**。规格见《H1U/H2U-XP 系列
+可编程逻辑控制器 指令及编程手册》资料编码 19010209 C08 §5.6（p.223–228）与 §3.10（p.35）。
+`transport` 只接受 `serial`。
+
+```json
+{
+  "id": "inovance-1",
+  "name": "H3U 计算机链接",
+  "protocol": "inovance-computer-link",
+  "transport": "serial",
+  "serial": {
+    "port": "/dev/ttyUSB0",
+    "baud": 9600,
+    "dataBits": 7,
+    "parity": "even",
+    "stopBits": "two",
+    "readTimeoutMs": 500
+  },
+  "labels": { "stationNo": "1" }
+}
+```
+
+串口参数照模块的 **D8120** 抄，网关不设默认也不改写。汇川现场常见 **9600 / 7 数据位 /
+偶校验 / 2 停止位**（注意停止位与三菱 1C 常见的 1 位不同）。D8120 里与本协议相关的两位：
+
+- **b13 和校验必须开启**：驱动始终收发两位和校验，关掉会全帧不匹配（表现为超时/NAK）；
+- **b15 选消息封装格式**：`0` = 格式 1、`1` = 格式 4。本协议缺省 **4**（现场 HMI 常用），
+  与模块设置不一致时用 `frameFormat` 显式覆盖。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `stationNo` | `0` | 站号 `00`–`0F`（D8121；汇川出厂常为 1），超出即创建失败 |
+| `pcNo` | `0xFF` | **固定 `FF`**：该字段在 FX/汇川系是字面量、不是目标站地址，写别的值创建失败 |
+| `messageWait` | `0` | 消息等待 `0`–`15`，单位 10 ms |
+| `frameFormat` | `4` | 消息封装格式：`1` 或 `4`（格式 4 = 报文体 + 尾部 `CR LF`） |
+
+`networkNo` / `ioNo` / `monitorTimer` 在 1C 帧上**不存在**，出现即创建失败并点名该删的标签。
+
+软元件表（码 1–2 字符 + 编号）：
+
+| 类别 | 软元件 | 编号 |
+|---|---|---|
+| 字 | `D` / `TN` / `CN` | 十进制；`TN` 0–511、`CN` 0–255（3 位编号），`D` 0–8511（4 位） |
+| 位 | `X` / `Y` / `M` / `S` / `T` / `C` | `X`/`Y` **八进制** 0–0377；`M` 0–7679（另有 8000–8511 特殊继电器）；`S` 0–4095；`T` 0–511；`C` 0–255 |
+
+**`X`/`Y` 的编号是八进制，不是十六进制**：`X:10` 是第 **8** 个输入点（线上就是 `X0010`，
+与现场在编程软件里看到的写法一致）；`X:8`/`X:9` 不存在（八进制没有 8/9，报 `address_error`），
+`X:0x10` 也被拒（十六进制写法在这里会指向另一个点）。位 `T`/`C` 是 4 位编号（`T:100` → `T0100`），
+字 `TN`/`CN` 是 3 位（`TN:100` → `TN100`）——同一个定时器的触点与当前值是两个软元件名。
+区间取 H3U 各档最大，H1U/H2U 更小的点由 PLC 侧 `NAK` 兜底（错误码原样进消息）。
+
+`SM` / `SD` / `R` / `V` / `Z` 不在 §5.6 的软元件清单里，配置了会在组帧前报 `address_error`
+并列出本协议的软元件名；位区「16 点为一单元当字读」的模式本版不做，位区非 `bool` 同样在
+分类阶段报 `address_error`。完整边界与证据见 [protocol-status.md](protocol-status.md) §2.5。
 
 ### 基恩士 MC 通道（主站）
 
@@ -1358,6 +1417,9 @@ Modbus 寄存器地址写成 `area:offset[.bit]`，`area` 取值：
 形态，软元件表与地址形状完全一样，只有线上表示不同。`protocol: "mitsubishi-1c"` 也复用同一
 `area:offset[.bit]` 形状，但编号基数按软元件分流（`X/Y/B/W` 十六进制，其余十进制），
 软元件表、串口参数与单帧上限见前文「三菱计算机链接 1C 通道」。
+`protocol: "inovance-computer-link"` 是同一套 1C 帧的另一张表：`X/Y` 是**八进制**（其余十进制）、
+位 `T`/`C` 与字 `TN`/`CN` 分开、站号 `00`–`0F`、`pcNo` 固定 `FF`、缺省格式 4，见前文
+「汇川计算机链接通道」。
 
 #### OPC UA 的 NodeId
 
