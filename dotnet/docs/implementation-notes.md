@@ -48,9 +48,12 @@
   A 兼容 1E 帧、串行计算机链接 1C 帧与 iQ-R 的 4E 帧；字/位软元件批量读写 + `D:n.bit` 位寻址）；
   OPC UA 客户端（匿名，SecurityPolicy None / Basic256Sha256）；MQTT 订阅方
   （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；欧姆龙 FINS 主站
-  （同一协议名走 TCP/UDP，内存区字/位读写）；Modbus TCP / S7（含 Fetch/Write）/ BACnet IP /
-  MC 3E / 1E / FINS 从站（供 `uic sim` 与回环自测；1C、4E 与 Fetch/Write 从站只在测试回环里用，
-  `uic sim` 没有串口监听、也不起 Fetch/Write 监听）；虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
+  （同一协议名走 TCP/UDP，内存区字/位读写）；欧姆龙 Host Link 主站
+  （串口或串口服务器 TCP；`mode=fins` 的 FA 帧与 `mode=cmode` 的 RR/RD/WR/WD 共用一套 ASCII 外壳）；
+  Modbus TCP / S7（含 Fetch/Write）/ BACnet IP /
+  MC 3E / 1E / FINS 从站（供 `uic sim` 与回环自测；1C、4E、Fetch/Write 与 Host Link 从站只在
+  测试回环里用，`uic sim` 没有串口监听、也不起 Fetch/Write 与 Host Link 监听）；
+  虚拟设备（正弦/斜坡/随机/常量 + 五类故障注入）。
 - **北向**：REST（设备/点位/写入/配置/命令/诊断/模板/导入导出）、SSE、MQTT 发布 + 可选下行命令、OPC UA 服务端。
 - **治理**：内容寻址配置 + diff + 回滚 + 热更新；旧配置迁移链；模板库与参数化批量实例化；
   点表 CSV 导入（地址表达式、按 id 合并、默认 dry-run）；配置导出/导入；
@@ -97,7 +100,7 @@
 | MQTT QoS2 | 现场 QoS1 + 持久化队列已经够用，QoS2 的握手复杂度不划算 | 在 `MqttClient` 里加 PUBREL 状态机 |
 | MQTT WebSocket | 现场 Broker 走原生 TCP；浏览器不直连 MQTT，控制台只走 REST/SSE | 在 `MqttClient` 的连接建立处换成 WebSocket 传输 |
 | MQTT 命令的 ACL 与跨重启幂等 | MQTT 命令这一版没有用户身份（TLS 只保护链路，不认证发布者），幂等窗口在进程内，重启即清空；命令本身已进审计 | 在 Broker 侧做主题 ACL；需要跨重启幂等时把幂等台账落到外部存储 |
-| 多协议（OPC DA / IEC 104 …；MC 3E / 1E / 1C / 4E、EtherNet/IP CIP、欧姆龙 CIP、FINS 与 Siemens Fetch/Write 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E / 1E / 1C / 4E、CIP、欧姆龙 CIP、FINS 与 Fetch/Write 是这条原则的多次延伸——它们是 Wave 2 里已经真正补齐的协议，仍有 UDP 与 Q/L 的 4E、以及 MC 的其它变体（1C 格式 2/3/5、FX 编程口、A3C/A4C）、CIP 的 Class 1 I/O 与分片读写、FINS 的跨网络层路由与 CMND 命令族、西门子的 PPI 与 S7Plus 没做 | 见下「扩展点」 |
+| 多协议（OPC DA / IEC 104 …；MC 3E / 1E / 1C / 4E、EtherNet/IP CIP、欧姆龙 CIP、FINS、Host Link 与 Siemens Fetch/Write 已自研落地） | 首版把一条链路的每一层都做透，比铺开十个半成品有用。MC 3E / 1E / 1C / 4E、CIP、欧姆龙 CIP、FINS 与 Fetch/Write 是这条原则的多次延伸——它们是 Wave 2 里已经真正补齐的协议，仍有 UDP 与 Q/L 的 4E、以及 MC 的其它变体（1C 格式 2/3/5、FX 编程口、A3C/A4C）、CIP 的 Class 1 I/O 与分片读写、FINS 的跨网络层路由与 CMND 命令族、Host Link 的跨网络路由与 C-mode 位/时钟命令、西门子的 PPI 与 S7Plus 没做 | 见下「扩展点」 |
 | S7 的符号寻址（0xB2）、S7Plus、TPDU 分片重组、多连接并发 | 前三项要么依赖 S7-1200/1500 的编程环境（符号表/证书），要么需要把「一个 PDU」重组成多帧状态机；多连接并发与调度器「一设备一通道串行」的模型冲突。**这些都明确报错，不静默降级** | 符号寻址需要先有符号表的导入路径（TIA 导出 XML/CSV），再在驱动里加功能码 0xB2；分片要在 COTP 层加重组缓冲 |
 | MQTT 南向的推送式采集 | 订阅本身已实现（`Uic.Driver.Mqtt` 内部维持订阅并缓存），但 `DaqSession.ReadAsync` 仍由调度器轮询——缓存值会被反复采样。改成推送驱动要重做看门狗、重试/熔断与代次隔离，属于独立的调度改造 | 在 `DeviceActor` 里加订阅分支；MQTT 驱动的订阅缓存已经就绪，接上回调即可 |
 | OPC UA 客户端订阅接入采集主路径 | 订阅本身已实现（暴露为 `ISubscriptionSession`），但调度器仍是轮询。接进去要重做「没有周期可依据」的看门狗、推送驱动的重试/熔断与代次隔离，属于独立改造 | 在 `DeviceActor` 里加一条订阅分支：首值到达前保持 `bad`，断线重订阅时按代次丢弃旧回调 |
@@ -553,6 +556,17 @@
 `OmronCipAddress`（标签解析器）、`OmronCipConstants`（画像常量）与 `OmronCipFactory`（注册）。
 **单例键必须带上协议名**：配置相同但协议不同就是两套设备画像，共用会话会把「拒绝 UDT」
 与「解码 UDT」混在一条连接上。
+
+Host Link（`omron-hostlink`）是第四次验证，换来的是第三种「变体轴」：**同一层外壳下装两种
+负载**。`@` + 单元号 + 头代码 + 正文 + FCS + `*CR` 是唯一的封装事实（`HostLinkFrame` +
+`HostLinkFcs`），负载分成 `HostLinkFins`（`FA`，直连四字节头 FINS）与 `HostLinkCMode`
+（`RR/RD/WR/WD`）两支，会话与窗口按设备标签 `mode` 选一支。变体不进协议名、不进程序集，
+只进配置——与 Modbus `profile`、MC `McProfile`、CIP `dialect` 是同一形状，区别是这里变的是
+**命令族**而不只是地址表，所以能力边界（C-mode 无位命令、无 EM/HR、30 字上限）必须由驱动
+在组帧前显式拒绝，而不是让 codec 抛一个「未知区」的模糊错误。
+FINS 直连帧也不再另写一套：`FinsMessage` 抽出 `BuildBody`/`ValidateWritePayload`，
+网络帧与直连帧共用命令体，只有外层头不同（4 字节 vs 8 字节）——两个传输共用一份帧布局，
+否则迟早改一处漏一处。
 
 不需要改：调度器、缓存、北向、UI。这就是把驱动边界收窄到 `IDaq` 的目的。
 

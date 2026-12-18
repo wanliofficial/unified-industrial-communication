@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -875,8 +875,76 @@ FINS/UDP 从站（`--fins-port` 可改；默认不取 9600 是为了不挡住现
 把「示例配置 → 真实从站 → 真实主站」在两种承载上各跑一遍。
 
 **本版本明确不支持**：跨网络层路由（DNA/DA2 与 SNA/SA2 固定 0，只做本地网络 CPU）、
-CMND 与 0101/0102 之外的命令族、串行/HostLink、订阅（纯轮询）。边界见
-[protocol-status.md](protocol-status.md) §2.8。
+CMND 与 0101/0102 之外的命令族、订阅（纯轮询）。串口上的欧姆龙走另一个协议名
+`omron-hostlink`（见下节）。边界见 [protocol-status.md](protocol-status.md) §2.8。
+
+### Host Link 通道（欧姆龙，主站）
+
+`protocol: "omron-hostlink"` 表示网关作为欧姆龙 **Host Link** 主站——PLC 的 RS-232C/RS-422
+口上的 ASCII 协议（也可经 MOXA 一类的串口服务器转成 TCP 单个连接）。跟 `fins` 是两条独立
+链路：`fins` 是二进制 FINS 帧直载 TCP/UDP，Host Link 是 ASCII 外壳里装负载。
+
+一套外壳按设备标签 `mode` 选负载：
+
+| `mode` | 头代码 | 负载 | 能力 |
+|---|---|---|---|
+| `fins`（缺省） | `FA` | ASCII hex 化的 FINS 帧，FINS 头是**直连四字节**（ICF/DA2/SA2/SID） | 全部 FINS 内存区与位访问，与 `fins` 同一份区代码表 |
+| `cmode` | `RR` / `RD` / `WR` / `WD` | 经典 C-mode 命令 | 只有 CIO（0..6143）与 DM（0..9999）的**字**访问 |
+
+```json
+{
+  "id": "hostlink-1",
+  "name": "欧姆龙 CP1H（RS-232C）",
+  "protocol": "omron-hostlink",
+  "transport": "serial",
+  "serial": {
+    "port": "/dev/ttyUSB0",
+    "baud": 9600,
+    "dataBits": 7,
+    "parity": "even",
+    "stopBits": "one"
+  },
+  "timeout": "1s",
+  "maxConcurrency": 1
+}
+```
+
+串口服务器形态把 `transport` 换成 `"tcp"` 并配 `host`/`port`（常见 4001），其余不变——
+一台上位机也要占一个 TCP 连接，不能多个 TCP 连接同时说话。
+
+设备 `labels`：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `unit` | `0` | Host Link 单元号 0..31，写入每帧第二个字段（`@00` 的 `00`） |
+| `mode` | `fins` | `fins` 走 FA 帧，`cmode` 走 RR/RD/WR/WD；其它值报 `unsupported`，不静默退回 FA |
+| `wait` | `0` | FA 帧的响应等待时间 0..15，单位 10 ms |
+
+`unit` 与 `wait` 接受十进制、`0x` 前缀与 `h` 后缀；越界（`unit` > 31、`wait` > 15）在配置
+校验阶段拒绝——32..99 不是合法单元号，配错的现象是「链路上完全没回帧」，比报错难查得多。
+
+点位 `addressName` 随 `mode` 而定：
+
+- `mode=fins`：`<区>:<字地址>[.<位>]`，与 `fins` 完全一致（`DM:100`、`CIO:0.0`、`EM7:100`）。
+- `mode=cmode`：只有 `CIO:<0..6143>` 与 `DM:<0..9999>`，**没有位命令**——`.bit` 地址与
+  `bool` 点在此模式下组帧前直接报 `address_error`，消息点名改用 `mode=fins`。用「读整字
+  再取位」凑出来的写会覆盖同字另外 15 位。
+
+**帧与校验**：`@` + 单元号(2, BCD) + 头代码 + 正文 + FCS(2) + `*CR`。FCS 从 `@` 到正文末尾逐
+**ASCII 字符**异或（异或的是字符本身 `0x34`，不是它解码出的半字节 `0x4`），两位大写十六进制。
+响应比请求多两位等待时间回显，解析按奇偶性判定（FINS hex 长度必为偶数）。
+
+**读窗口**：FA 单帧最多 250 字（一条响应上限 1115 字符，不是 FINS 的 499 字），C-mode
+单帧 30 字——超了就切窗，不做多帧响应拼接。读只合并同区、严格相邻的字，跨空洞与跨区各自
+起窗；写一律逐点。
+
+**结束码映射（C-mode）**：`00` 正常；`13`/`14`/`18`/`A3`/`A4`/`A8`（FCS、格式、帧长，
+含「发送数据被中止」四类）→ `protocol`；`15`/`A5`（条目数/条目数据错）与 `01`（RUN 模式下
+不可执行）→ `address_error`；`21`（CPU 单元故障）与未知码 → `protocol`。原始码始终进错误消息。
+FA 的结束码沿用 FINS 的映射。
+
+**本版本明确不支持**：跨网络路由（直连 ICF=`00`，`DNA`/`DA1` 固定 0）、C-mode 的位命令与
+RC/RG 时钟命令、多帧响应拼接、订阅。边界见 [protocol-status.md](protocol-status.md) §2.8.1。
 
 ### ADS 通道（主站）
 

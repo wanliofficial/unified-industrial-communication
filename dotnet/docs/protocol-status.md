@@ -48,8 +48,11 @@
 | 欧姆龙 CIP（NJ/NX） | 主站 | 已实现（`ethernet-ip-cip` 的方言+画像：GVL/POU 标签、1000/1444B 上限、Connected） | `Uic.Codec.EipCip` + `Uic.Driver.EipCip`（`OmronCipFactory`） | 协议数 25 → 26（PRD 之外，复用 CIP 栈的 dialect 补齐） |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
 | FINS（欧姆龙） | 从站 | 已实现（仅仿真） | `Uic.Sim.Fins` | FINS 的自测 |
+| Host Link（欧姆龙；FA / C-Mode） | 主站 | 已实现（ASCII 外壳 + FCS；`mode=fins` 走 FA 直连四字节头，`mode=cmode` 走 RR/RD/WR/WD；串口或 TCP） | `Uic.Codec.HostLink` + `Uic.Driver.HostLink`（`HostLinkFactory`） | 协议数 26 → 27（PRD 之外，补齐欧姆龙 Host Link 两页） |
+| Host Link（欧姆龙） | 从站 | 已实现（仅仿真；TCP + pty 回环） | `Uic.Sim.HostLink` | Host Link 的自测 |
 | ADS/AMS（Beckhoff TwinCAT） | 主站 | 已实现（AMS/TCP、符号读写、ReadWrite） | `Uic.Codec.Ads` + `Uic.Driver.Ads` | FR-COL-16（PRD 之外，Wave 2 第四个补齐） |
 | ADS/AMS | 从站 | 已实现（仅仿真） | `Uic.Sim.Ads` | ADS 的自测 |
+| Host Link（欧姆龙） | 从站 | 已实现（仅仿真；TCP + pty 回环） | `Uic.Sim.HostLink` | Host Link 的自测 |
 | IEC 60870-5-104 | 主站 | 已实现（APDU 直载 TCP、总召唤读、单点/设定写、时钟同步） | `Uic.Codec.Iec104` + `Uic.Driver.Iec104` | FR-COL（Wave 2 第五个补齐） |
 | IEC 60870-5-104 | 从站 | 已实现（仅仿真） | `Uic.Sim.Iec104` | IEC 104 的自测 |
 | IEC 61850 | 客户端 | 未实现 | — | Wave 3 |
@@ -60,7 +63,8 @@
 先给结论：
 
 - **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + Fetch/Write 主站 + BACnet/IP 主站 +
-  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + 欧姆龙 CIP 主站（NJ/NX） + FINS 主站 + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
+  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + 欧姆龙 CIP 主站（NJ/NX） +
+  FINS 主站 + Host Link 主站（欧姆龙 FA/C-Mode） + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
   断线重订阅。采集主路径仍是调度器轮询，`ReadAsync` 读的是驱动内缓存（见 §3.5）。
@@ -91,6 +95,10 @@
 - **FINS 已落主站**（欧姆龙 CS/CJ/CP 系列，本地网络 + 内存区读写）：同一份 `fins` 协议
   按 `transport` 走 FINS/TCP 或 FINS/UDP，0101/0102 字/位读写、连续地址合并成窗；
   不做跨网络层路由与 CMND 等其它命令族（见 §2.8）。
+- **Host Link 已落主站**（欧姆龙 CP/CJ 系列的 RS-232C 口，也可经串口服务器转 TCP）：
+  按 `mode` 选负载——`fins`（缺省）走 `FA` 帧（ASCII 外壳 + 直连四字节 FINS 头，全部内存区与位访问），
+  `cmode` 走 `RR/RD/WR/WD`（只有 CIO/DM 字访问，无位命令）；FCS 逐字符异或、响应带等待时间回显、
+  读窗口分别卡在 250 字 / 30 字；不做跨网络路由、C-mode 位与时钟命令、多帧拼接（见 §2.8.1）。
 - **ADS/AMS 已落主站**（Beckhoff TwinCAT，AMS over TCP）：符号名 → 句柄 → 值的标准路径、
   标量/数组读写、ReadWrite 与 ReadState/ReadDeviceInfo 探活、0x711 在线变更自愈；
   不做订阅（AddNotification）、UDP 承载、AMS 路由与符号浏览（见 §2.9）。
@@ -695,6 +703,36 @@ UDT 读/写拒绝、Connected 传输，以及「omron 与 ethernet-ip-cip 不共
 `fins/read_splits_at_word_limit`、`fins/read_adjacent_bits_in_one_request`、
 `fins/reads_numeric_array_with_value_codec`；`uic sim` 端到端
 `fins/sim_mode_demo_config_reads_tcp_and_udp_points`。共 36 条。
+
+### 2.8.1 Host Link（欧姆龙，`omron-hostlink`）主站
+
+`omron-hostlink` 是欧姆龙的**串行 ASCII 链路**（也可经串口服务器转 TCP），与 `fins` 的二进制
+FINS/TCP、FINS/UDP 是两条独立链路。一条会话按设备标签 `mode` 选负载：
+
+| `mode` | 负载 | 能力 |
+|---|---|---|
+| `fins`（缺省） | `FA` 帧：ASCII 外壳里装一条 FINS 帧，FINS 头是**直连四字节**（ICF/DA2/SA2/SID） | 全部 FINS 内存区（CIO/WR/HR/AR/DM/EM）与位访问 |
+| `cmode` | 经典 C-mode：`RR/RD/WR/WD`，地址与字数都是 4 位十进制 | 只有 CIO（0..6143）与 DM（0..9999）的字访问，**无位命令** |
+
+两种负载共用同一套外壳：`@` + 单元号(2 BCD) + 头代码 + 正文 + FCS(2) + `*CR`。FCS 是从 `@`
+到正文末尾逐 **ASCII 字符** 异或；响应比命令多两位等待时间回显。FA 的单帧读受响应 1115 字符
+约束取 250 字，C-mode 卡在 30 字以避免多帧；读只合并同区、严格相邻的字，写逐点。
+位点在 `cmode` 下明确报 `address_error` 并提示改用 `mode=fins`（C-mode 没有位命令，退化成
+「读整字再取位」会让一次写覆盖同字其它 15 位）。
+
+证据：FCS/外壳 `hostlink/fcs_xors_ascii_and_pads_to_two_digits`、`hostlink/frame_wraps_body_with_fcs_and_cr`；
+FA 黄金帧与解析 `hostlink/fa_read_request_golden`、`hostlink/fa_write_request_golden`、
+`hostlink/fa_response_text_strips_wait_echo`；C-mode `hostlink/cmode_read_request_golden`、
+`hostlink/cmode_write_request_golden`、`hostlink/cmode_parse_maps_end_codes`、
+`hostlink/cmode_rejects_bits_and_out_of_range`；配置 `hostlink/basics_defaults_and_labels`、
+`hostlink/basics_rejects_invalid_transport_unit_and_mode`；从站 `hostlink/slave_*` 5 条；
+真 TCP 回环 `hostlink/factory_is_registered_in_host`、`hostlink/driver_probe_reads_cio_zero`、
+`hostlink/driver_fa_reads_and_writes_words`、`hostlink/driver_fa_reads_and_writes_bits`、
+`hostlink/driver_fa_merges_adjacent_words`、`hostlink/driver_fa_does_not_merge_across_gap_or_area`、
+`hostlink/driver_cmode_reads_and_writes`、`hostlink/driver_cmode_rejects_bit_points`；
+伪终端（7 位 + 偶校验）`hostlink/pty_fa_reads_words`、`hostlink/pty_cmode_reads_words`。共 27 条。
+明确不支持：跨网络路由（直连 ICF=00）、C-mode 的 RC/RG 时钟命令与位命令、多帧响应拼接、
+订阅。边界见 [configuration.md](configuration.md) 的「Host Link 通道」。
 
 ## 2.9 ADS/AMS（Beckhoff TwinCAT）主站
 

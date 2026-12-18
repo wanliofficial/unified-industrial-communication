@@ -19,7 +19,72 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-18，欧姆龙 CIP 收口）
+## 当前全量基线（2026-12-18，欧姆龙 Host Link 收口）
+
+本提交的完整实测（工作区干净，load average ≈4–6）：
+
+```
+无 --opcua  1119 passed, 0 failed, 5 skipped · 192.4 s
+--opcua     1124 passed, 0 failed, 0 skipped · 200.7 s
+```
+
+本轮没有出现此前几轮记录的 `contract/*` 偶发 FAIL（两组全量都是 0 failed）。
+
+本轮（+27 条）同样是**纯增量**：新增第 27 个协议 `omron-hostlink`（欧姆龙 Host Link，
+一套 ASCII 外壳下两种负载），**协议数 26 → 27**（`contract/*` 的断言随之改）。既有协议
+一行未动；`FinsMessage` 只抽出与直连帧共用的 `BuildBody`/`ValidateWritePayload`，网络帧
+（FINS/TCP、FINS/UDP）的字节布局与用例全部原样。
+
+分层照 S7 的三段走：`Uic.Codec.HostLink`（外壳 FCS、FA、C-Mode 纯函数）+
+`Uic.Driver.HostLink`（双模式会话、窗口、断线重建）+ `Uic.Sim.HostLink`（进程内从站）。
+外壳是唯一一份事实（`HostLinkFrame` + `HostLinkFcs`），负载分 `HostLinkFins` 与
+`HostLinkCMode` 两支，`mode` 只进设备标签，不进协议名。
+
+用例分布：外壳与负载编解码 10 条（`fcs_xors_ascii_and_pads_to_two_digits`、
+`frame_wraps_body_with_fcs_and_cr`、`frame_parse_rejects_bad_fcs_and_terminator`、
+`fa_read_request_golden`、`fa_write_request_golden`、`fa_response_text_strips_wait_echo`、
+`cmode_read_request_golden`、`cmode_write_request_golden`、`cmode_parse_maps_end_codes`、
+`cmode_rejects_bits_and_out_of_range`）；配置 2 条（`basics_defaults_and_labels`、
+`basics_rejects_invalid_transport_unit_and_mode`）；从站 5 条（`slave_fa_reads_words`、
+`slave_fa_writes_words`、`slave_fa_reads_and_writes_bits`、`slave_cmode_reads_and_writes`、
+`slave_is_silent_on_bad_fcs_or_wrong_unit`）；真 TCP + 真驱动回环 8 条
+（`factory_is_registered_in_host`、`driver_probe_reads_cio_zero`、
+`driver_fa_reads_and_writes_words`、`driver_fa_reads_and_writes_bits`、
+`driver_fa_merges_adjacent_words`、`driver_fa_does_not_merge_across_gap_or_area`、
+`driver_cmode_reads_and_writes`、`driver_cmode_rejects_bit_points`）；伪终端串口
+（7 位数据位 + 偶校验）2 条（`pty_fa_reads_words`、`pty_cmode_reads_words`）。
+
+### 本轮抓到的三个问题
+
+1. **C-mode 写回执被当成残帧**（写用例时对不上才发现，实现 bug）：`HostLinkFrame.ParseResponse`
+   的最短长度一开始写成 11，而一条写回执是 `@` + 单元号(2) + `WD` + 结束码(2) + FCS(2) + `*`
+   = **10 字符**。下界改为 10，并用 `@00` 残帧钉住「更短的仍然拒绝」。
+2. **首轮 hostlink 的两条 FAIL 都是断言写错**，不是实现错：`frame_wraps_body_with_fcs_and_cr`
+   的期望少写了起始字 4 位（写成 `0002`，实际正文是 `00000002`）；`basics_defaults_and_labels`
+   把 `wait` 写成十进制的 `F`（解析只接受十进制、`0x` 前缀或 `h` 后缀，一位十六进制要写
+   `0xF`）。改断言后 26 条全绿——断言与实现是分开写的，这一点正好证明它们没有互相迁就。
+3. **两处断言抓不到扰动**（扰动脚本第一轮暴露）：`cmode_rejects_bits_and_out_of_range`
+   用 `MaxCModeWords + 1` 断言上限，常量与断言一起漂，把 30 改成 31 依旧绿——改成字面量
+   30 + 单独断言常量值；`driver_cmode_rejects_bit_points` 的位点同时命中 bool 分支，
+   把 `Bit >= 0` 放宽成 `Bit >= 16` 仍绿——补一条「带 `.bit` 却声明 `uint16`」的点，
+   让「位地址」这条分支被单独钉住（否则它会退化成整字读，看着成功、语义错一个量级）。
+   两处补完后重跑对应扰动，7 项全部命中。
+
+扰动 7 项逐项独立验过（改坏 → 只跑相关用例确认 FAIL → 还原，sha256 校验逐字节回到原样）：
+
+| 改坏点 | 命中用例 |
+|---|---|
+| FCS 不把 `@` 算进异或（`text[1..]`） | `hostlink/fcs_xors_ascii_and_pads_to_two_digits` |
+| FA 的响应等待时间写成两位十六进制 | `hostlink/fa_read_request_golden` |
+| C-mode 起始字截成 3 位十进制 | `hostlink/cmode_read_request_golden` |
+| 直连 FINS 头的 ICF 用网关形态 `0x80` | `hostlink/fa_read_request_golden` |
+| C-mode 单帧上限 30 → 31（断言改为字面量后重跑） | `hostlink/cmode_rejects_bits_and_out_of_range` |
+| 窗口规划把空洞也并进同一窗 | `hostlink/driver_fa_does_not_merge_across_gap_or_area` |
+| C-mode 位点检查放宽成 `Bit >= 16`（补字面位点后重跑） | `hostlink/driver_cmode_rejects_bit_points` |
+
+明细见 `protocol-status.md` §2.8.1 与 `implementation-notes.md`。
+
+## 上一轮基线（2026-12-18，欧姆龙 CIP 收口）
 
 本提交的完整实测（工作区干净，load average ≈4–6）：
 

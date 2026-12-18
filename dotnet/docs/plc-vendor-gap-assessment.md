@@ -2,10 +2,10 @@
 
 > 评估对象：[`runtime.thingsgateway.cn/docs/collection/plugins/plc/`](https://runtime.thingsgateway.cn/docs/collection/plugins/plc/)
 > 的「03 数据采集 → 协议插件配置 → PLC 与控制器」章节，**20 个厂商组 / 51 个协议页**（2026-12 快照）。
-> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（26 个协议）。
+> 对照基线：本仓库 `net10-beta`，驱动清单以 `src/Uic.Host/Program.cs` 的 `CreateDaqs` 为准（27 个协议）。
 >
-> 结论先行：**51 页里真正落地的有 22 页（22 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
-> 剩下 27 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
+> 结论先行：**51 页里真正落地的有 24 页（24 个协议/映射各 1 页），2 页是「协议族已在、变体没做」，
+> 剩下 25 页没实现——其中 9 个厂商（11 页）一个字节都没落地。**
 > 其中「同一帧换编码」的变体（汇川 CIP）成本最低，应该在写新厂商
 > 之前先吃掉；「同一帧换软元件表」的变体（基恩士 MC ×2、松下 MC）已随 MC profile 化一次吃完；
 > 「同一份 Modbus 报文换地址表」的四页（台达 / 汇川 / 信捷 / 麦格米特）已按设备标签 `profile` 落地（§3.5）。
@@ -53,7 +53,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 捷太格特 TOYOPUC | 1 | ❌ | — | 计算机链接（TCP，字/位按十六进制） |
 | 罗克韦尔 AB | 6 | ◐ | `ethernet-ip-cip` | DF1 串行、CSP Ethernet（TCP 2222）、CIP `Execute PCCC`（0x1F） |
 | 麦格米特 Megmeet | 1 | ✅ | `modbus-*`（profile: megmeet-mc） | 其余软元件区基址未公布（明确拒绝） |
-| 欧姆龙 Omron | 5 | ◐ | `fins` / `omron-cip` | Host Link（串行 FA/FINS）、Host Link C-Mode |
+| 欧姆龙 Omron | 5 | ✅ | `fins` / `omron-cip` / `omron-hostlink` | — |
 | 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` | A3C、FX Serial 编程口、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
 | 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
@@ -63,13 +63,14 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
 | GE | 1 | ❌ | — | SRTP（TCP 18245） |
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
-| **合计** | **51** | **3 ✅ / 8 ◐ / 9 ❌ 厂商** | | **27 页全缺** |
+| **合计** | **51** | **4 ✅ / 7 ◐ / 9 ❌ 厂商** | | **25 页全缺** |
 
-> 统计口径：**按页**算 ✅ 22 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
+> 统计口径：**按页**算 ✅ 24 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
 > Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Logix CIP、ControlLogix CIP、
-> Micro CIP、欧姆龙 CIP、欧姆龙 Connected CIP、台达 Modbus、汇川 Modbus、信捷 Modbus、麦格米特 Modbus），
-> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 27 页。**按厂商**算倍福 / 台达 / 麦格米特 3 家是 ✅；
-> 汇川 / 基恩士 / AB / 欧姆龙 / 三菱 / 松下 / 西门子 / 信捷 8 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
+> Micro CIP、欧姆龙 CIP、欧姆龙 Connected CIP、欧姆龙 Host Link、欧姆龙 Host Link C-Mode、台达 Modbus、
+> 汇川 Modbus、信捷 Modbus、麦格米特 Modbus），
+> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 25 页。**按厂商**算倍福 / 台达 / 麦格米特 / 欧姆龙 4 家是 ✅；
+> 汇川 / 基恩士 / AB / 三菱 / 松下 / 西门子 / 信捷 7 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
 ### 2.2 页级明细
@@ -102,8 +103,8 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | AB | SLC Ethernet | 旧式 CSP 文件表会话，TCP 2222 | ❌ | — |
 | 麦格米特 | 麦格米特 | Modbus + D/M/X/Y 映射 | ✅ | `modbus-*` + `profile: megmeet-mc`（D/R/M，其余区明确拒绝） |
 | 欧姆龙 | 欧姆龙 FINS | FINS/TCP + FINS/UDP | ✅ | `fins` |
-| 欧姆龙 | 欧姆龙 Host Link | 串行 Host Link FA/FINS | ❌ | — |
-| 欧姆龙 | 欧姆龙 Host Link C-Mode | ASCII RD/RR/RC/RG | ❌ | — |
+| 欧姆龙 | 欧姆龙 Host Link | 串行 Host Link FA/FINS | ✅ | `omron-hostlink` `mode=fins`（FA 帧、直连四字节 FINS 头；串口或 TCP） |
+| 欧姆龙 | 欧姆龙 Host Link C-Mode | ASCII RD/RR/RC/RG | ✅ | `omron-hostlink` `mode=cmode`（RR/RD/WR/WD，CIO/DM；RC/RG 时钟命令明确拒绝） |
 | 欧姆龙 | 欧姆龙 CIP | 非连接式 CIP 标签（NJ/NX） | ✅ | `omron-cip`（`ethernet-ip-cip` 的方言+画像：GVL/POU/裸标签、1000B 读上限、UDT 拒绝） |
 | 欧姆龙 | 欧姆龙 Connected CIP | Class 3 + Large Forward Open(5B) | ✅ | `omron-cip` `transport=connected`（Large Forward Open 5B + SendUnitData） |
 | 三菱 | MC 3E Binary | 3E 二进制，副头 `50 00`/`D0 00` | ✅ | `mitsubishi-mc-3e`（仅 TCP） |
@@ -173,14 +174,19 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 
 ### 3.4 欧姆龙（`fins`）
 
-- **Host Link（串行 FA/FINS）** 与 **Host Link C-Mode** 是两套 ASCII 报文（`@` + 单元号 + 命令 +
-  `*` + FCS + CR），与 FINS 二进制帧无关；C-Mode 的 `RD/RR/RC/RG` 是另一组命令。
+- **Host Link / Host Link C-Mode（✅ 已落地，协议 `omron-hostlink`）**：同一套 ASCII 外壳
+  （`@` + 单元号 + 头代码 + 正文 + FCS + `*CR`）下装两种负载，设备标签 `mode` 选择：`fins`（缺省）
+  走 `FA` 帧，正文是 ASCII hex 化的 FINS 帧，FINS 头是**直连四字节**（ICF=`00`/DA2/SA2/SID），
+  支持全部内存区与位访问；`cmode` 走 `RR/RD/WR/WD`，地址与字数都是 4 位十进制，只有 CIO（0..6143）
+  与 DM（0..9999）的字访问，**没有位命令**（位点在组帧前报 `address_error` 并点名 `mode=fins`）。
+  串口（现场 7 位 + 偶校验 + 9600）或串口服务器转 TCP。证据 `hostlink/*` 27 条。
 - **Omron CIP / Connected CIP（✅ 已落地，协议 `omron-cip`）**：CIP 层与 `ethernet-ip-cip` 高度重叠
   （`Large Forward Open 5B` 已实现），欧姆龙差异只在**地址方言**（`GVL.Var` / 无前缀 / `Program.POU.Var` /
   `Var[n]` / `Var.Member` / `Var.0` 位段）与**单标签字节上限**（读 1000B / 写 1444B），外加 UDT（`DataType.None`）
   与 STRING 明确拒绝、`transport=connected` 走 LargeForwardOpen+SendUnitData。按 dialect+profile 复用整套
    CIP 栈，帧层零改动、驱动/从站直接复用。证据 `omron/*` 21 条。
-- 已明确不做：跨网络层路由（FINS 的 `DNA/DA1/DA2` 多跳）。
+- 已明确不做：跨网络层路由（FINS 的 `DNA/DA1/DA2` 多跳；Host Link 直连 `ICF=00`）、
+  Host Link C-mode 的位命令与 RC/RG 时钟命令、多帧响应拼接。
 
 ### 3.5 Modbus 厂商地址映射（台达 / 汇川 / 信捷 / 麦格米特）—— 已落地
 
@@ -234,11 +240,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
 | **A. 同帧换编码/换表** | 汇川 Connected CIP | 1 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、MC 1E ASCII、Keyence ×2、松下 MC 已按此路径落地；欧姆龙 CIP 的方言+画像复用正是此路径——协议数 25 → 26，帧层零改动） |
-| **B. 简单 ASCII 串行 / 一问一答** | Host Link、Host Link C-Mode、PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、汇川 Computer Link、富士 SPB | 19 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 已按此路径落地） |
+| **B. 简单 ASCII 串行 / 一问一答** | PPI、DF1、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、汇川 Computer Link、富士 SPB | 17 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 与 Host Link 已按此路径落地） |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **29** = 51 − 22 ✅ | |
+| **小计** | | **27** = 51 − 24 ✅ | |
 
 > A 档 1 页的合计工作量，大致等于 B 档里 1 个协议——先做 A 档仍是明显的性价比。
 
@@ -289,7 +295,7 @@ ADS）里，缺口主要在「同一帧的其它编码/其它软元件表」，�
 
 ## 7. 怎么核对这份文档
 
-- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（26 个协议，唯一事实来源）。
+- 驱动清单：`src/Uic.Host/Program.cs` 的 `CreateDaqs`（27 个协议，唯一事实来源）。
 - 页级事实：`/tmp/opencode/tg-plc/*.txt`（51 页正文，`fetch.py` 可重跑；正文抽取只取 `<main>`，
   站点 HTML 约 577 KB，直接看原文会撑爆上下文）。
 - 统计口径：本文的「✅/◐/❌」按页算，厂商汇总表按「该厂商是否有一页落地」算；
