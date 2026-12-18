@@ -41,6 +41,13 @@ public static class McProtocols
     public const string Mitsubishi1c = "mitsubishi-1c";
 
     /// <summary>
+    /// 汇川计算机链接（H1U/H2U/H3U 串行从站）。与 <see cref="Mitsubishi1c"/> 同一套帧体，
+    /// 差异是软元件表（<c>X/Y</c> 八进制、位 <c>T/C</c> 用裸字母）、站号 <c>00</c>–<c>0F</c>
+    /// 与缺省格式 4，见 <see cref="Mc1cProfiles.Inovance"/>。
+    /// </summary>
+    public const string InovanceComputerLink = "inovance-computer-link";
+
+    /// <summary>
     /// iQ-R 的 4E 二进制帧（副头带序号、设备号 4 字节、设备码 2 字节、子命令 <c>0002/0003</c>）。
     /// 本实现是 iQ-R 方言；Q/L 的 4E（子命令 <c>0000/0001</c>、3 字节设备号 + 1 字节码）不支持。
     /// </summary>
@@ -55,7 +62,8 @@ public static class McProtocols
         (PanasonicBinary, new McDialect(McProfiles.Panasonic, McEncoding.Binary)),
         (MitsubishiA1e, new McDialect(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E)),
         (MitsubishiA1eAscii, new McDialect(Mc1eProfiles.Melsec, McEncoding.Ascii, McFrameKind.A1E)),
-        (Mitsubishi1c, new McDialect(Mc1cProfiles.Melsec, McEncoding.Binary, McFrameKind.Mc1C)),
+        (Mitsubishi1c, new McDialect(Mc1cProfiles.Melsec.Profile, McEncoding.Binary, McFrameKind.Mc1C)),
+        (InovanceComputerLink, new McDialect(Mc1cProfiles.Inovance.Profile, McEncoding.Binary, McFrameKind.Mc1C)),
         (MitsubishiMc4e, new McDialect(McProfiles.Melsec, McEncoding.Binary, McFrameKind.R4E)),
     };
 

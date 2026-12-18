@@ -28,35 +28,67 @@ namespace Uic.Codec.Mitsubishi;
 /// 站参数借用 <see cref="McStation"/>：1C 用 <c>Station</c>/<c>Pc</c> 表示站号/PC 号，
 /// 用 <c>MonitorTimer</c> 表示**消息等待**（0–15，单位 10 ms，p.345），
 /// <c>Network</c> 与 <c>IoModule</c> 必须为 0（1C 没有网络号，p.52）。
+///
+/// 帧体只此一份：厂商差异全在 <see cref="Table"/>（软元件名、线上码、编号基数、站号上限）。
+/// 三菱 ACPU 与汇川 H1U/H2U/H3U 的计算机链接是同一套控制码与和校验，换表即可换厂商。
 /// </summary>
 public sealed class Mc1cCodec : IMcCodec
 {
-    private static readonly Mc1cCodec Format1Instance = new(Mc1cFormat.Format1);
-    private static readonly Mc1cCodec Format4Instance = new(Mc1cFormat.Format4);
+    private static readonly Mc1cCodec MelsecFormat1 = new(Mc1cFormat.Format1, Mc1cProfiles.Melsec);
+    private static readonly Mc1cCodec MelsecFormat4 = new(Mc1cFormat.Format4, Mc1cProfiles.Melsec);
 
     /// <summary>格式 1 的实例（从站默认 / 向后兼容）。</summary>
-    public static Mc1cCodec Instance => Format1Instance;
+    public static Mc1cCodec Instance => MelsecFormat1;
 
     /// <summary>
     /// 按消息封装格式取实例。格式 1 与格式 4 只差尾部 <c>CR LF</c>，报文体/软元件表/
     /// 和校验范围完全相同，所以是同一个 codec 的两种配置，而不是两个 codec。
     /// </summary>
-    public static Mc1cCodec For(Mc1cFormat format) => format switch
-    {
-        Mc1cFormat.Format1 => Format1Instance,
-        Mc1cFormat.Format4 => Format4Instance,
-        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "unsupported 1C frame format"),
-    };
+    public static Mc1cCodec For(Mc1cFormat format) => For(format, Mc1cProfiles.Melsec);
 
-    private Mc1cCodec(Mc1cFormat format) => Format = format;
+    /// <summary>
+    /// 按「消息封装格式 + 厂商 1C 表」取实例。三菱的两个格式是常驻单例（历史调用点按引用
+    /// 比较）；其余表每次构造一个——codec 无状态，换来的是「表」这一唯一可变维度不必缓存。
+    /// </summary>
+    public static Mc1cCodec For(Mc1cFormat format, Mc1cDeviceTable? table)
+    {
+        table ??= Mc1cProfiles.Melsec;
+
+        if (ReferenceEquals(table, Mc1cProfiles.Melsec))
+            return format switch
+            {
+                Mc1cFormat.Format1 => MelsecFormat1,
+                Mc1cFormat.Format4 => MelsecFormat4,
+                _ => throw new ArgumentOutOfRangeException(
+                    nameof(format), format, "unsupported 1C frame format"),
+            };
+
+        GuardFormat(format);
+        return new Mc1cCodec(format, table);
+    }
+
+    private static void GuardFormat(Mc1cFormat format)
+    {
+        if (format is not (Mc1cFormat.Format1 or Mc1cFormat.Format4))
+            throw new ArgumentOutOfRangeException(nameof(format), format, "unsupported 1C frame format");
+    }
+
+    private Mc1cCodec(Mc1cFormat format, Mc1cDeviceTable table)
+    {
+        Format = format;
+        Table = table;
+    }
 
     /// <summary>消息封装格式（格式 1 / 格式 4）。</summary>
     public Mc1cFormat Format { get; }
 
+    /// <summary>厂商 1C 表：软元件名、编号基数、站号上限。</summary>
+    public Mc1cDeviceTable Table { get; }
+
     /// <summary>1C 没有二进制/ASCII 之分；这一维只为让 <see cref="McDialect"/> 有值。</summary>
     public McEncoding Encoding => McEncoding.Binary;
 
-    public string Protocol => McProtocols.Mitsubishi1c;
+    public string Protocol => Table.Protocol;
 
     /// <summary>只读控制码 1 字节：回包剩余长度由控制码 + 请求点数决定。</summary>
     public int HeaderLength => 1;
@@ -113,6 +145,14 @@ public sealed class Mc1cCodec : IMcCodec
                 $"(10 ms units), got network {station.Network}, I/O {station.IoModule}, " +
                 $"wait {station.MonitorTimer}");
 
+        // 站号字段只有 2 位十六进制，但「合法站号」是厂商口径：三菱 00–1F、汇川 00–0F。
+        // 越界时写出去的是别人的站号，回包会被当成本站的（1C 没有事务号）。
+        if (station.Station > Table.MaxStation)
+            throw new DriverException(ErrorKind.Internal, protocol, "encode",
+                $"station {station.Station} is outside 0..{Table.MaxStation} " +
+                $"({Table.Profile.Name} computer link); the frame has a 2-digit station field, " +
+                "but the station must still match the PLC setting");
+
         var number = NumberFormat(device, protocol);
         var text = new StringBuilder(64);
         var write = Mc1cConstants.IsWriteCommand(command);
@@ -123,9 +163,7 @@ public sealed class Mc1cCodec : IMcCodec
         text.Append(command);
         text.Append(station.MonitorTimer.ToString("X1", CultureInfo.InvariantCulture));
         text.Append(DeviceCodeText(device.Code));
-        text.Append(offset.ToString(
-            number.Base == McNumberBase.Hexadecimal ? "X" + number.Digits : "D" + number.Digits,
-            CultureInfo.InvariantCulture));
+        text.Append(number.Format(offset));
         text.Append(Mc1cConstants.EncodePointCount(count));
 
         // 只有写请求带数据。读请求的数据区到点数就结束——在这里无条件拼 data
@@ -157,11 +195,12 @@ public sealed class Mc1cCodec : IMcCodec
         ? new string(new[] { (char)(code >> 8), (char)(code & 0xFF) })
         : ((char)code).ToString();
 
-    private static Mc1cNumber NumberFormat(McDeviceInfo device, string protocol)
-        => Mc1cProfiles.TryGetNumber(device.Name, out var number)
+    private Mc1cNumber NumberFormat(McDeviceInfo device, string protocol)
+        => Table.TryGetNumber(device.Name, out var number)
             ? number
             : throw new DriverException(ErrorKind.Internal, protocol, "encode",
-                $"{device.Name}: the ACPU common command table has no number format for this device");
+                $"{device.Name}: the {Table.Profile.Name} computer link table has no number format " +
+                "for this device");
 
     /// <summary>
     /// 二进制规范字节 → ASCII 数据字符：字每字 4 字符高位在前，位每点 1 字符。

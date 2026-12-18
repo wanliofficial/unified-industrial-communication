@@ -411,7 +411,7 @@ internal static partial class Program
             new MitsubishiFactory(McProfiles.Panasonic, McEncoding.Binary),
             new MitsubishiFactory(Mc1eProfiles.Melsec, McEncoding.Binary, McFrameKind.A1E),
             new MitsubishiFactory(Mc1eProfiles.Melsec, McEncoding.Ascii, McFrameKind.A1E),
-            new MitsubishiFactory(Mc1cProfiles.Melsec, McEncoding.Binary, McFrameKind.Mc1C),
+            new MitsubishiFactory(Mc1cProfiles.Melsec.Profile, McEncoding.Binary, McFrameKind.Mc1C),
             new MitsubishiFactory(McProfiles.Melsec, McEncoding.Binary, McFrameKind.R4E));
         daqs.Register(new EipCipFactory());
         daqs.Register(new OmronCipFactory());

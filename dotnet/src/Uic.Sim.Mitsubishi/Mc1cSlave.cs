@@ -23,8 +23,9 @@ public static class Mc1cSlaveHandler
                                     Mc1cConstants.CommandLength + Mc1cConstants.MessageWaitLength;
 
     public static byte[]? Handle(McSlaveModel model, ReadOnlySpan<byte> request,
-        Mc1cFormat format = Mc1cFormat.Format1)
+        Mc1cFormat format = Mc1cFormat.Format1, Mc1cDeviceTable? table = null)
     {
+        table ??= Mc1cProfiles.Melsec;
         // 首字节不是 ENQ：不是本协议的帧，后面的偏移全不可信，直接断链。
         if (request.Length < 1 || request[0] != Mc1cConstants.Enq) return null;
 
@@ -52,7 +53,8 @@ public static class Mc1cSlaveHandler
         var at = RouteLength;
 
         // 软元件码 1 字符（定时器/计数器 2 字符），编号 4 位（定时器/计数器 3 位）。
-        if (!TryReadDevice(body, at, out var device, out var offset, out var dataStart)) return null;
+        if (!TryReadDevice(body, at, table, out var device, out var offset, out var dataStart))
+            return null;
 
         if (dataStart + Mc1cConstants.PointCountLength > body.Length) return null;
 
@@ -78,7 +80,7 @@ public static class Mc1cSlaveHandler
 
         var payload = write
             ? Mc1cCodec.TextToData(Encoding.ASCII.GetBytes(data), count, bits,
-                McProtocols.Mitsubishi1c, "write")
+                table.Protocol, "write")
             : ReadOnlySpan<byte>.Empty;
 
         var result = McSlaveHandler.Execute(
@@ -100,7 +102,8 @@ public static class Mc1cSlaveHandler
     /// 先按 2 字符试（<c>TS/TC/CS/CC/TN/CN</c>），不中再按 1 字符。
     /// </summary>
     private static bool TryReadDevice(
-        string body, int at, out McDeviceInfo device, out int offset, out int dataStart)
+        string body, int at, Mc1cDeviceTable table,
+        out McDeviceInfo device, out int offset, out int dataStart)
     {
         device = default;
         offset = 0;
@@ -112,9 +115,9 @@ public static class Mc1cSlaveHandler
         if (at + 2 <= body.Length)
         {
             var two = body.Substring(at, 2);
-            if (Mc1cProfiles.TryGetNumber(two, out var number2) && number2.Digits == 3 &&
+            if (table.TryGetNumber(two, out var number2) && number2.Digits == 3 &&
                 TryNumber(body, at + 2, number2, out offset) &&
-                Mc1cProfiles.Melsec.TryResolve(two, out device))
+                table.TryResolve(two, out device))
             {
                 dataStart = at + 2 + number2.Digits;
                 return true;
@@ -122,9 +125,9 @@ public static class Mc1cSlaveHandler
         }
 
         var one = body[at].ToString();
-        if (!Mc1cProfiles.TryGetNumber(one, out var number) || number.Digits != 4) return false;
+        if (!table.TryGetNumber(one, out var number) || number.Digits != 4) return false;
         if (!TryNumber(body, at + 1, number, out offset)) return false;
-        if (!Mc1cProfiles.Melsec.TryResolve(one, out device)) return false;
+        if (!table.TryResolve(one, out device)) return false;
 
         dataStart = at + 1 + number.Digits;
         return true;
@@ -135,12 +138,8 @@ public static class Mc1cSlaveHandler
         offset = 0;
         if (at + number.Digits > body.Length) return false;
 
-        var text = body.AsSpan(at, number.Digits);
-        var style = number.Base == McNumberBase.Hexadecimal
-            ? System.Globalization.NumberStyles.AllowHexSpecifier
-            : System.Globalization.NumberStyles.None;
-
-        return int.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out offset);
+        // 基数由表决定（三菱 X/Y 十六进制、汇川 X/Y 八进制），与主站共用同一份口径。
+        return number.TryParse(body.AsSpan(at, number.Digits), out offset);
     }
 
     /// <summary>写响应：<c>ACK</c> + 站号 + PC 号（5 字节，无和校验；格式 4 再加 <c>CR LF</c>）。</summary>
@@ -183,17 +182,23 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
 
-    public Mc1cStreamSlave(Stream stream, McSlaveModel model, Mc1cFormat format = Mc1cFormat.Format1)
+    public Mc1cStreamSlave(
+        Stream stream, McSlaveModel model, Mc1cFormat format = Mc1cFormat.Format1,
+        Mc1cDeviceTable? table = null)
     {
         _stream = stream;
         _model = model;
         Format = format;
+        Table = table ?? Mc1cProfiles.Melsec;
     }
 
     public McSlaveModel Model => _model;
 
     /// <summary>消息封装格式（格式 1 / 格式 4）。格式 4 的请求与响应都带尾部 <c>CR LF</c>。</summary>
     public Mc1cFormat Format { get; }
+
+    /// <summary>从站说的那家软元件表（决定编号基数与软元件码）。</summary>
+    public Mc1cDeviceTable Table { get; }
 
     public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
 
@@ -214,7 +219,7 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
                 while (TryTakeFrame(buffer.AsSpan(0, filled), out var frameLength))
                 {
                     var frame = buffer.AsSpan(0, frameLength).ToArray();
-                    var response = Mc1cSlaveHandler.Handle(_model, frame, Format);
+                    var response = Mc1cSlaveHandler.Handle(_model, frame, Format, Table);
                     if (response is null) return; // 不能服务：断开（与 Handle1e 同一条约定）
 
                     await _stream.WriteAsync(response, token).ConfigureAwait(false);
@@ -256,7 +261,7 @@ public sealed class Mc1cStreamSlave : IAsyncDisposable
 
         var at = 1 + route;
         var timerCounter = buffer.Length >= at + 2 &&
-                           Mc1cProfiles.TryGetNumber(Encoding.ASCII.GetString(buffer.Slice(at, 2)), out var two) &&
+                           Table.TryGetNumber(Encoding.ASCII.GetString(buffer.Slice(at, 2)), out var two) &&
                            two.Digits == 3;
 
         at += timerCounter ? 2 : 1;
