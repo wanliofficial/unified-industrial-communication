@@ -9,6 +9,7 @@ using Uic.Driver.EipCip;
 using Uic.Driver.Modbus;
 using Uic.Driver.Bacnet;
 using Uic.Driver.Fins;
+using Uic.Driver.HostLink;
 using Uic.Driver.Ads;
 using Uic.Driver.Iec104;
 using Uic.Driver.Mqtt;
@@ -416,6 +417,7 @@ internal static partial class Program
         daqs.Register(new OmronCipFactory());
         daqs.Register(new BacnetFactory());
         daqs.Register(new FinsFactory());
+        daqs.Register(new HostLinkFactory());
         daqs.Register(new AdsFactory());
         daqs.Register(new Iec104Factory());
         daqs.Register(new OpcUaFactory(dataDir, logs));

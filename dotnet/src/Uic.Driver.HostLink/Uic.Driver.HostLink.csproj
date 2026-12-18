@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Uic.Driver.HostLink</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Uic.Domain\Uic.Domain.csproj" />
+    <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
+    <ProjectReference Include="..\Uic.Codec.Fins\Uic.Codec.Fins.csproj" />
+    <ProjectReference Include="..\Uic.Codec.HostLink\Uic.Codec.HostLink.csproj" />
+    <ProjectReference Include="..\Uic.Transport\Uic.Transport.csproj" />
+    <ProjectReference Include="..\Uic.Snet.Model\Uic.Snet.Model.csproj" />
+    <ProjectReference Include="..\Uic.Snet.Core\Uic.Snet.Core.csproj" />
+  </ItemGroup>
+</Project>
