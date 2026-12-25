@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Uic.Sim.Ppi</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Uic.Domain\Uic.Domain.csproj" />
+    <ProjectReference Include="..\Uic.Driver\Uic.Driver.csproj" />
+    <ProjectReference Include="..\Uic.Codec.Ppi\Uic.Codec.Ppi.csproj" />
+    <!-- PPI 的作业就是 S7 作业：从站内存模型与 S7 读写处理直接复用 Uic.Sim.S7。 -->
+    <ProjectReference Include="..\Uic.Sim.S7\Uic.Sim.S7.csproj" />
+  </ItemGroup>
+</Project>

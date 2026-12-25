@@ -23,6 +23,11 @@ public sealed class S7SlaveModel
     private readonly byte[] _outputs = new byte[AreaSize];
     private readonly byte[] _flags = new byte[AreaSize];
 
+    // S7-200 特有的模拟量区（AI=0x06 / AQ=0x07，字访问）。S7-300/400 没有这两个区，
+    // 所以 S7Constants 里没有对应常量；PPI 的从站用例需要它们，故在这里一并建模。
+    private readonly byte[] _analogInputs = new byte[AreaSize];
+    private readonly byte[] _analogOutputs = new byte[AreaSize];
+
     /// <summary>已处理的请求数。用例用它断言「确实发过帧」。</summary>
     public int RequestCount;
 
@@ -37,14 +42,26 @@ public sealed class S7SlaveModel
     public byte[] Outputs => _outputs;
     public byte[] Flags => _flags;
 
+    /// <summary>S7-200 的 AIW 区（区码 0x06）。</summary>
+    public byte[] AnalogInputs => _analogInputs;
+
+    /// <summary>S7-200 的 AQW 区（区码 0x07）。</summary>
+    public byte[] AnalogOutputs => _analogOutputs;
+
     internal byte[]? Area(byte area, int db) => area switch
     {
         S7Constants.AreaDataBlock => DataBlock(db),
         S7Constants.AreaInput => _inputs,
         S7Constants.AreaOutput => _outputs,
         S7Constants.AreaFlag => _flags,
+        AnalogInputArea => _analogInputs,
+        AnalogOutputArea => _analogOutputs,
         _ => null,
     };
+
+    // S7-200 的模拟量区码（与 PpiConstants.AreaAnalogIn/AnalogOut 同值）。
+    private const byte AnalogInputArea = 0x06;
+    private const byte AnalogOutputArea = 0x07;
 
     public void SeedDataBlock(int db, int offset, params byte[] values)
     {

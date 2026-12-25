@@ -70,6 +70,8 @@
     <ProjectReference Include="..\..\src\Uic.Codec.Ppi\Uic.Codec.Ppi.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Df1\Uic.Driver.Df1.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.Df1\Uic.Sim.Df1.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Driver.Ppi\Uic.Driver.Ppi.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Sim.Ppi\Uic.Sim.Ppi.csproj" />
     <ProjectReference Include="..\..\src\Uic.Engine\Uic.Engine.csproj" />
     <ProjectReference Include="..\..\src\Uic.Outbox\Uic.Outbox.csproj" />
     <ProjectReference Include="..\..\src\Uic.Config\Uic.Config.csproj" />
