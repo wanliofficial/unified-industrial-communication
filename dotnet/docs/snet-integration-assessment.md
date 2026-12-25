@@ -12,7 +12,7 @@
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
 > `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
 > 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E、欧姆龙 CIP、Host Link、汇川 Computer Link
-> 与 AB DF1 落地，现为 29 个，见下条）。
+> 与 AB DF1 落地，现为 30 个，见下条）。
 >
 > **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
 > 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
@@ -85,6 +85,13 @@
 > 数据区按 `DCBA` 整段反转（SLC 只有一种线上口径，忽略点位 `byteOrder`）；串口或串口服务器转 TCP。
 > 半双工轮询（PLC-5、SLC 5/01/5/02）与 CSP、CIP `Execute PCCC` 明确不做。证据 `df1/*` 21 条
 > （codec 15 + pty/TCP 回环 6）——「AB DF1 串行」页由 ❌ 转 ✅。
+>
+> **B 档（2026-12）**：西门子 PPI（`siemens-ppi`）落地，协议数 29 → 30。S7-200 的 PPI 编程口
+> （RS-485 / 串口服务器）：链路层 `68 LE LER 68 DA SA FC [S7 作业] FCS 16`，`LE = LER = 整帧 − 6`，
+> `FCS` 是 `DA…末数据字节` 的**累加和 mod 256**；两段式事务（作业 → `E5` → 确认 → 数据帧，也兼容
+> 一阶段从站）；应用层复用 `Uic.Codec.S7`，V = area `0x84` + DB1、I/Q/M = `0x81/0x82/0x83`、
+> AI/AQ = `0x06/0x07`（只字）。多主令牌环、STOP/RUN、密码读取、`SM`/`S`/`T`/`C`/`HC` 明确不做。
+> 证据 `ppi/*` 33 条（codec 21 + pty/TCP 回环 12）——「西门子 PPI」页由 ❌ 转 ✅，西门子 3 页全绿。
 
 ## 1. 两套驱动模型对不上的地方
 
@@ -101,7 +108,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（29 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（30 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -113,6 +120,7 @@
 | `modbus-ascii-over-tcp` | Master | tcp | register, file | 自研，ASCII 帧（`:`/LRC/CRLF）走 TCP 流 |
 | `s7` | Master | tcp | register（symbol 部分） | 自研，符号寻址 0xB2 / S7Plus / TPDU 切片 |
 | `siemens-fetch-write` | Master | tcp | register（`db<N>`/`m`/`i`/`q`） | 自研，S5 协议族的 16 字节定长头（普通 TCP，无 TPKT/COTP、无握手、无帧序号）；ORG 01–04，DB 长度按字、M/I/Q 按字节；老 S7-300/400 + CP343-1/CP443-1 的唯一接法 |
+| `siemens-ppi` | Master | serial, tcp | register（`v`/`m`/`i`/`q`/`aiw`/`aqw`） | 自研，S7-200 的 PPI 链路层（`68 LE LER 68 DA SA FC … FCS 16`，累加和 FCS、两段式事务）复用 `Uic.Codec.S7` 应用层；V = area `0x84` + DB1、I/Q/M = `0x81/0x82/0x83`、AI/AQ = `0x06/0x07`（只字）；串口或串口服务器转 TCP |
 | `mitsubishi-mc-3e` | Master | tcp | register（软元件名） | 自研，3E 二进制帧；字/位软元件批量读写 + `D:n.bit`，黄金帧 + 内置从站回环 |
 | `mitsubishi-mc-3e-ascii` | Master | tcp | register（软元件名） | 自研，同一套 3E 命令的 ASCII 表示（`IMcCodec` 换编码，窗口/解码零改动）；两个 sim 端口共用一份内存 |
 | `keyence-mc-3e` | Master | tcp | register（软元件名） | 自研，同帧层换 KEYENCE 表（17 项，KV 手册子集）；工程名 `EM`/`FM` 不做别名 |
@@ -133,9 +141,9 @@
 | `mqtt` | Master（南向） | tcp | symbol | 主题过滤器 + JSON 字段提取 |
 | `virtual` | Both | none | register, symbol | 波形模拟 |
 
-> 内置从站（仅仿真，用于回环）：`modbus`(TCP)、`s7`（含 Fetch/Write）、`mitsubishi`(MC 3E；回环另含 1E/1C/4E)、`bacnet`、`fins`、`ads`、`iec104`。
+> 内置从站（仅仿真，用于回环）：`modbus`(TCP)、`s7`（含 Fetch/Write）、`ppi`、`mitsubishi`(MC 3E；回环另含 1E/1C/4E)、`bacnet`、`fins`、`ads`、`iec104`。
 
-**关键**：Modbus / S7 / Fetch/Write / MC 3E/4E / EtherNet-IP CIP / FINS / ADS / BACnet / IEC 104 都是自研、逐字节黄金帧 + 主站↔从站回环验证过的。这些块和 Snet **直接重叠**，没有理由换——Snet 不会比你的验证更可信。
+**关键**：Modbus / S7 / Fetch/Write / PPI / MC 3E/4E / EtherNet-IP CIP / FINS / ADS / BACnet / IEC 104 都是自研、逐字节黄金帧 + 主站↔从站回环验证过的。这些块和 Snet **直接重叠**，没有理由换——Snet 不会比你的验证更可信。
 
 ## 3. Snet 全协议清单 vs 你的缺口
 
@@ -144,7 +152,7 @@
 | Snet 包 | 与你现有 | 结论 |
 |---|---|---|
 | `Snet.Modbus` | modbus-tcp/udp/rtu/ascii + over-tcp 变体 | 重叠，保留自研（传输×分帧两维已补齐） |
-| `Snet.Siemens` | s7 | 重叠，保留自研（S7comm 走 ISO-on-TCP；Fetch/Write 已另行自研，见 §3.2） |
+| `Snet.Siemens` | s7 | 重叠，保留自研（S7comm 走 ISO-on-TCP；Fetch/Write 与 PPI 已另行自研，见 §3.2） |
 | `Snet.Opc` | opcua | 重叠，你南向已用官方栈 |
 
 ### 3.2 真正的增量（尚未实现的部分）
@@ -155,7 +163,7 @@
 | Snet 包 | 协议 | 你当前 | 桥接难度 / 备注 |
 |---|---|---|---|
 | `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制/ASCII、计算机链接 1C 与 iQ-R 4E | 低-中：只剩 UDP 与 Q/L 的 4E、FX 串行、A1E/A3C/A4C 等变体 |
-| `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 + Fetch/Write 主站 | 中：缺 S7-200 的 PPI、S7Plus（1200/1500 优化协议）；FetchWrite 已补齐（`siemens-fetch-write`，证据 `fetchwrite/*` 50 条） |
+| `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 + Fetch/Write 主站 + PPI 主站 | 中：FetchWrite / PPI 已补齐（`siemens-fetch-write` 证据 `fetchwrite/*` 50 条、`siemens-ppi` 证据 `ppi/*` 33 条）；缺 S7Plus（1200/1500 优化协议，明确不做） |
 | `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址）+ DF1 全双工（`ab-df1`） | 中：DF1 串行已补齐；CSP Ethernet、CIP `Execute PCCC` 仍需补 |
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP）、CIP（`omron-cip`，NJ/NX）与 Host Link（`omron-hostlink`，FA/C-Mode） | ✅ 已补齐（Host Link 两种负载、CIP、FINS） |
 | `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 主站 | ✅ 已补齐（三变体均有用例） |
@@ -189,7 +197,7 @@
 
 | 类别 | Snet 厂商/协议 | 状态 | 尚缺 |
 |---|---|---|---|
-| 欧美 PLC | 西门子 Siemens | ◐ | PPI/PPIOverTcp、S7Plus（FetchWrite 已落：`siemens-fetch-write`） |
+| 欧美 PLC | 西门子 Siemens | ✅ | （S7 + Fetch/Write + PPI 全落；S7Plus 为明确的非目标，见 `protocol-status.md`） |
 | 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | DF1 全双工已补齐（`ab-df1`）；CSP Ethernet、CIP `Execute PCCC` 仍需补 |
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
@@ -220,14 +228,14 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 29 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 30 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上，其中欧姆龙一页不少（FINS + Host Link FA/C-Mode + CIP 两种传输），
-> 三菱/基恩士/松下/西门子/罗克韦尔仍缺变体，其余厂商仍缺；
-> 变体级缺口集中在已覆盖的 5 个厂商（西门子/三菱/罗克韦尔/基恩士/松下）——
+> 三菱/基恩士/松下/罗克韦尔仍缺变体，西门子 3 页全绿，其余厂商仍缺；
+> 变体级缺口集中在已覆盖的 4 个厂商（三菱/罗克韦尔/基恩士/松下）——
 > Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E（二进制 + ASCII）、计算机链接 1C（FX Links 格式 1/4）、
-> 西门子 Fetch/Write、iQ-R 4E（MC R Binary）、欧姆龙 CIP（非连接式 + 连接式）、欧姆龙 Host Link（FA + C-Mode）、
+> 西门子 Fetch/Write 与 PPI、iQ-R 4E（MC R Binary）、欧姆龙 CIP（非连接式 + 连接式）、欧姆龙 Host Link（FA + C-Mode）、
 > Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口
-> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link/汇川 Computer Link/AB DF1 是新协议名，故协议数 29；`profile` 仍只是设备标签）。
+> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link/汇川 Computer Link/AB DF1/西门子 PPI 是新协议名，故协议数 30；`profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：

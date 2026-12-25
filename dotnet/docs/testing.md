@@ -19,7 +19,54 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-25，AB DF1 收口）
+## 当前全量基线（2026-12-25，西门子 PPI 收口）
+
+本提交的完整实测（工作区干净，load average ≈4–6、多轮复核一致）：
+
+```
+无 --opcua  1190 passed, 0 failed, 5 skipped · 188.4 s
+--opcua     1195 passed, 0 failed, 0 skipped · 202.8 s
+```
+
+两组全量都是 0 failed。本轮（+33 条）是**纯增量**：注册第 30 个协议 `siemens-ppi`
+（西门子 S7-200 的 PPI 编程口，RS-485 / 串口服务器），**协议数 29 → 30**
+（`contract/*` 的断言随之改）。
+
+PPI 是新协议名、新链路层 codec（`Uic.Codec.Ppi`）+ 新驱动（`Uic.Driver.Ppi`）+ 新内置从站
+（`Uic.Sim.Ppi`），但**应用层复用 `Uic.Codec.S7`**（`S7Read`/`S7Write` 组帧解析），PPI 只加
+链路层与地址入口。链路层 `68 LE LER 68 DA SA FC [S7 作业] FCS 16`：`LE = LER = 整帧 − 6`，
+`FCS` 是 `DA…末数据字节` 的**累加和 mod 256**（不是异或），`DA` = 从站 PPI 地址、`SA` = 主站地址，
+外层 `FC` 读 `6C` / 写 `7C` / 从站数据 `08` / 主站确认 `5C`，短帧 `10 DA SA 5C FCS 16` 只做确认，
+从站另有单字节 `E5`/`F9`。两段式事务（作业 → `E5` → 确认 → 数据帧 / `E5`），也兼容直接回数据帧的
+一阶段从站（按首字节分流）。地址：V = area `0x84` + **DB1**、I/Q/M = `0x81/0x82/0x83`（DB0）、
+AI/AQ = `0x06/0x07`（只字）。数据区大端、尊重点位 `byteOrder`（VD 的 float 常配 `CDAB`）。
+
+用例分布：codec 21 条（读 VB100 / VW100 / M10.0 黄金帧 + 读响应 + 写帧 + 确认帧 + FCS 是累加和而非
+异或 + `LE` 覆盖 + 坏 FCS/ED/长度拒绝 + `E5`/`F9` 单字节 + 地址映射 V→DB1/M/I/Q/AI/AQ + 表外区与
+bit 8–15 拒绝 + 与 `Uic.Codec.S7` 项编码逐字节一致 + 两段式步骤顺序 + 常量）；回环 12 条（pty 读
+VW100、写 VB100 读回、VD100 float、M10.0 只清目标位、I0.0 读 / Q0.0 写 + 写输入被拒、AIW0、208 字节
+边界且 210 拒绝不发帧、两段式/一阶段从站首字节 `E5` vs `68`、一阶段端到端、TCP 串口服务器形态、
+探活）。内置从站不进 `uic sim`（没有串口监听），只在 pty / TCP 回环里跑。
+
+golden 帧（独立 Python 复算逐字节对齐）：读 VB100 =
+`68 1B 1B 68 02 00 6C 32 01 00 00 00 00 00 0E 00 00 04 01 12 0A 10 02 00 01 00 01 84 00 03 20 8B 16`、
+确认帧 `10 02 00 5C 5E 16`、读响应 VW0 = `68 17 17 68 00 02 08 …04 01 FF 04 00 10 FF FF 5D 16`、
+写 VB100 = `12` 的作业帧 `68 20 20 68 02 00 7C … 04 00 08 12 BF 16`。
+
+### 本轮扰动验证（3 项）
+
+逐项独立验过：改坏 → 只跑相关用例确认 FAIL → 还原，改动文件 sha256 逐字节回到原样。
+
+| 改坏点 | 命中用例 | 现象 |
+|---|---|---|
+| 确认帧 `DA`/`SA` 写反（从站现在校验确认帧的 DA 与 FCS） | `ppi/pty_read_vw` | 从站丢弃确认帧、不回数据帧，读超时 |
+| 读上限 `>` 改 `>=` | `ppi/read_limit_boundary` | 208 字节被判超限、`DataTypeError` |
+| 从站强制两段式（忽略 `twoPhase:false`） | `ppi/slave_one_phase_starts_with_data` | 期望首字节 `68`、得 `E5`（229） |
+
+（另有一次开发中真实抓到的 bug：`PpiFrame.Encode` 的 `LE` 曾多算 2 字节、`PpiStreamSlave` 的写
+确认曾回数据帧而不是 `E5`——都是先 FAIL 后修，已计入上面的 codec 与回环用例。）
+
+## 上一轮基线（2026-12-25，AB DF1 收口）
 
 本提交的完整实测（工作区干净，load average ≈ 高值、多轮复核一致）：
 
@@ -1104,6 +1151,7 @@ NFR 的门槛是 120 s，压测用例、PBKDF2 派生与 TLS 握手是主要开�
 | `loopback/*` | 20 | Modbus 主站 ↔ 内置从站的真实链路；含**指向未监听端口的真实连接拒绝**（`SocketException` → `comm_error`、可重试、消息带出端点、且立即返回而不是等到 `connectTimeout`）；**写超时折成逐条 `timeout` 质量而不是抛异常**（`write_to_silent_slave_times_out`：向只 accept、永不回包的从站写入 → `ok=false`、`Quality.Timeout`——写入三态 `ok`/`disabled`/`timeout` 里前两态已有用例（写后回读、写只读区），但超时这态此前零断言，`silent_slave_times_out` 只测了读；驱动若把传输层的 `DriverException.Timeout` 直接往上抛，调用方拿到的是异常而不是带 `timeout` 质量的结果，前端无法逐点显示「这台从站慢了」；非空验证把 Modbus 驱动 `catch (DriverException)` 里的 `QualityMap.From(ex.Kind)` 改成 `Quality.Bad` → FAIL `expected <Timeout>, got <Bad>`，恢复后 2.6 s PASS）；**TCP 事务号校验**（`wrong_transaction_is_rejected`：`protocol-status.md` 承诺「事务号不匹配直接丢弃（防止把上一次超时的迟到响应当成新结果）」，但分片用例只主动回显事务号、从没让事务号不匹配过——用原始 `TcpListener` 回一个**值完全合法、只有事务号不对**的响应（探活读保持寄存器 0、数量 1，回单寄存器值 10 本可完美解码成 Good），断言 `ProbeAsync` 抛 `DriverException` 且 `Kind=Protocol`、消息点名 `transaction mismatch`；这正是「只看值不看事务号」的实现在线上最危险的后果——一次超时后的迟到响应被下一次读吞掉、值看起来对其实张冠李戴；非空验证把 `TcpFraming.RoundTripAsync` 的 `if (gotTx != tx)` 改成 `if (false && gotTx != tx)` → 该响应被当成 10 读成功、用例 FAIL `must not be accepted`，恢复后 215 ms PASS）；**FC21 超出定型长度被拒**（`file_record_write_past_length_is_rejected`：`protocol-status.md` §2.2 明写「FC21 首次写入定型记录长度，之后只允许写前一段，超出长度回 02」，从站 `TryWriteFileRecord` 也是这么实现的，但唯一那条文件记录回环 `file_record_read_and_write_round_trip` 只写记录**内部**的前两段、长度足够，从不越过定型长度——「超出 → 02」这半条分支此前零断言，把 `values.Length > existing.Length` 那道判断删掉、写入会被静默接受用例照常全绿；允许「写多长就长多长」的后果是同一记录在不同时刻长度不一、回读按点位声明的长度取到错位的一段（值看着是合法数字、实为静默错位），比直接失败难查。用一条定型为 2 寄存器、却声明 4 寄存器的点位写过去，断言逐点 `ok=false` + `Quality.AddressError`（02 是地址类错误、落 `address_error`，与 03 非法值走协议类要区分开；1c 起地址错同样按 `retries` 重试并计入熔断）+ 记录长度仍为 2 + 已有寄存器值未被改动。四条断言**各做扰动**：接受增长 → FAIL `not ok`；只增长记录但仍回 02 → FAIL `expected <2>, got <4>`；先污染再拒 → FAIL `expected <100>, got <7>`；把 02 改 03 → FAIL `expected <AddressError>, got <Bad>`，各自独立、恢复后 152 ms PASS） |
 | `s7/*` | 33 | S7comm：17 条手算黄金帧与地址解析（TPKT/COTP 握手、PDU 协商、读/写/位读写、长度字段按传输尺寸解释（0x03–0x07 位 / 0x09 字节）、错误分类、地址字段上限、**项数字段只有一字节（256 项当场失败而不是静默截断）**），15 条主站 ↔ 内置从站回环（探活、DB/I/Q/M 读、位读写、写输入区被拒、越界落 `address_error`、bool 缺 bit 被拒、数组、按 PDU 切片、单点装不下点名失败、沉默 PLC 超时、断线重连），设备标签越界拒绝（`s7/label_out_of_range_is_rejected`：rack 0..7、slot 0..31、pduSize 240..960 越界时明确报 Unsupported、不静默截断；边界值被接受），以及**返回码 → 质量码的四条映射逐码钉住**（`s7/return_code_maps_to_quality`：`S7Write.QualityFor` 的 switch 0xFF→Good、0x05/0x0A→`address_error`、0x03→`disabled`、兜底→`Bad`；此前全库只有 `read_response_error_code_keeps_other_items` 顺带断言了 0x05→`address_error` 一处，0x0A/0x03/兜底三个分支从没被断言过——三处分野是上层「要不要熔断」的依据（address_error 是点表写错、disabled 是 CPU 保护、bad 才是链路故障），塌成一条也无人红；四条断言逐条扰动验证：挪走 0x0A → `expected <AddressError>, got <Bad>`，删 0x03 分支 → `expected <Disabled>, got <Bad>`，兜底改落 address_error → `expected <Bad>, got <AddressError>`，恢复后 4 ms PASS） |
 | `fetchwrite/*` | 50 | Siemens Fetch/Write（16 字节定长头、普通 TCP、无握手）：23 条报文级（DB/M/I/Q 读写黄金帧对到 NCM S7 手册 `C79000-G8976-C129-06` Appendix C p.212–214、应答数据从偏移 16 起、11–15 的 free 字节不校验、错误码 2/3/6 与未知码文案、DB 起始地址按 DW 字号而长度按字、M/I/Q 按字节、地址拒绝 5 条（T/C、DB0、DB256、位号 8、未知区一律 `Address` 错）、响应拒绝 3 条（错 op、短数据、错 `S5` 头）），6 条从站纯函数 handler（FETCH 取数、WRITE 落盘、错误码 2/3/6、M/I/Q 写越界返回 null 即断链），16 条真 TCP 回环（探活、DB/M/I/Q 混合读、位读、写后读回、位写读-改-写、越界逐点坏值、断链提示、重连、沉默 PLC 超时、默认端口 102 与越界端口挡在连接前），5 条窗口合并（连续合一帧且长度字段按字节、间隔各自成帧、DB 合并按字、位点不参与合并、超 8192 切帧） |
+| `ppi/*` | 33 | 西门子 S7-200 PPI（RS-485 / 串口服务器）：21 条 codec（读 VB100/VW100/M10.0 黄金帧、读响应 Ack_Data、写帧、确认帧 `10 02 00 5C 5E 16`、FCS 是累加和而非异或、`LE = 整帧 − 6`、坏 FCS/ED/长度拒绝、`E5`/`F9` 单字节、地址映射 V→DB1 与 M/I/Q、AI/AQ 只字、表外区与 bit 8–15 拒绝、与 `Uic.Codec.S7` 项编码逐字节一致、两段式步骤顺序、常量）+ 12 条回环（pty 读 VW100、写 VB100 读回、VD100 float、M10.0 只清目标位、I0.0 读 / Q0.0 写 + 写输入被拒、AIW0、208 字节边界且 210 拒绝不发帧、两段式/一阶段从站首字节 `E5` vs `68`、一阶段端到端、TCP 串口服务器形态、探活）。内置从站不进 `uic sim`（没有串口监听），只在 pty / TCP 回环里跑 |
 | `modbus-rtu-over-tcp/*` | 2 | RTU 帧过 TCP 流：写出是站号+PDU+CRC16、**没有 MBAP 7 字节头**，`basics` 断言 transport=tcp、协议 id、分帧层拿到 `StreamFramingChannel`（错接串口通道会被抓住） |
 | `modbus-ascii-over-tcp/*` | 2 | ASCII 帧过 TCP 流：写出以 `:` 起、CRLF 收，`basics` 同上（查通道类型而非只查分帧类） |
 | `modbus-udp/*` | 2 | MBAP over 数据报：进程内 UDP 从站复用 `ModbusTcpFrame` 解/组报文，断言协议 id 0、单元号、PDU、**一条数据报装整帧**；用例自带 10 s 守卫，分帧若退化成 TCP 式先读头再读 body 会快速判负而不是拖满 180 s |

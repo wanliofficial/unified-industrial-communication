@@ -57,21 +57,21 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 三菱 Mitsubishi | 9 | ◐ | `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` | A3C、FX Serial 编程口、三菱 CIP |
 | 松下 Panasonic | 2 | ◐ | `panasonic-mc-3e` | MEWTOCOL-COM/DAT（另属 ASCII 族）、FP0R 串口；MC 仅二进制 |
 | 台达 Delta | 1 | ✅ | `modbus-*`（profile: delta-dvp / delta-as300） | — |
-| 西门子 Siemens | 3 | ◐ | `s7` / `siemens-fetch-write` | PPI（S7-200 RS-485） |
+| 西门子 Siemens | 3 | ✅ | `s7` / `siemens-fetch-write` / `siemens-ppi` | — |
 | 信捷 Xinje | 2 | ◐ | `modbus-*`（profile） | 内部 TCP 24 位地址 |
 | 永宏 Fatek | 1 | ❌ | — | 标准 ASCII 协议（Port0/2） |
 | CIMON | 1 | ❌ | — | 专用以太网协议（TCP/UDP，WORD 区） |
 | GE | 1 | ❌ | — | SRTP（TCP 18245） |
 | LS Electric | 1 | ❌ | — | Cnet / Fast Ethernet XGT（TCP 2004 / UDP 2005） |
-| **合计** | **51** | **4 ✅ / 7 ◐ / 9 ❌ 厂商** | | **23 页全缺** |
+| **合计** | **51** | **5 ✅ / 6 ◐ / 9 ❌ 厂商** | | **22 页全缺** |
 
-> 统计口径：**按页**算 ✅ 26 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
+> 统计口径：**按页**算 ✅ 27 页（ADS、FINS、MC 3E Binary、MC 3E ASCII、MC 1E Binary、MC 1E ASCII、MC R Binary、FX Links、
 > 汇川 Computer Link、
-> Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Logix CIP、ControlLogix CIP、
+> Keyence MC Binary、Keyence MC ASCII、松下 MC、S7、Siemens Fetch/Write、Siemens PPI、Logix CIP、ControlLogix CIP、
 > Micro CIP、AB DF1、欧姆龙 CIP、欧姆龙 Connected CIP、欧姆龙 Host Link、欧姆龙 Host Link C-Mode、台达 Modbus、
 > 汇川 Modbus、信捷 Modbus、麦格米特 Modbus），
-> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 23 页。**按厂商**算倍福 / 台达 / 麦格米特 / 欧姆龙 4 家是 ✅；
-> 汇川 / 基恩士 / AB / 三菱 / 松下 / 西门子 / 信捷 7 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
+> ◐ 2 页（汇川 Connected CIP + AB PCCC），❌ 22 页。**按厂商**算倍福 / 台达 / 麦格米特 / 欧姆龙 / 西门子 5 家是 ✅；
+> 汇川 / 基恩士 / AB / 三菱 / 松下 / 信捷 6 家是 ◐；丰炜 / 富士 / 智深 / 横河 /
 > TOYOPUC / 永宏 / CIMON / GE / LS 9 家一页都没有。厂商列的 ❌ 指「该厂商一页都没落地」。
 
 ### 2.2 页级明细
@@ -122,7 +122,7 @@ NuGet 包目录对齐（含仪表规约、中间件、数据库），这份按 T
 | 台达 | 台达 Modbus | Modbus + DVP/AS300 映射 | ✅ | `modbus-*` + `profile: delta-dvp` / `delta-as300`（含分段区） |
 | 西门子 | Siemens S7 | ISO-on-TCP 102 | ✅ | `s7`（rack/slot/pduSize） |
 | 西门子 | Siemens Fetch/Write | 普通 TCP，CP 被动连接 | ✅ | `siemens-fetch-write`（16 字节定长头、无握手；ORG 01–04，DB 长度按字、M/I/Q 按字节；T/C 明确拒绝） |
-| 西门子 | Siemens PPI | PPI RS-485（S7-200） | ❌ | P0 Part C 已评估 |
+| 西门子 | Siemens PPI | PPI RS-485（S7-200） | ✅ | `siemens-ppi`（RS-485 / 串口服务器；复用 `Uic.Codec.S7` 应用层，V = area `0x84` + DB1，AI/AQ 只字；多主令牌环、STOP/RUN、密码读取、`SM`/`S`/`T`/`C`/`HC` 不做） |
 | 信捷 | 信捷 Modbus | Modbus + XC/XD/XL 映射 | ✅ | `modbus-*` + `profile: xinje-xc` / `xinje-xd`（含分段区） |
 | 信捷 | 信捷内部 | 24 位逻辑地址，TCP 502 | ❌ | — |
 | 永宏 | 永宏 Program | 标准 ASCII 协议 | ❌ | — |
@@ -163,8 +163,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
   S7comm 是被动连接，`s7` 连不上，这条是现场唯一接法。**T/C 的 ORG ID 未在官方 16 字节头
   文档中定义，明确拒绝**（不猜编码）；M/I/Q 的 WRITE 越界时 PLC 不回错误码而是直接断链
   （官方明示例外），驱动在客户端侧先做范围校验。证据 `fetchwrite/*` 50 条。
-- **PPI**：S7-200 RS-485，与 S7comm 完全不同的帧（`SD/LEd/DA/SA/FC/FCS/ED`），
-  站号 1–126，`dataType` 与 PPI 的 `VarType` 一一对应。ROI 仅限存量 S7-200 现场。
+- **PPI（已落地，`siemens-ppi`）**：S7-200 的 RS-485 PPI 编程口，与 S7comm 完全不同的链路层
+  （`68 LE LER 68 DA SA FC … FCS 16`，累加和 FCS、两段式事务 `E5` → 确认 → 数据帧），应用层
+  复用 `Uic.Codec.S7` 的 S7 作业，V 内存 = area `0x84` + DB1、I/Q/M = `0x81/0x82/0x83`、AI/AQ =
+  `0x06/0x07`（只字）。多主令牌环、STOP/RUN、密码读取、`SM`/`S`/`T`/`C`/`HC` 明确不做。
+  ROI 仅限存量 S7-200 现场。证据 `ppi/*` 33 条（codec 21 + pty/TCP 回环 12）。
 - 已明确不做：S7Plus（1200/1500 优化块）、符号寻址 `0xB2`、TPDU 分片、多连接并发。
 
 ### 3.3 罗克韦尔 / AB（`ethernet-ip-cip` / `ab-df1`）
@@ -245,11 +248,11 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 | 档 | 内容 | 页数 | 判断依据 |
 |---|---|---|---|
 | **A. 同帧换编码/换表** | 汇川 Connected CIP | 1 | 只动 codec 的策略层与编码层；驱动、窗口、回环可复用（MC 3E ASCII、MC 1E ASCII、Keyence ×2、松下 MC 已按此路径落地；欧姆龙 CIP 的方言+画像复用正是此路径——协议数 25 → 26，帧层零改动） |
-| **B. 简单 ASCII 串行 / 一问一答** | PPI、A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、富士 SPB | 15 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 与 Host Link 已按此路径落地；**AB DF1 全双工已按此路径落地，协议数 28 → 29**） |
+| **B. 简单 ASCII 串行 / 一问一答** | A3C、FX Serial 编程口、Fatek、Vigor、MEWTOCOL、Yokogawa Link、TOYOPUC、Keyence Nano/旧 KV、LS Electric、CIMON、GE SRTP、信捷内部、富士 SPB | 14 | 一帧一问一答、字段少、无会话；`SerialByteStream`/`TcpByteStream` 已就绪（Siemens Fetch/Write 与 Host Link 已按此路径落地；AB DF1 全双工 28 → 29；**西门子 PPI 已按此路径落地，协议数 29 → 30**） |
 | **C. 全新以太网二进制协议** | 富士 Command、富士 SPH、EasyNet、三菱 CIP、SLC CSP（2222）、CIP `Execute PCCC` | 6 | 需要新帧 + 新地址 + 新错误码，但仍是轮询 |
 | **D. 模型对不上** | EDPF-NT（UDP 单推）、DL-EN1（传感器命令）、SR-2000（读码器触发） | 3 | 不是「写个驱动」，是「采集模型要多一种形态」；本版建议不做 |
 | **E. 厂商 Modbus 地址映射** | 台达、汇川、信捷、麦格米特 | ✅ 4 已落地 | 便利性缺口，不影响能否接入；按设备标签 `profile` + 一张偏移表实现，未新增驱动 |
-| **小计** | | **25** = 51 − 26 ✅ | |
+| **小计** | | **24** = 51 − 27 ✅ | |
 
 > A 档 1 页的合计工作量，大致等于 B 档里 1 个协议——先做 A 档仍是明显的性价比。
 
@@ -261,8 +264,9 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
 1. **P0 Part B**：`mitsubishi-a1e`（1E Binary，✅ 已落地，A 档该页已消）+ `mitsubishi-a1e-ascii`
    （1E ASCII，✅ 已落地，A 档该页已消）；原定的 `mitsubishi-fx-serial` **已由计算机链接 1C 替代**
    （FX 编程口的地址换算是厂商私有、没有手册章节，1C 有完整规格，见 §2.2 的 FX Serial 行）。
-2. **P0 Part C（已评估）**：`siemens-ppi`。ROI 取决于存量 S7-200 现场数量；AB DF1 串行（全双工）
-   已落地（`ab-df1`，协议数 28 → 29），PPI 现在是这一档里唯一待评估的项。
+2. **P0 Part C（已完成）**：`siemens-ppi`。ROI 取决于存量 S7-200 现场数量；AB DF1 串行（全双工）
+   已落地（`ab-df1`，协议数 28 → 29），PPI 也已落地（`siemens-ppi`，协议数 29 → 30，见第 11 条），
+   这一档全部消项。
 3. **P1（已完成）：MC 3E ASCII + 软元件表 profile 化**。3E ASCII（`mitsubishi-mc-3e-ascii`）
    与三个新协议（`keyence-mc-3e`、`keyence-mc-3e-ascii`、`panasonic-mc-3e`）已落地，
    协议数 17 → 20；它同时是三菱 R Binary 的前置。
@@ -298,6 +302,13 @@ MC 已按「编码 × 软元件表 × 帧代际」拆开：`IMcCodec` 收二进�
     数据区按 `DCBA` 整段反转（SLC 只有一种线上口径，忽略点位 `byteOrder`）。半双工轮询
     （PLC-5、SLC 5/01/5/02）与 CSP Ethernet、CIP `Execute PCCC` 明确不做。证据 `df1/*` 21 条
     （codec 15 + pty/TCP 回环 6）。§2.2 的 AB DF1 页由 ❌ 转 ✅。
+11. **已完成 B 档：西门子 PPI（`siemens-ppi`）**（协议数 29 → 30）。S7-200 的 PPI 编程口（RS-485 /
+    串口服务器）：链路层 `68 LE LER 68 DA SA FC [S7 作业] FCS 16`，`LE = LER = 整帧 − 6`，`FCS` 是
+    `DA…末数据字节` 的**累加和 mod 256**（不是异或）；两段式事务（作业 → `E5` → 确认 `10 DA SA 5C FCS 16`
+    → 数据帧，也兼容直接回数据帧的一阶段从站）；应用层复用 `Uic.Codec.S7` 的 `S7Read`/`S7Write`，
+    V = area `0x84` + DB1、I/Q/M = `0x81/0x82/0x83`、AI/AQ = `0x06/0x07`（只字）。多主令牌环、
+    STOP/RUN、密码读取、`SM`/`S`/`T`/`C`/`HC`、AI/AQ 位访问明确不做。证据 `ppi/*` 33 条
+    （codec 21 + pty/TCP 回环 12）。§2.2 的 Siemens PPI 页由 ❌ 转 ✅，西门子 3 页全绿（厂商 ◐ → ✅）。
 
 ## 6. 与 Snet 文档的差异
 

@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `inovance-computer-link` / `ab-df1` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `inovance-computer-link` / `ab-df1` / `siemens-ppi` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -706,6 +706,62 @@ SLC 只有一种线上口径，改 `byteOrder` 不会改变行为。
 槽位、`T`/`C` 的 `.EN/.DN/.TT` 位号、PLC-5 的 word range 与逻辑/ASCII 地址。半双工轮询
 （PLC-5、SLC 5/01/5/02）、CSP Ethernet（TCP 2222）与 CIP `Execute PCCC` 不在本协议内。
 完整边界与证据见 [protocol-status.md](protocol-status.md) §2.12。
+
+### PPI 通道（西门子 S7-200，主站，串口 / TCP）
+
+`protocol: "siemens-ppi"` 表示网关作为 **西门子 S7-200 的 PPI 主站**，站在 PPI 编程口 /
+PPI 电缆那一侧。PPI 与 S7-300/400 的 `s7` 是两条不同的链路：编程口只能走 PPI。`transport`
+用 `serial`（直连 RS-485）或 `tcp`（串口服务器透传同一串字节流）。
+
+```json
+{
+  "id": "ppi-1",
+  "name": "S7-200 CPU226",
+  "protocol": "siemens-ppi",
+  "transport": "serial",
+  "serial": {
+    "port": "/dev/ttyS0",
+    "baud": 9600,
+    "dataBits": 8,
+    "parity": "even",
+    "stopBits": "one",
+    "readTimeoutMs": 300
+  },
+  "labels": { "stationNo": "2", "masterNo": "0", "retries": "3", "timeoutMs": "1000" }
+}
+```
+
+串口参数照 S7-200 的 PPI 端口设置抄，网关不设默认也不改写；现场最常见 **9600 / 8 数据位 /
+偶校验 / 1 停止位**（出厂 PPI 端口是 187.5 kbaud / 8 / E / 1，标签里改 `baud` 跟上）。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `stationNo` | `2` | 从站（PLC）PPI 地址 = 链路帧 `DA`，0–126（S7-200 出厂缺省 2） |
+| `masterNo` | `0` | 主站（PC / PPI 电缆）地址 = 链路帧 `SA`，0–126 |
+| `retries` | `3` | 超时与协议错的重发次数 |
+| `timeoutMs` | `1000` | 单次事务超时 |
+| `maxReadBytes` | `208` | 单帧读**数据字节**上限 |
+| `maxWriteBytes` | `208` | 单帧写**数据字节**上限 |
+| `probeAddress` | `v:0` | 探活地址（缺省读 VW0，即 `v:0` + `uint16`） |
+
+地址语法 = `区:字节偏移[.位号]`（与其它协议共用的 `addressName` 文本口径；区名大小写不敏感）：
+
+| 类别 | 地址示例 | 说明 |
+|---|---|---|
+| V 内存 | `v:100` | area `0x84` + **DB1**（VW100 就写 `v:100` 配 `uint16`，VD100 写 `v:100` 配 `float`/`uint32`） |
+| M / I / Q | `m:10.0` / `i:0.0` / `q:0.0` | 区码 `0x83` / `0x81` / `0x82`（DB0）；`.位号` 0–7 |
+| 模拟量 | `aiw:0` / `aqw:0` | S7-200 特有，区码 `0x06` / `0x07`，**只字读写、位访问报错** |
+
+读几字节由点位 `dataType`（`byte`/`uint16`/`float`/`bool`…）决定，**不在地址文本里写 B/W/D**；
+`.位号`（0–7）只对 I/Q/M 的 `bool` 位访问有效，AI/AQ 除外。`bit` 8–15 与表外区（`sm`/`s`/`t`/`c`/`hc`）
+一律在组帧前报 `address_error` 并点名。
+
+**数据区大端**，尊重点位/设备的 `byteOrder`（VD 里的 float 常配 `CDAB`——与 AB DF1 忽略
+`byteOrder` 不同，因为 S7 家族的大端布局是确定的，只有字序可调）。
+
+**明确不支持**：多主令牌环、STOP/RUN、密码读取、固件下载、自由口模式、`SM`/`S`/`T`/`C`/`HC`
+区、AI/AQ 位访问、SD1 短帧寻呼主动发、PPI Over Ethernet（走 `s7`）。完整边界与证据见
+[protocol-status.md](protocol-status.md) §2.13。
 
 ### 基恩士 MC 通道（主站）
 

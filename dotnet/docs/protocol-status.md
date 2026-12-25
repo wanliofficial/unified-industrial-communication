@@ -46,6 +46,8 @@
 | MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`；1C 从站可指定三菱/汇川两张表） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
 | DF1 全双工串行（AB；SLC 5/03/5/04、MicroLogix） | 主站 | 已实现 | `Uic.Codec.Df1` + `Uic.Driver.Df1`（`Df1Factory`） | 协议数 28 → 29（PRD 之外；`DLE STX…DLE ETX` + BCC/CRC、`0F/A2` 读 / `0F/AA` 写、`N/B/F/T/C` 文件表寻址；半双工轮询与 CSP、`Execute PCCC` 明确不做） |
+| PPI（西门子 S7-200；RS-485 / 串口服务器） | 主站 | 已实现 | `Uic.Codec.Ppi` + `Uic.Driver.Ppi`（`PpiFactory`） | 协议数 29 → 30（PRD 之外；`68 LE LER 68 DA SA FC … FCS 16` + 累加和 FCS、两段式事务（`E5` → 确认 → 数据帧）、V = area `0x84` + DB1；多主令牌环、STOP/RUN、密码读取、`SM`/`S`/`T`/`C`/`HC` 明确不做） |
+| PPI | 从站 | 已实现（仅仿真；pty + TCP 回环） | `Uic.Sim.Ppi` | PPI 的自测 |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | 欧姆龙 CIP（NJ/NX） | 主站 | 已实现（`ethernet-ip-cip` 的方言+画像：GVL/POU 标签、1000/1444B 上限、Connected） | `Uic.Codec.EipCip` + `Uic.Driver.EipCip`（`OmronCipFactory`） | 协议数 25 → 26（PRD 之外，复用 CIP 栈的 dialect 补齐） |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
@@ -65,7 +67,8 @@
 先给结论：
 
 - **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + Fetch/Write 主站 + BACnet/IP 主站 +
-  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + AB DF1 全双工主站 + 欧姆龙 CIP 主站（NJ/NX） +
+  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + AB DF1 全双工主站 +
+  西门子 PPI 主站（S7-200） + 欧姆龙 CIP 主站（NJ/NX） +
   FINS 主站 + Host Link 主站（欧姆龙 FA/C-Mode） + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
@@ -99,6 +102,12 @@
   文件表寻址 `N/B/F/T/C`（含 `/bit` 与 `.PRE/.ACC` 子元素），数据区 `DCBA` 整段反转
   （SLC 只有一种线上口径，忽略点位 `byteOrder`）；串口或串口服务器转 TCP。半双工轮询
   （PLC-5 / SLC 5/01 / 5/02）与 CSP、`Execute PCCC` 不做（见 §2.12）。
+- **西门子 PPI 已落主站**（S7-200 的 RS-485 编程口 / PPI 电缆；`siemens-ppi`）：
+  `68 LE LER 68 DA SA FC … FCS 16` 变长帧 + 累加和 FCS（覆盖 DA…末数据字节），两段式事务
+  （作业 → `E5` → 确认 `10 DA SA 5C FCS 16` → 数据帧；也兼容直接回数据帧的一阶段从站）；
+  应用层复用 `Uic.Codec.S7` 的 S7 作业，V 内存 = area `0x84` + DB1、I/Q/M = `0x81/0x82/0x83`、
+  AI/AQ = `0x06/0x07`（只字）。串口或串口服务器转 TCP；多主令牌环、STOP/RUN、密码读取与
+  `SM`/`S`/`T`/`C`/`HC` 不做（见 §2.13）。
 - **欧姆龙 CIP 已落主站**（NJ/NX，`omron-cip`）：同一套 CIP 栈换「方言 + 画像」——GVL/POU/裸标签、
   位段、单标签读 1000B / 写 1444B（超限读拒绝、超限写分片）、UDT 与 STRING 明确拒绝、
   `transport=connected` 走 LargeForwardOpen + SendUnitData（见 §2.7）。
@@ -969,6 +978,49 @@ Timeout、`40` 硬件故障 → Device、`50` 地址/保护、`60` 命令保护�
 STS/EXT STS 映射、常量与手册一致。回环：pty 读字、写后读回、`F8:0` float 整段反转、`B3:0/5`
 读改写保留邻位、`T4:0.PRE`、TCP 串口服务器形态。扰动验证：把 `DCBA` 改 `ABCD` 使读/float/定时器
 三条 FAIL；把位清掩码改坏使 RMW FAIL。
+
+## 2.13 西门子 S7-200 PPI（`siemens-ppi`）主站
+
+S7-200 的 PPI 编程口 / PPI 电缆（RS-485 半双工，或串口服务器转 TCP）。PPI 与 S7-300/400
+的 S7comm 是两条链路：编程口上的 S7comm 主站连不上，只能走这条。
+
+**链路层（spec §1.1）**：`68 LE LER 68 DA SA FC [S7 作业] FCS 16`。`LE = LER = DA…末数据字节数`
+（= 整帧长 − 6）；`FCS = DA…末数据字节的累加和 mod 256`（**不是异或**）；`DA` 是从站（PLC）
+PPI 地址、`SA` 是主站（PC / PPI 电缆）地址，均 0–126。外层 `FC`：读 `6C`、写 `7C`、从站数据
+`08`、主站确认 `5C`。短帧 `10 DA SA 5C FCS 16` 只用于主站确认；从站另有单字节应答
+`E5`（收到）/ `F9`（本版识别、主站不主动发）。帧间静默 35 bit 时间。
+
+**事务（两段式，spec §1.2）**：主站发作业帧 → 从站回 `E5` → 主站发确认 `10…5C…16` → 从站
+执行并回数据帧（读）/ 回 `E5`（写）。也兼容「一阶段」从站：直接回 `68` 数据帧，免确认。
+驱动对两种都认，按第一个字节分流（`68` = 一阶段、`E5` = 两段式）。超时与协议错按
+`retries`（缺省 3）重发，单次事务超时 `timeoutMs`（缺省 1000 ms）。
+
+**应用层（复用 `Uic.Codec.S7`）**：内层就是标准 S7 作业——`S7Read.BuildRequest` /
+`S7Write.BuildRequest` 组帧、`S7Read/S7Write.ParseResponse` 解析，PPI 只负责链路层与地址入口。
+区码与 S7-300/400 一致，但 **V 内存 = area `0x84` + DB1**（libnodave 口径），`I/Q/M =
+0x81/0x82/0x83`（DB0），`AI/AQ = 0x06/0x07`（S7-200 特有，**只字读写、位访问报错**）。
+数据区大端，尊重点位 `byteOrder`（VD 里的 float 常配 `CDAB`）。
+
+**地址语法**：`v:100`、`m:10.0`、`i:0.0`、`q:0.0`、`aiw:0`、`aqw:0`——`区名` + `:` + 字节偏移，
+可选 `.bit`（0–7，AI/AQ 除外）。区名 `v`（也接受 `vb`/`vw`/`vd` 别名）、`m`、`i`、`q`、`aiw`、`aqw`；
+读几字节由点位 `dataType` 决定，B/W/D 不在地址文本里写。表外区（`sm`/`s`/`t`/`c`/`hc`）与 bit 8–15
+一律明确拒绝。
+
+**上限**：单帧读写各 208 字节（按**数据字节**算，不含 12 字节请求项与 4 字节响应头）。
+超限逐点标坏并点名上限，不发帧。
+
+**明确不做**：多主令牌环、STOP/RUN、密码读取、固件下载、自由口模式、`SM`/`S`/`T`/`C`/`HC` 区、
+AI/AQ 位访问、SD1 短帧寻呼、PPI Over Ethernet（走 `s7` 协议）。
+
+测试证据：`ppi/*` 共 33 条（codec 21 + 回环 12）。codec：读 VB100 / VW100 / M10.0 黄金帧
+（FCS `8B`/`8C`/`B5`）、读响应 Ack_Data（FCS `5D`）、写 VB100（FCS `BF`）、确认帧
+`10 02 00 5C 5E 16`、FCS 是累加和而非异或、`LE = 整帧 − 6`、坏 FCS/ED/长度拒绝、`E5`/`F9`
+单字节、地址映射（V→DB1、M/I/Q、AI/AQ 只字）、表外区与 bit 8–15 拒绝、与 `Uic.Codec.S7` 的
+项编码逐字节一致、两段式步骤顺序。回环：pty 读 VW100、写 VB100 后读回、VD100 float、
+M10.0 只清目标位、I0.0 读 / Q0.0 写（写输入被从站拒绝）、AIW0、208 字节边界（210 拒绝且不发帧）、
+两段式与一阶段从站的首字节（`E5` vs `68`）、一阶段从站端到端读、TCP 串口服务器形态。
+扰动验证：确认帧 DA/SA 写反 → 读 FAIL；读上限 `>` 改 `>=` → 边界 FAIL；从站强制两段式 →
+一阶段首字节 FAIL；均 sha256 复原。
 
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 
