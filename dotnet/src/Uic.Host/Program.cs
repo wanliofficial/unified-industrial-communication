@@ -14,6 +14,7 @@ using Uic.Driver.Ads;
 using Uic.Driver.Iec104;
 using Uic.Driver.Mqtt;
 using Uic.Driver.Mitsubishi;
+using Uic.Driver.Df1;
 using Uic.Driver.OpcUa;
 using Uic.Driver.S7;
 using Uic.Driver.Virtual;
@@ -422,6 +423,7 @@ internal static partial class Program
         daqs.Register(new HostLinkFactory());
         daqs.Register(new AdsFactory());
         daqs.Register(new Iec104Factory());
+        daqs.Register(new Df1Factory());
         daqs.Register(new OpcUaFactory(dataDir, logs));
         daqs.Register(new MqttFactory(logs));
         return daqs;

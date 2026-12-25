@@ -58,6 +58,12 @@ public static class Df1Constants
     /// <summary>节点号上限：DF1 是 0–376 八进制 = 0–254（p.6-4）。</summary>
     public const int MaxStation = 254;
 
+    /// <summary>
+    /// 缺省目标节点号。SLC 5/03、5/04 的 DF1 通道出厂节点号是 1；<c>0</c> 留给
+    /// 「由接口模块回填本节点号」（p.6-4），不能当缺省。
+    /// </summary>
+    public const byte DefaultStation = 1;
+
     // ── 上限与缺省（p.7-17 / p.7-18）───────────────────────────────────
 
     /// <summary>单帧读上限：SLC 5/03、5/04（DF1，无 IP）236 字节。</summary>
