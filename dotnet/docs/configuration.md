@@ -89,7 +89,7 @@
 |---|---|---|
 | `id` | 必填 | `^[a-z0-9][a-z0-9-]{0,31}$`，设备靠它引用 |
 | `name` | — | 显示名 |
-| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `inovance-computer-link` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
+| `protocol` | 必填 | `modbus-tcp` / `modbus-udp` / `modbus-rtu` / `modbus-ascii` / `modbus-rtu-over-tcp` / `modbus-ascii-over-tcp` / `s7` / `siemens-fetch-write` / `mitsubishi-mc-3e` / `mitsubishi-mc-3e-ascii` / `mitsubishi-mc-4e` / `mitsubishi-a1e` / `mitsubishi-a1e-ascii` / `mitsubishi-1c` / `inovance-computer-link` / `ab-df1` / `ethernet-ip-cip` / `omron-cip` / `bacnet` / `fins` / `omron-hostlink` / `ads` / `iec104` / `opcua` / `mqtt` / `virtual`；必须是本进程已注册的驱动，否则 `config/apply` 整份被拒并指向这一行 |
 | `enabled` | `true` | 关闭后该通道上的设备不采集 |
 | `transport` | `tcp` | `tcp` / `serial` / `udp` / `none`；Modbus 的链路对应关系：`modbus-tcp`/`modbus-rtu-over-tcp`/`modbus-ascii-over-tcp` → `tcp`、`modbus-udp` → `udp`、`modbus-rtu`/`modbus-ascii` → `serial`（驱动按 `protocol` 决定分帧，`transport` 只决定字节来源） |
 | `host` / `port` | — / `0` | `tcp`/`udp` 必填；端口 1..65535 |
@@ -652,6 +652,60 @@ FX3U-485-BD / FX3U-232ADP、QJ71C24 这类串行通信模块的「计算机链�
 `SM` / `SD` / `R` / `V` / `Z` 不在 §5.6 的软元件清单里，配置了会在组帧前报 `address_error`
 并列出本协议的软元件名；位区「16 点为一单元当字读」的模式本版不做，位区非 `bool` 同样在
 分类阶段报 `address_error`。完整边界与证据见 [protocol-status.md](protocol-status.md) §2.5。
+
+### DF1 通道（AB，主站，串口 / TCP）
+
+`protocol: "ab-df1"` 表示网关作为 Allen-Bradley **DF1 全双工**主站，面向 SLC 5/03、5/04 与
+MicroLogix 的通道 0。规格见 Publication 1770-6.5.16。`transport` 用 `serial`（直连）或 `tcp`
+（串口服务器透传同一串字节流）。
+
+```json
+{
+  "id": "df1-1",
+  "name": "SLC 5/04 通道 0",
+  "protocol": "ab-df1",
+  "transport": "serial",
+  "serial": {
+    "port": "/dev/ttyS0",
+    "baud": 9600,
+    "dataBits": 8,
+    "parity": "none",
+    "stopBits": "one",
+    "readTimeoutMs": 300
+  },
+  "labels": { "stationNo": "1", "checksum": "bcc", "retries": "3", "timeoutMs": "1000" }
+}
+```
+
+串口参数照 SLC 通道 0（Channel Configuration）抄，网关不设默认也不改写；现场最常见
+**9600 / 8 数据位 / 无校验 / 1 停止位**。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `stationNo` | `1` | 目标节点号 0–254（`0` 是「由接口模块回填本节点号」，不能当缺省） |
+| `srcNo` | `0` | 本机源节点号 0–254；`0` 表示由模块回填 |
+| `checksum` | `bcc` | `bcc` 或 `crc`，必须与通道 0 的校验设置一致，否则每帧都失败（表现为连上但一直 NAK/校验错） |
+| `retries` | `3` | NAK / 等 ACK / 等回包超时的重发上限，1–10 |
+| `timeoutMs` | `1000` | 单步超时（等 ACK、等回包），50–60000 |
+| `maxReadBytes` | `236` | 单帧读字节上限（SLC 500/5/01/5/02 是 82，带 IP 是 225） |
+| `maxWriteBytes` | `234` | 单帧写字节上限（SLC 500/5/01/5/02 是 82，带 IP 是 223） |
+| `probeAddress` | `N7:0` | 探活地址 |
+
+地址语法（`N/B/F/T/C` 文件表）：
+
+| 类别 | 地址 | 说明 |
+|---|---|---|
+| 字 | `N7:0` / `F8:0` | `N`=integer、`F`=float（float 占 2 字，整段反转） |
+| 位（字内） | `N7:0/3` / `B3:0/5` | 读整字后本地取位；写走读-改-写（非原子） |
+| 定时器/计数器子元素 | `T4:0.PRE` / `T4:0.ACC` / `C5:0.PRE` | `.PRE`=预置值（子元素 1）、`.ACC`=当前值（子元素 2） |
+
+**数据区一律小端**：驱动固定按 `DataFormat.DCBA` 整段反转，**忽略**点位/设备的 `byteOrder`——
+SLC 只有一种线上口径，改 `byteOrder` 不会改变行为。
+
+**明确不支持**（配置了在组帧前报 `address_error` 并点名）：`S`/`R`/`ST`/`A`/`BCD` 文件、`I:`/`O:`
+槽位、`T`/`C` 的 `.EN/.DN/.TT` 位号、PLC-5 的 word range 与逻辑/ASCII 地址。半双工轮询
+（PLC-5、SLC 5/01/5/02）、CSP Ethernet（TCP 2222）与 CIP `Execute PCCC` 不在本协议内。
+完整边界与证据见 [protocol-status.md](protocol-status.md) §2.12。
 
 ### 基恩士 MC 通道（主站）
 

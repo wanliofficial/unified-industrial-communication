@@ -45,6 +45,7 @@
 | 计算机链接 1C（汇川 H1U/H2U/H3U；同一套 1C 帧换表） | 主站 | 已实现 | `Uic.Codec.Mitsubishi` + `Uic.Driver.Mitsubishi` | 协议数 27 → 28（PRD 之外；同一套帧体换表：`X/Y` 八进制、位 `T/C` 裸字母、站号 `00`–`0F`、PC 号固定 `FF`、缺省格式 4） |
 | MC 3E / 1E / 1C 族 | 从站 | 已实现（仅仿真；1C 走 pty 回环，不接 `uic sim`；1C 从站可指定三菱/汇川两张表） | `Uic.Sim.Mitsubishi` | MC 的自测（一个监听口只说一代帧） |
 | EtherNet/IP + CIP（罗克韦尔/AB） | 主站 | 已实现 | `Uic.Codec.EipCip` + `Uic.Driver.EipCip` | FR-COL-14（PRD 之外，Wave 2 第二个补齐） |
+| DF1 全双工串行（AB；SLC 5/03/5/04、MicroLogix） | 主站 | 已实现 | `Uic.Codec.Df1` + `Uic.Driver.Df1`（`Df1Factory`） | 协议数 28 → 29（PRD 之外；`DLE STX…DLE ETX` + BCC/CRC、`0F/A2` 读 / `0F/AA` 写、`N/B/F/T/C` 文件表寻址；半双工轮询与 CSP、`Execute PCCC` 明确不做） |
 | EtherNet/IP + CIP | 从站 | 已实现（仅仿真） | `Uic.Sim.EipCip` | CIP 的自测 |
 | 欧姆龙 CIP（NJ/NX） | 主站 | 已实现（`ethernet-ip-cip` 的方言+画像：GVL/POU 标签、1000/1444B 上限、Connected） | `Uic.Codec.EipCip` + `Uic.Driver.EipCip`（`OmronCipFactory`） | 协议数 25 → 26（PRD 之外，复用 CIP 栈的 dialect 补齐） |
 | FINS（欧姆龙） | 主站 | 已实现（TCP + UDP、字/位读写） | `Uic.Codec.Fins` + `Uic.Driver.Fins` | FR-COL-15（PRD 之外，Wave 2 第三个补齐） |
@@ -64,7 +65,7 @@
 先给结论：
 
 - **能用的是 Modbus 六个变体（主站）+ Modbus TCP 从站 + S7 主站 + Fetch/Write 主站 + BACnet/IP 主站 +
-  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + 欧姆龙 CIP 主站（NJ/NX） +
+  三菱 MC 3E / A 兼容 1E / 计算机链接 1C 主站 + EtherNet/IP CIP 主站 + AB DF1 全双工主站 + 欧姆龙 CIP 主站（NJ/NX） +
   FINS 主站 + Host Link 主站（欧姆龙 FA/C-Mode） + ADS/AMS 主站 + OPC UA 客户端 + MQTT 订阅方 + 虚拟设备**，北向是
   REST/SSE/MQTT/OPC UA 服务端。这条链路是完整的，带黄金帧和端到端用例。
 - **MQTT 南向（FR-COL-06）已实现**：主题过滤器寻址、JSON 字段取值、QoS0/1、TLS、
@@ -93,6 +94,11 @@
 - **EtherNet/IP + CIP 已落主站**（罗克韦尔/AB，Class 3 unconnected/connected + UCMM），符号
   标签与 PLC-5/SLC 500 文件地址两方言、标量与数组读写、对象属性读、批量/分片、位读写、
   UDT 结构体与在线变量树、`.acd` 离线解析；不做 Class 1 I/O 与 CIP Security（见 §2.6）。
+- **AB DF1 全双工已落主站**（SLC 5/03/5/04、MicroLogix；`ab-df1`）：`DLE STX … DLE ETX` + BCC/CRC
+  组帧（数据区 `0x10` 线上加倍、BCC 只算一个），应用层 `0F/A2` 保护类型化读 / `0F/AA` 写，
+  文件表寻址 `N/B/F/T/C`（含 `/bit` 与 `.PRE/.ACC` 子元素），数据区 `DCBA` 整段反转
+  （SLC 只有一种线上口径，忽略点位 `byteOrder`）；串口或串口服务器转 TCP。半双工轮询
+  （PLC-5 / SLC 5/01 / 5/02）与 CSP、`Execute PCCC` 不做（见 §2.12）。
 - **欧姆龙 CIP 已落主站**（NJ/NX，`omron-cip`）：同一套 CIP 栈换「方言 + 画像」——GVL/POU/裸标签、
   位段、单标签读 1000B / 写 1444B（超限读拒绝、超限写分片）、UDT 与 STRING 明确拒绝、
   `transport=connected` 走 LargeForwardOpen + SendUnitData（见 §2.7）。
@@ -915,6 +921,54 @@ p.212–214（DB/M/I/Q 各一组读写、应答数据从偏移 16 起、11–15 
 bool（DB 奇数字节偏移取 `offset%2`、M 区末字节只读 1 字节、位写只动那一位），
 窗口合并（连续合一帧、间隔各自成帧、DB 合并按字、位点不合并、超 8192 切帧），
 回环（探活、混合区读、写后读回、越界逐点坏值、断链提示、重连、沉默 PLC 超时）。
+
+## 2.12 Allen-Bradley DF1 全双工（`ab-df1`）主站
+
+SLC 5/03、5/04 与 MicroLogix 的 DF1 通道（串行，或串口服务器转 TCP）。这是 AB 在
+`ethernet-ip-cip` 之外的第二条路：老的 SLC 只有串口 DF1，没有以太网 CIP。
+
+**链路层（全双工，p.5-4/5-5）**：`DLE STX` + 应用层字节 + `DLE ETX` + 校验。校验支持
+BCC（模 256 和取二进制补码，只算 STX 与 ETX 之间字节）与 CRC-16（`X^16+X^15+X^2+1`，右移，
+初值 0，覆盖报文 + `ETX`，低字节先），设备标签 `checksum: bcc|crc`（缺省 bcc）。数据区 `10H`
+在线上写成 `DLE DLE`，**BCC 只算一个 `10`**；`BCC` 自身恰为 `10` 时不再加倍。链路层应答
+`DLE ACK`(10 06) / `DLE NAK`(10 0F) / `DLE ENQ`(10 05)：NAK 重发、ENQ 需重发，缺省上限 3 次
+（`retries`），单步超时约 1 s（`timeoutMs`，缺省 1000）。
+
+**应用层（PCCC，p.6-3）**：命令 `DST SRC CMD STS TNS(2) FNC ADDR SIZE DATA`；响应
+`SRC DST CMD|0x40 STS TNS [EXT STS] DATA`——**响应没有 FNC**。`SRC=0` 时由接口模块回填本节点号；
+重复检测靠 `SRC+CMD+TNS`。只做两条命令：`0F/A2`（protected typed logical read）与 `0F/AA`（write），
+包体 `Size FileNo FileType EleNo SubEle`（`Size` 单位字节、不含地址字段；文件号/元素号/子元素号
+0–254，≥255 写 `FF` + 2 字节低字节先；数据低字节先）。文件类型码：`84` status、`85` bit、`86` timer、
+`87` counter、`88` control、`89` integer、`8A` float、`8B` output、`8C` input、`8D` string、`8E` ASCII、`8F` BCD。
+
+**地址语法**：`N/B/F/T/C` 文件表——`<字母><文件号>:<元素号>[/<位>|.<PRE|.ACC|.EN|...>]`。
+字母决定文件类型（`N`→integer、`B`→bit、`F`→float、`T`→timer、`C`→counter）；`/bit` 读整字后本地
+取位、写走读-改-写（非原子）；`T`/`C` 每元素 3 字：`0` 控制、`1` `.PRE`、`2` `.ACC`。表外文件类型
+（`S`/`R`/`ST`/`A`/`BCD`）、`I:`/`O:` 槽位、`.EN/.DN/.TT` 位号一律明确拒绝。
+
+**数据区字节序**：全小端（p.7-39）——多字节值按元素**整段反转**，即 `DataFormat.DCBA`，
+**不是**「字对调后 ABCD」。驱动固定用 `DCBA`，忽略点位/设备 `byteOrder`。
+
+**上限**：SLC 5/03、5/04（无 IP）读 236 / 写 234 字节；SLC 500、5/01、5/02 均 82；带 IP 225/223。
+驱动按连续字合并窗口，超上限切帧。
+
+**状态码映射**：STS 高半字节是远端错（`10` 非法命令 → Protocol、`20` 主机问题、`30` 节点缺失 →
+Timeout、`40` 硬件故障 → Device、`50` 地址/保护、`60` 命令保护、`70` Program 模式、`80` 兼容文件、
+`90` 缓冲满 → Resource、`A0`/`C0` Wait ACK、`B0` 下载中、`F0` 见 EXT STS），低半字节是本地错
+（`01` 缓冲满、`02` 不可保证送达、`03` 重复令牌、`04` 端口断开、`05` 应用层超时、`06` 重复节点、
+`07` 离线、`08` 硬件故障）。EXT STS（CMD 0F）细分字段/层级/符号/地址/过大/权限/类型/…
+一律归到最近的 `ErrorKind`，未知码给原文。
+
+**明确不做**：半双工轮询/多站（PLC-5、SLC 5/01/5/02）、PLC-2 无保护读写、PLC-5 word range /
+逻辑二进制与 ASCII 地址、PCCC CIF、符号寻址、`0F/A7`/`AF`、typed read/write、read-modify-write
+命令、`06/*` 诊断、`S`/`R`/`ST`/`A`/`BCD` 文件与 `I:`/`O:` 槽位。
+
+测试证据：`df1/*` 共 21 条（codec 15 + 回环 6）。codec：BCC/CRC 黄金帧（`10 02 08 09 06 00 02 04 03 10 03 E0`
+等，含 DLE 转义与「`BCC` 为 `10` 不加倍」）、解析器对控制符/噪声/非法转义的处理、`0F/A2` 读与
+`0F/AA` 写请求帧、回包 TNS 回显且无 FNC、EXT STS、`N/B/F/T/C` 地址与 `FF` 展开、表外类型/后缀拒绝、
+STS/EXT STS 映射、常量与手册一致。回环：pty 读字、写后读回、`F8:0` float 整段反转、`B3:0/5`
+读改写保留邻位、`T4:0.PRE`、TCP 串口服务器形态。扰动验证：把 `DCBA` 改 `ABCD` 使读/float/定时器
+三条 FAIL；把位清掩码改坏使 RMW FAIL。
 
 ## 3. 北向：只做「网关 → 上位机」，其中只有 OPC UA 是双向的
 

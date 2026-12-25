@@ -19,7 +19,46 @@ dotnet run --project tests/Uic.Tests -- --stop-on-fail      # 首个失败即停
 N passed, 0 failed, 0 skipped · <耗时>
 ```
 
-## 当前全量基线（2026-12-18，汇川 Computer Link 收口）
+## 当前全量基线（2026-12-25，AB DF1 收口）
+
+本提交的完整实测（工作区干净，load average ≈ 高值、多轮复核一致）：
+
+```
+无 --opcua  1157 passed, 0 failed, 5 skipped · 180.9 s
+--opcua     1162 passed, 0 failed, 0 skipped · 195.2 s
+```
+
+两组全量都是 0 failed。本轮（+21 条）是**纯增量**：注册第 29 个协议 `ab-df1`
+（Allen-Bradley DF1 全双工，SLC 5/03/5/04 / MicroLogix），**协议数 28 → 29**
+（`contract/*` 的断言随之改）。
+
+DF1 是新协议名、新 codec（`Uic.Codec.Df1`）+ 新驱动（`Uic.Driver.Df1`）+ 新内置从站
+（`Uic.Sim.Df1`）。链路层全双工：`DLE STX … DLE ETX` + BCC/CRC，`Df1Frame` 负责组帧与
+DLE 转义（数据区 `0x10` 线上加倍、BCC 只算一个，`BCC` 恰为 `10` 时不加倍），`Df1LinkParser`
+负责收帧/控制符/噪声；应用层只做 `0F/A2`（protected typed logical read）与 `0F/AA`（write），
+响应无 FNC、TNS 原样回显。数据区全小端，驱动固定按 `DataFormat.DCBA` 整段反转（忽略 `byteOrder`）。
+
+用例分布：codec 15 条（BCC/CRC 黄金帧 + DLE 转义 + 解析器控制符/噪声/非法转义 + 0F/A2 读帧 +
+0F/AA 写帧 + 回包 TNS 回显且无 FNC + EXT STS + `N/B/F/T/C` 地址 + `FF` 展开 + 表外类型/后缀拒绝 +
+STS/EXT STS 映射 + 常量与手册一致）；回环 6 条（pty 读两字、写后读回、`F8:0` float 整段反转、
+`B3:0/5` 读改写保留邻位、`T4:0.PRE`、`127.0.0.1` TCP 串口服务器形态）。内置从站不进 `uic sim`
+（没有串口监听），只在 pty / TCP 回环里跑。
+
+手册黄金帧（Publication 1770-6.5.16）用独立 Python 复算逐字节对齐：`10 02 08 09 06 00 02 04 03 10 03 E0`、
+`10 02 08 09 06 00 10 10 04 03 10 03 D2`（数据区 `10` 加倍、BCC 只算一个）、
+`10 02 07 11 41 00 53 B9 … 10 03 6B 4C`（payload 18 字节、CRC `0x4C6B` 低字节先）。
+
+### 本轮扰动验证（3 项）
+
+逐项独立验过：改坏 → 只跑相关用例确认 FAIL → 还原，改动文件 sha256 逐字节回到原样。
+
+| 改坏点 | 命中用例 | 现象 |
+|---|---|---|
+| `WireOrder` 由 `DCBA` 改 `ABCD` | `df1/pty_read_words`、`df1/pty_read_float`、`df1/pty_read_timer_preset` | 读成 `0x3412`(13330)、float 成垃圾、`.PRE` 成 57616 |
+| 位清掩码写错（清位也置位） | `df1/pty_bit_read_modify_write` | 期望 1、得 33（`0x0021`，bit5 没清） |
+| （开发中真实抓到）主站发裸载荷、没套 `DLE STX…DLE ETX` | 全部 `df1/pty_*` | 从站收不到帧、读超时——套上 `Df1Frame.Encode` 后转绿 |
+
+## 上一轮基线（2026-12-18，汇川 Computer Link 收口）
 
 本提交的完整实测（工作区干净，load average ≈4–6）：
 

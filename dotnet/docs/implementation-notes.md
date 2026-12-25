@@ -50,6 +50,8 @@
   （主题过滤器 + JSON 字段取值，QoS0/1、TLS，只读）；欧姆龙 FINS 主站
   （同一协议名走 TCP/UDP，内存区字/位读写）；欧姆龙 Host Link 主站
   （串口或串口服务器 TCP；`mode=fins` 的 FA 帧与 `mode=cmode` 的 RR/RD/WR/WD 共用一套 ASCII 外壳）；
+  AB DF1 全双工主站（`ab-df1`，SLC 5/03/5/04 / MicroLogix：`DLE STX…DLE ETX` + BCC/CRC、
+  `0F/A2` 读 / `0F/AA` 写、`N/B/F/T/C` 文件表寻址、数据区 `DCBA` 整段反转；串口或串口服务器转 TCP）；
   Modbus TCP / S7（含 Fetch/Write）/ BACnet IP /
   MC 3E / 1E / FINS 从站（供 `uic sim` 与回环自测；1C、4E、Fetch/Write 与 Host Link 从站只在
   测试回环里用，`uic sim` 没有串口监听、也不起 Fetch/Write 与 Host Link 监听）；
@@ -166,6 +168,10 @@
   1C 的收帧也**不扫 `ETX`**：`ACK` 定长 5（格式 4 为 7）、`NAK` 定长 7（格式 4 为 9）、`STX` 按请求
   点数算（格式 4 各 `+2`），多读一个字节下一帧就整体错位——这是 `1c/*`、`1c-f4/*` 回环用例专门
   钉住的点。
+- **DF1 的串口总线另起一张表，理由同 1C。** DF1 的链路是「发帧→等 `DLE ACK`→等回包→回 `DLE ACK`」的
+  全双工握手，与 Modbus/1C 的「一问一答 + 帧间隔」不同；`Df1SerialBusTable` 与 `SerialPortTable` /
+  `McSerialBusTable` 各自独立，代价是同一物理口只能独占一种协议（配置里按口排他）。
+  DLE 转义与「`BCC` 恰为 `10` 时不再加倍」是 `df1/*` 用例专门钉住的点。
 - **换厂商时「编号基数」也是表的一部分，不能只换软元件名。** 汇川的计算机链接与三菱 ACPU 通用
   命令是同一套帧体（控制码、和校验范围、上限 256/160/64/64 逐项相同），差异看似只有软元件名，
   实际上 `X/Y` 在三菱是**十六进制**、在汇川是**八进制**：`X10` 一边是第 16 点、一边是第 8 点。

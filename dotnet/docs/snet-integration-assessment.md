@@ -11,8 +11,8 @@
 >
 > **Wave 2 收口（2026-12）**：EtherNet/IP + CIP、FINS、ADS/AMS、IEC 60870-5-104 四块已按同一套
 > `IDaq` 自研落地，当时共 21 个协议（8 个 PLC 现场总线族）。第 2、3 节已据此刷新，缺口全量
-> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E、欧姆龙 CIP、Host Link 与汇川 Computer Link
-> 落地，现为 28 个，见下条）。
+> 矩阵见 §3.4（其后 1C、Fetch/Write、1E ASCII、iQ-R 4E、欧姆龙 CIP、Host Link、汇川 Computer Link
+> 与 AB DF1 落地，现为 29 个，见下条）。
 >
 > **P0 Part B 收口（2026-12）**：三菱计算机链接 1C（`mitsubishi-1c`）落地，协议数 21 → 22。
 > 它是 A/Q/FX 串行模块的 ASCII 帧（`ENQ/ACK/NAK/STX/ETX` 划界、两位和校验、无长度字段、
@@ -78,6 +78,13 @@
 > 三菱侧（十六进制 `X/Y`、站号 31、缺省格式 1）逐条不变。和校验必须开启（D8120 b13=1），
 > 证据 `inovance-cl/*` 17 条（报文级 13 + pty 回环 4）。ThingsGateway 的「汇川 Computer Link」
 > 页由 ❌ 转 ✅。
+>
+> **B 档（2026-12）**：AB DF1 全双工（`ab-df1`）落地，协议数 28 → 29。SLC 5/03/5/04、MicroLogix
+> 的 DF1 全双工通道：`DLE STX … DLE ETX` + BCC/CRC 组帧（数据区 `0x10` 线上加倍、BCC 只算一个），
+> 应用层 `0F/A2` 保护类型化读、`0F/AA` 写，文件表寻址 `N/B/F/T/C`（含 `/bit` 与 `.PRE/.ACC`），
+> 数据区按 `DCBA` 整段反转（SLC 只有一种线上口径，忽略点位 `byteOrder`）；串口或串口服务器转 TCP。
+> 半双工轮询（PLC-5、SLC 5/01/5/02）与 CSP、CIP `Execute PCCC` 明确不做。证据 `df1/*` 21 条
+> （codec 15 + pty/TCP 回环 6）——「AB DF1 串行」页由 ❌ 转 ✅。
 
 ## 1. 两套驱动模型对不上的地方
 
@@ -94,7 +101,7 @@
 
 要接进来必须写**适配器**：把 `IDriver`/`IConn` 实现成壳，内部委托 Snet 的 `IDaq`，再翻译地址、能力、错误、数据形态。这不是「引入库」，是「为每个要用的协议写一个桥接驱动」。
 
-## 2. 现有能力基线（28 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
+## 2. 现有能力基线（29 个协议 / 8 个 PLC 现场总线族 + OPC UA + MQTT + 虚拟设备）
 
 | 驱动 Id | 角色 | 传输 | `addressName` 形态 | 说明 |
 |---|---|---|---|---|
@@ -149,7 +156,7 @@
 |---|---|---|---|
 | `Snet.Mitsubishi` | 三菱 MC/FX/A1E/A3C/A4C/CIP（16 变体） | 已自研 3E（二进制/ASCII）、A 兼容 1E 二进制/ASCII、计算机链接 1C 与 iQ-R 4E | 低-中：只剩 UDP 与 Q/L 的 4E、FX 串行、A1E/A3C/A4C 等变体 |
 | `Snet.Siemens` | PPI/PPIOverTcp/FetchWrite/S7Plus | 已自研 S7 主站 + Fetch/Write 主站 | 中：缺 S7-200 的 PPI、S7Plus（1200/1500 优化协议）；FetchWrite 已补齐（`siemens-fetch-write`，证据 `fetchwrite/*` 50 条） |
-| `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址） | 中：缺 Micro800（MicroCip）、DF1 串口 |
+| `Snet.AllenBradley` | Micro800/DF1 | 已自研 EtherNet/IP + CIP（含 PLC-5/SLC 文件寻址）+ DF1 全双工（`ab-df1`） | 中：DF1 串行已补齐；CSP Ethernet、CIP `Execute PCCC` 仍需补 |
 | `Snet.Omron` | HostLink/HostLink C-Mode/CIP | 已自研 FINS（TCP+UDP）、CIP（`omron-cip`，NJ/NX）与 Host Link（`omron-hostlink`，FA/C-Mode） | ✅ 已补齐（Host Link 两种负载、CIP、FINS） |
 | `Snet.Modbus` | UDP/RTUOverTcp/ASCIIOverTcp 变体 | 已自研 TCP/UDP/RTU/ASCII/RTUOverTcp/ASCIIOverTcp 主站 | ✅ 已补齐（三变体均有用例） |
 | `Snet.Keyence` | 基恩士 MC/KV Nano（5 变体） | 无 | 中 |
@@ -183,7 +190,7 @@
 | 类别 | Snet 厂商/协议 | 状态 | 尚缺 |
 |---|---|---|---|
 | 欧美 PLC | 西门子 Siemens | ◐ | PPI/PPIOverTcp、S7Plus（FetchWrite 已落：`siemens-fetch-write`） |
-| 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | Micro800、DF1 串口 |
+| 欧美 PLC | 罗克韦尔 AllenBradley | ◐ | DF1 全双工已补齐（`ab-df1`）；CSP Ethernet、CIP `Execute PCCC` 仍需补 |
 | 欧美 PLC | 倍福 Beckhoff | ✅ | （ADS 已落，仅差官方路由器封装） |
 | 欧美 PLC | 通用电气 GE | ❌ | SRTP |
 | 日系 PLC | 三菱 Mitsubishi | ◐ | 3E 二进制 + ASCII、A 兼容 1E 二进制/ASCII、计算机链接 1C（格式 1/4）、iQ-R 4E 均已落地；缺 UDP 与 Q/L 的 4E、FX Serial 编程口、A1E、A3C、A4C |
@@ -213,14 +220,14 @@
 | 中间件 | MQTT | ✅ | （北向发布 + 南向订阅 + 下行命令） |
 | 中间件 | Kafka / RabbitMQ / RocketMQ / NetMQ / Netty / TEP / Redis / RPC | ❌ | 整块 |
 
-> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 28 个协议（8 个 PLC 现场总线族）。
+> **统计**：Snet 协议章节约 36 种驱动 / 40+ 厂商；当前覆盖 29 个协议（8 个 PLC 现场总线族）。
 > 日系 8 家里 5 家已落一页以上，其中欧姆龙一页不少（FINS + Host Link FA/C-Mode + CIP 两种传输），
 > 三菱/基恩士/松下/西门子/罗克韦尔仍缺变体，其余厂商仍缺；
 > 变体级缺口集中在已覆盖的 5 个厂商（西门子/三菱/罗克韦尔/基恩士/松下）——
 > Modbus 的六个传输变体、MC 3E 的三个换表变体、MC A 兼容 1E（二进制 + ASCII）、计算机链接 1C（FX Links 格式 1/4）、
 > 西门子 Fetch/Write、iQ-R 4E（MC R Binary）、欧姆龙 CIP（非连接式 + 连接式）、欧姆龙 Host Link（FA + C-Mode）、
 > Modbus 的 8 档厂商地址映射已全部补齐，不再算缺口
-> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link/汇川 Computer Link 是新协议名，故协议数 28；`profile` 仍只是设备标签）。
+> （其中的 1E/1C/4E/Fetch/Write/CIP 方言/Host Link/汇川 Computer Link/AB DF1 是新协议名，故协议数 29；`profile` 仍只是设备标签）。
 >
 > 同一批缺口的**另一份口径**（按 ThingsGateway 的 PLC 厂商页，20 组 / 51 页）见
 > [plc-vendor-gap-assessment.md](plc-vendor-gap-assessment.md)。两份都按代码核对，结论一致：
