@@ -71,6 +71,8 @@ Mc1cCodecFormat4Tests.Register(tests);
 Mc1cFormat4LoopbackTests.Register(tests);
 InovanceComputerLinkTests.Register(tests);
 InovanceComputerLinkLoopbackTests.Register(tests);
+Df1CodecTests.Register(tests);
+Df1LoopbackTests.Register(tests);
 Mc4eCodecTests.Register(tests);
 Mc4eLoopbackTests.Register(tests);
 EipAddressTests.Register(tests);
