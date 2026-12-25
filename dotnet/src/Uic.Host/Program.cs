@@ -15,6 +15,7 @@ using Uic.Driver.Iec104;
 using Uic.Driver.Mqtt;
 using Uic.Driver.Mitsubishi;
 using Uic.Driver.Df1;
+using Uic.Driver.Ppi;
 using Uic.Driver.OpcUa;
 using Uic.Driver.S7;
 using Uic.Driver.Virtual;
@@ -424,6 +425,9 @@ internal static partial class Program
         daqs.Register(new AdsFactory());
         daqs.Register(new Iec104Factory());
         daqs.Register(new Df1Factory());
+        // S7-200 的 PPI 与 S7-300/400 的 S7comm 是两条链路：编程口/PPI 电缆上的 S7comm 主站
+        // 连不上，只能走这条（且不能与 DF1 共用一个物理串口）。
+        daqs.Register(new PpiFactory());
         daqs.Register(new OpcUaFactory(dataDir, logs));
         daqs.Register(new MqttFactory(logs));
         return daqs;

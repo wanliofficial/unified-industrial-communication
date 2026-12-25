@@ -15,6 +15,7 @@
     <ProjectReference Include="..\Uic.Driver.S7\Uic.Driver.S7.csproj" />
     <ProjectReference Include="..\Uic.Driver.Mitsubishi\Uic.Driver.Mitsubishi.csproj" />
     <ProjectReference Include="..\Uic.Driver.Df1\Uic.Driver.Df1.csproj" />
+    <ProjectReference Include="..\Uic.Driver.Ppi\Uic.Driver.Ppi.csproj" />
     <ProjectReference Include="..\Uic.Driver.EipCip\Uic.Driver.EipCip.csproj" />
     <ProjectReference Include="..\Uic.Driver.OpcUa\Uic.Driver.OpcUa.csproj" />
     <ProjectReference Include="..\Uic.Driver.Mqtt\Uic.Driver.Mqtt.csproj" />
