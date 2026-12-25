@@ -67,6 +67,7 @@
     <ProjectReference Include="..\..\src\Uic.Driver.Bacnet\Uic.Driver.Bacnet.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.Bacnet\Uic.Sim.Bacnet.csproj" />
     <ProjectReference Include="..\..\src\Uic.Codec.Df1\Uic.Codec.Df1.csproj" />
+    <ProjectReference Include="..\..\src\Uic.Codec.Ppi\Uic.Codec.Ppi.csproj" />
     <ProjectReference Include="..\..\src\Uic.Driver.Df1\Uic.Driver.Df1.csproj" />
     <ProjectReference Include="..\..\src\Uic.Sim.Df1\Uic.Sim.Df1.csproj" />
     <ProjectReference Include="..\..\src\Uic.Engine\Uic.Engine.csproj" />

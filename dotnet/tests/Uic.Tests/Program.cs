@@ -73,6 +73,7 @@ InovanceComputerLinkTests.Register(tests);
 InovanceComputerLinkLoopbackTests.Register(tests);
 Df1CodecTests.Register(tests);
 Df1LoopbackTests.Register(tests);
+PpiCodecTests.Register(tests);
 Mc4eCodecTests.Register(tests);
 Mc4eLoopbackTests.Register(tests);
 EipAddressTests.Register(tests);
